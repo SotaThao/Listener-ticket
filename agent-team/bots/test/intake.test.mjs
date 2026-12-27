@@ -539,6 +539,32 @@ test('a message for another project never enters this one, also when its channel
   assert.deepEqual([team.incoming('tg:1', 'moi').length, team.reviewGroups(10, 100).map(g => [g.du_an, g.du_an_cu])], [0, [['demo', 'khac']]])
 })
 
+test('a channel that moved and came back while Listener waited, and one that went on to a third project, are both for the Owner', async t => {
+  const s = await listening(t, () => {}), { ctx, team } = s, move = du_an => team.setChannel('owner', { ma: 'tg:1', du_an })
+  const says = (ma, ...way) => ({ receive: async () => { for (const du_an of way) move(du_an); return { messages: [{ kenh: 'tg:1', ma, nguoi: '7', noi_dung: 'Tin ' + ma }], cursor: ma } } })
+  await receive(ctx, 'tg', says('1', 'khac', 'demo'))
+  assert.deepEqual([team.incoming('tg:1', 'moi'), team.reviewGroups(10, 100).map(g => [g.du_an, g.du_an_cu])], [[], [['demo', 'khac']]])
+  team.resolveGroup('owner', { kenh: 'tg:1', nhom: '1', bo_qua: true })
+  await receive(ctx, 'tg', says('2', 'khac', 'ba'))
+  const [group] = team.reviewGroups(10, 100)
+  assert.deepEqual([group.du_an, group.du_an_cu], ['ba', 'demo,khac'])
+  team.create('listener', { du_an: 'khac', so: 9, tieu_de: 'A', noi_dung: 'a', nguon: 'tg:8/1' })
+  const id = team.list().find(ticket => ticket.so === 9).id
+  assert.equal(team.resolveGroup('owner', { kenh: 'tg:1', nhom: '2', ticket: id }).so, 9)
+})
+
+test('what arrived stays when its sender is taken off the list while a picture is fetched', async t => {
+  const s = await listening(t, () => {}), { ctx, team } = s, allow = nguoi_gui => team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', nguoi_gui })
+  allow(['7'])
+  const bot = telegramBot('tg', { token: '' }, { fetch: async url => {
+    if (url.endsWith('/getUpdates')) return telegramAnswer([telegramUpdate(1, { text: 'Lỗi' }), telegramUpdate(2, { photo: [{ file_id: 'a' }] }), telegramUpdate(3, { photo: [{ file_id: 'b' }] })])
+    if (url.endsWith('/getFile')) { allow(['8']); return telegramAnswer({ file_path: 'photos/a.jpg' }) }
+    return { ok: true, arrayBuffer: async () => new Uint8Array([0xff, 1]).buffer }
+  } })
+  assert.equal(await receive(ctx, 'tg', bot), 3)
+  assert.deepEqual(team.incoming('tg:1', 'moi').map(m => [m.ma, m.anh.length]), [['10', 0], ['20', 1], ['30', 1]])
+})
+
 test('a rejected issue goes to the Owner after repeated 422 and the next group is processed', async t => {
   const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh' }, { tin: ['2'], loai: 'moi', tieu_de: 'Nút' }),
     { github: request => request.source === 'tg:1/1' && { status: 'error', code: 'github_422' } })

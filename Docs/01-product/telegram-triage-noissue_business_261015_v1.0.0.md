@@ -4920,7 +4920,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/admin_static/app.css": "2df62ea3ad03905e0e1d02265257321755f207070998ada9f863d5813dc56926",
     "listener/src/tg_triage/admin_static/app.js": "e767c9b25bf4a46f5bb7a1df79c88f7ad921c5eec252af95fece0bb5e86ceef3",
     "listener/src/tg_triage/admin_static/index.html": "1448e2e36bc7d4ea680a3e804c8a762cdce38cb6ba01e3d57a951d2db1544047",
-    "listener/src/tg_triage/admin_static/team.js": "04df8ed9fb6dad1c960902e4cc00f0df13b216fdded834d0fe0b65c5262ed428",
+    "listener/src/tg_triage/admin_static/team.js": "1c052531c3ac6c89a3a0428e89e5a443db49b783f25c73908599b48ed16bd095",
     "listener/src/tg_triage/agent_team_admin.py": "eb309ac2f7044ed511710f5a3f9df878b7b646dd7ac4a5f41b5b4463cba7263a",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -5179,7 +5179,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "5608197e8a02094b47527e9a31b62f2ef83a17bc5083d22995d501b0dc51ec1a"
+  "runtime_fingerprint": "d8b66967abbc1428325dc1754cfd1dd38382eb14c81491f5f05def629bcac6aa"
 }
 ```
 

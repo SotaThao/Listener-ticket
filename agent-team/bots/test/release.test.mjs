@@ -370,6 +370,53 @@ test('the next merge waits for the earlier pull request of a ticket that was sta
   assert.deepEqual(merges, [112])
 })
 
+test('a failed deployment of a stopped ticket is told to the Owner, holds nobody up, and waits again when it is run again', async t => {
+  let answer = merged, waiting = true
+  const merges = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') merges.push(pr)
+    if (op === 'look' && pr === 113 && waiting) return { ...ready, reasons: ['ci_running'] }
+    return pr === 111 ? answer : merges.includes(pr) ? { ...merged, deployed: 'verified' } : ready
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  s.team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+  queued(s, 12, { pr: 112 })
+  queued(s, 13, { pr: 113 })
+  await watch(s.ctx)
+  assert.deepEqual(merges, [], 'still going online')
+  answer = { ...merged, deployed: 'unverified' }
+  await watch(s.ctx)
+  await watch(s.ctx)
+  assert.deepEqual(merges, [112])
+  answer = merged
+  waiting = false
+  await watch(s.ctx)
+  assert.deepEqual(merges, [112], 'it is run again')
+  answer = { ...merged, deployed: 'verified' }
+  await watch(s.ctx)
+  assert.deepEqual(merges, [112, 113])
+  const told = []
+  for (let m; (m = s.team.takeMessage('dieu-phoi', 'o')); s.team.messageSent('o', m.id, 'x')) told.push(m.noi_dung)
+  assert.equal(told.filter(text => /PR #111 đã merge nhưng chưa lên trang thật/.test(text)).length, 1)
+})
+
+test('a new fix says which pull requests its ticket had, and other pictures of an issue are another request', async t => {
+  const asked = [], s = await setup(t, {}, { github: async request => { asked.push(request); return request.op === 'issue' ? { status: 'error', code: 'github_422' } : { status: 'done', pr: 9, head: 'h1' } } })
+  const { team } = s, id = await s.toDeliver(), { ban_sua } = team.get(id), proof = team.history(id).findLast(e => e.su_kien === 'nghiem-thu-dat').du_lieu
+  await deliver(s.ctx, team.claim('giao', 'giao'))
+  assert.deepEqual(asked.at(-1).known, [])
+  team.event('owner', id, 'dung', { ly_do: 'Sửa lại' })
+  team.event('owner', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Làm lại' })
+  s.assign(id)
+  team.event('dev', id, 'tra-ban-sua', { thay_doi: 'x', cac_buoc: ['x'], checks: ['TC-1: x'], ban_sua }, s.dev().key)
+  team.event('qa', id, 'nghiem-thu-dat', proof, team.claim('qa', 'qa').key)
+  await deliver(s.ctx, team.claim('giao', 'giao'))
+  assert.deepEqual(asked.at(-1).known, [9])
+  s.team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
+  const issue = pictures => github(s.ctx, { op: 'issue', source: 'tg:1/5', title: 'Ảnh', messages: ['Ảnh'], pictures })
+  for (const pictures of [1, 1, 2, 1, 1]) await assert.rejects(issue(pictures), /422/)
+  assert.deepEqual(await issue(1), { status: 'refused', code: 'github_422' })
+})
+
 test('the next merge waits, and the Owner hears why, when GitHub keeps refusing to show the pull request of a stopped ticket', async t => {
   const merges = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
     if (op === 'merge') merges.push(pr)

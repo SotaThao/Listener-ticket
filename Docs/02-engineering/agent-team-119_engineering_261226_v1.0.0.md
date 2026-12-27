@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #119 · Hệ thống năm bot"
-version: "1.9.0"
+version: "1.10.0"
 status: draft
 area: platform
 created: 2026-12-26
@@ -11,7 +11,7 @@ owner: AlexChu
 # Engineering #119 · Hệ thống năm bot
 
 - **Ticket:** #119 · **Nhánh tích hợp:** `staging`
-- **Phiên bản** v1.9.0 · **Harness** AlexChu · **Thực hiện** Claude Code và Codex
+- **Phiên bản** v1.10.0 · **Harness** AlexChu · **Thực hiện** Claude Code và Codex
 - Năm phần đã có kiểm thử cục bộ với AI, GitHub và Telegram giả lập. Chưa cài lên máy vận hành.
 
 ## 1. Phạm vi
@@ -164,8 +164,8 @@ Trước khi ghi vào `tin_den` hoặc lịch sử, chương trình gọi `holds
 - **Tự merge** chỉ khi Owner ủy quyền đúng ticket đó. Đề xuất mới, khách trả lời hoặc bổ sung thông tin thì ủy quyền hết hiệu lực, và Owner được báo.
 - **Một PR** cho mỗi ticket, kể cả khi sửa lại. Khi cập nhật, tiêu đề và ghi chú người duyệt tự viết được giữ nguyên.
 - **Cùng một tin** chỉ tạo một ticket. Cùng việc từ hai kênh của một dự án thì gom vào một ticket và trả lời ở cả hai kênh. Không chắc thì Owner chọn trên Admin. Dự án còn issue đang tạo dở thì tin mới chờ, để cùng một việc không thành hai ticket. Tắt kênh lúc đó thì không tạo issue mới, nhưng vẫn hỏi GitHub xem issue đã có chưa: có thì thành ticket, chưa có thì nhóm tin chuyển cho Owner chọn. Owner đã tự nhập đúng số issue đó thì tin được gắn vào ticket của Owner.
-- **Kênh còn ticket mở hoặc tin chờ** thì chưa đổi dự án được. Nhận hay không và thuộc dự án nào được quyết một lần khi tin tới và lưu trước khi tải ảnh, nên tắt kênh, đổi dự án hay tắt máy lúc đó không làm mất hoặc chuyển nhầm tin. Nếu kênh đã đổi dự án thì Owner quyết, và gắn được vào ticket của dự án cũ, dù danh sách người gửi mới không có người đó. Kênh đổi dự án khi đang chờ tin cũng vậy, kể cả sau đó đổi về.
-- **Khách trả lời muộn cho câu cũ** khi câu hỏi mới chưa gửi thì tính là bổ sung. Câu mới vẫn được gửi.
+- **Kênh còn ticket mở hoặc tin chờ** thì chưa đổi dự án được. Nhận hay không và thuộc dự án nào được quyết một lần khi tin tới và lưu trước khi tải ảnh, nên tắt kênh, đổi dự án hay tắt máy lúc đó không làm mất hoặc chuyển nhầm tin. Nếu kênh đã đổi dự án thì Owner quyết, và gắn được vào ticket của dự án cũ, dù danh sách người gửi mới không có người đó. Kênh đổi dự án khi đang chờ tin cũng vậy, kể cả sau đó đổi về hoặc đổi tiếp sang dự án khác. Khi đó Owner gắn được vào ticket của bất kỳ dự án nào kênh đã đi qua.
+- **Khách trả lời muộn cho câu cũ** khi câu hỏi mới chưa gửi thì tính là bổ sung, kể cả khi câu mới đang chờ Owner chuyển hộ. Câu mới vẫn được gửi. Nếu câu mới chỉ chờ vì kênh đang tắt thì tin của khách tính là câu trả lời, vì câu đó có thể không bao giờ được gửi.
 - **Owner trả lời thay khách** hoặc dừng ticket thì câu hỏi và yêu cầu chuyển hộ đang chờ bị hủy.
 - **PR bị thêm tệp rồi merge tay:** chương trình so nội dung đã merge với bản đã nghiệm thu, lệch thì báo Owner.
 - **GitHub từ chối cùng một yêu cầu ba lần liên tiếp (422)** thì chuyển Owner, việc sau chạy tiếp. Bản sửa mới hoặc nội dung mới được đếm lại từ đầu. Chỉ tính lần từ chối tạo, không tính lần GitHub không cho đọc danh sách issue. Lỗi tạm thời vẫn thử lại.
@@ -176,14 +176,14 @@ Trước khi ghi vào `tin_den` hoặc lịch sử, chương trình gọi `holds
 - **Hỏi lại hàng chờ trước mỗi lần ghi GitHub.** Owner vừa dừng ticket, hoặc lượt đã đổi chủ, thì không ghi nữa. Quy tắc này gồm cả việc DEV tải ảnh lên, hỏi lại trước từng ảnh.
 - **Kết quả xem PR** chỉ áp dụng cho đúng bước đã xem. Ticket đã chuyển bước thì xem lại.
 - **Ghi GitHub lặp lại được.** Mất phản hồi thì lần sau nhìn GitHub trước, nên không tạo hai PR hay hai issue. Bot tắt thì tiến trình đang gọi GitHub cũng dừng. Không bao giờ ép đẩy nhánh.
-- **Merge lần lượt.** PR trước lên trang thật rồi mới merge PR sau. Chưa rõ PR trước đã merge hay chưa thì tính là đang triển khai, dù ticket của nó đã dừng, đang chờ Owner, được làm lại với PR khác, hay Owner tự merge sau khi dừng. Ngay trước mỗi lần merge, chương trình xem lại cả PR đã đóng, vì có thể có người mở lại rồi merge. GitHub không cho xem một PR thì các PR sau chờ và Owner được báo. Triển khai lỗi thì chờ Owner quyết. `main` đổi thì cập nhật nhánh và chờ CI chạy lại.
+- **Merge lần lượt.** PR trước lên trang thật rồi mới merge PR sau. Chưa rõ PR trước đã merge hay chưa thì tính là đang triển khai, dù ticket của nó đã dừng, đang chờ Owner, được làm lại với PR khác, hay Owner tự merge sau khi dừng. Ngay trước mỗi lần merge, chương trình xem lại cả PR đã đóng, vì có thể có người mở lại rồi merge. GitHub không cho xem một PR thì các PR sau chờ và Owner được báo. Triển khai lỗi thì chờ Owner quyết. Ticket của PR lỗi đã kết thúc thì Owner được báo một lần và các PR sau đi tiếp; nếu lần triển khai đó được chạy lại thì các PR sau lại chờ. Trang thật đã đi qua commit đó thì tính là đã lên. `main` đổi thì cập nhật nhánh và chờ CI chạy lại.
 - **`main` đã đổi đúng tệp đang sửa** thì hỏi Owner, không ghi đè. Kiểm khi DEV bắt đầu, khi giao và ngay trước khi merge.
 - **Quyền thực thi của tệp** được so trước khi merge.
 - **Một dự án lỗi GitHub** không giữ việc giao của dự án khác.
 - **Bước đã lưu và ảnh** gắn với từng lần duyệt. Đề xuất mới không dùng lại mã hay ảnh của lần trước. Merge lỗi rồi làm tiếp thì bắt đầu từ `main` mới.
 - **Ảnh bằng chứng** của DEV và QA phải là PNG đọc được. Tên ảnh nghiệm thu chứa mã băm, nên lượt QA đã mất quyền không ghi đè được.
 - **Owner duyệt đúng bản đang xem.** Đề xuất đã đổi sau khi mở trang thì phải xem lại.
-- **Địa chỉ web trong issue** bị bỏ phần tham số, kể cả địa chỉ thiếu `https://`, có dấu nháy, hoặc chỉ có phần tham số. Mật khẩu và mã OTP trong tin được ẩn, có hay không có dấu hai chấm hoặc chữ "là".
+- **Địa chỉ web trong issue** bị bỏ phần tham số, kể cả địa chỉ thiếu `https://`, có dấu nháy, hoặc chỉ có phần tham số. Mật khẩu và mã OTP trong tin được ẩn, có hay không có dấu hai chấm hoặc chữ "là", kể cả mật khẩu nằm trong địa chỉ web và mã viết tách nhóm. Khi không chắc thì ẩn, nên đôi khi một chữ thường đứng sau "mật khẩu" cũng bị ẩn.
 - **Quota từ 95%** thì hỏi Owner trước khi giao, một lần cho mỗi lần duyệt.
 - **Mất kết nối 60 giây** thì chuyển máy, trừ khi mọi máy đều mất kết nối. Máy quay lại phải ổn định 10 phút mới được nhận việc.
 - **Listener:** AI chỉ phân loại tin. Phân loại sai ba lần thì Owner đọc trực tiếp, chọn từng tin để tạo ticket, gắn vào ticket có sẵn hoặc bỏ qua. Ảnh tải lỗi được thử ba lần. Ảnh chỉ được lưu khi người gửi nằm trong danh sách được nhận.
@@ -370,7 +370,25 @@ Phiên Codex thứ tư đọc bản v1.7.0. 6 trong 12 mục đã hết, 6 mục
 
 Sáu mục đã sửa trong số còn lại: bỏ cách đoán dự án cũ từ lời ghi chú (L06), chờ PR đã đóng rồi mở lại và PR của lần làm trước (L08), trả lời muộn không hủy câu hỏi mới (L10), bộ đếm 422 chỉ tính lần liên tiếp (L11), không đưa báo cáo QA cũ cho DEV (L12), kiểm thử tệp tĩnh đọc cả `team.js` (L13). L07 và L09 nằm ở giới hạn.
 
+### Kiểm tra chéo lần 5 bằng Codex (v1.9.0)
+
+Phiên Codex thứ năm đọc bản v1.8.0 và tìm ra 15 mục, đều đã sửa. Năm mục chặn merge:
+
+| Mã | Lỗi ở v1.8.0 | Nay |
+|---|---|---|
+| K01 | Mật khẩu nằm trong địa chỉ web còn hiện ở issue | Ẩn |
+| K02 | Một lần triển khai lỗi đã rời khỏi lịch sử GitHub làm cả dự án chờ mãi | Trang thật đã đi qua commit đó thì tính là đã lên |
+| K03 | OTP viết tách nhóm, đứng trước chữ "mã OTP", hoặc mật khẩu có thêm chữ ở giữa không bị ẩn | Ẩn |
+| K04 | Kênh đổi dự án rồi đổi về trước khi đọc xong thì tin vào nhầm kho | Lưu mỗi lần kênh rời dự án, tin chuyển cho Owner |
+| K05 | Đổi danh sách người gửi lúc đang nhận thì mất tin chữ cùng lô | Quyết định nhận một lần khi tin tới |
+
+Mười mục còn lại: gắn được vào mọi dự án kênh đã đi qua (K06), nhận lại PR đã merge khi mất biên nhận (K07), báo Owner về triển khai lỗi của ticket đã kết thúc và chờ khi nó được chạy lại (K08), khách trả lời được khi kênh gốc tắt (K09), trả lời muộn không hủy câu đang chờ Owner chuyển hộ (K10), mỗi lượt QA một thư mục báo cáo (K11), báo cáo tái hiện không đi theo yêu cầu đã đổi (K12), tham số có dấu nháy lồng (K13), ảnh khác là yêu cầu khác khi đếm lỗi 422 (K14), không ẩn nhầm số PR và câu tả lỗi (K15).
+
+Phiên kiểm tra khác chưa xem lại bản sửa này.
+
 **Giới hạn đã biết:**
+
+- GitHub từ chối đúng câu hỏi đang gửi trong lúc khách trả lời muộn cho câu cũ thì câu đang gửi bị hủy. BA nhận lại ticket cùng câu trả lời đó và hỏi lại nếu cần.
 
 - **Hàng chờ tạo bằng bản trước v1.8.0:** tin chưa rõ của kênh đã đổi dự án không gắn được vào ticket của dự án cũ, Owner tạo mới hoặc bỏ qua (L07). Nhóm tin mà v1.6.0 đã chuyển cho Owner lúc tắt kênh có thể đã có issue, cần xem GitHub trước khi tạo mới (L03). Chưa bản nào được cài nên chưa có hàng chờ như vậy.
 - Bộ lọc nhận mật khẩu không có dấu hai chấm khi nó có chữ số, ký hiệu hoặc chữ hoa ở giữa. Mật khẩu toàn chữ thường, và đường dẫn cụt như `orders?abc` hay `orders#abc`, trông giống câu chat nên không bị ẩn.
@@ -401,4 +419,5 @@ Sáu mục đã sửa trong số còn lại: bỏ cách đoán dự án cũ từ
 | v1.6.0 | 2026-12-27 | Sửa 20 mục từ lượt kiểm tra chéo thứ hai; mỗi thông báo cho Owner chỉ gửi một lần |
 | v1.7.0 | 2026-12-27 | Sửa 12 mục từ lượt kiểm tra chéo thứ ba |
 | v1.8.0 | 2026-12-27 | Sửa 10 trong 13 mục từ lượt kiểm tra chéo thứ tư, 3 mục còn lại ghi ở giới hạn |
-| v1.9.0 | 2026-12-27 | Báo cáo ngày, báo cáo tuần và thẻ Số liệu trên Admin |
+| v1.9.0 | 2026-12-27 | Sửa 15 mục từ lượt kiểm tra chéo thứ năm |
+| v1.10.0 | 2026-12-27 | Báo cáo ngày, báo cáo tuần và thẻ Số liệu trên Admin |

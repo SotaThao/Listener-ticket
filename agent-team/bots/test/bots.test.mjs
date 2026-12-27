@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSy
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'node:test'
-import { left, context, loadFix, refreshHandoff, sender } from '../context.mjs'
+import { left, context, loadFix, refreshHandoff, reportOf, sender } from '../context.mjs'
 import { clarify } from '../ba.mjs'
 import { assign } from '../coordinator.mjs'
 import { openTeam } from '../../core/team.mjs'
@@ -345,6 +345,28 @@ test('DEV never gets a report of QA that was refused or is no longer true', asyn
   s.assign(id)
   await fix(s.ctx, s.dev())
   assert.equal(seen, false)
+})
+
+test('a turn of QA that lost the ticket does not replace the accepted report, and another request has none', async t => {
+  let enter, go, first = true
+  const entered = new Promise(done => { enter = done }), hold = new Promise(done => { go = done })
+  const s = await setup(t, { reproduce: async ({ ticketDir: d }) => {
+    const late = first
+    first = false
+    if (late) { enter(); await hold }
+    place(d, { 'RESULT.md': late ? 'Muộn' : 'Được nhận', 'TAI-HIEN.json': json({ status: 'reproduced', summary: 'Ảnh méo', page: '/a', steps: ['Mở trang'] }) })
+  } })
+  const { id } = s.add(), ba = (event, data) => s.team.event('ba', id, event, data, s.team.claim('ba', 'ba').key)
+  ba('ro-loi', CLEAR)
+  const late = reproduce(s.ctx, s.team.claim('qa', 'qa'))
+  await entered
+  await reproduce(s.ctx, s.team.claim('qa', 'qa'))
+  go()
+  await assert.rejects(late, { code: 'stale' })
+  assert.equal(readFileSync(join(reportOf(s.ctx, s.team.get(id).so), 'RESULT.md'), 'utf8'), 'Được nhận')
+  s.team.event('dev', id, 'tra-ba', { ly_do: 'Không phải lỗi', cau_hoi: 'Đổi chú thích?' }, s.team.claim('dev', 'dev').key)
+  ba('ro-viec', CLEAR)
+  assert.equal(reportOf(s.ctx, s.team.get(id).so), null)
 })
 
 test('QA gets the newest picture of the fix and only its own evidence', async t => {

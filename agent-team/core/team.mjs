@@ -100,6 +100,8 @@ export function openTeam(path, { readOnly = false } = {}) {
     if (!one("SELECT 1 FROM pragma_table_info('tin_den') WHERE name = 'du_an'")) db.exec('ALTER TABLE tin_den ADD COLUMN du_an TEXT')
     // Up to when each summary for the Owner has looked, also when there was nothing to say.
     db.exec('CREATE TABLE IF NOT EXISTS da_tong_hop (loai TEXT PRIMARY KEY, luc INTEGER NOT NULL) STRICT')
+    // The project a channel left, each time. Going away and coming back leaves no other trace.
+    db.exec('CREATE TABLE IF NOT EXISTS doi_kenh (id INTEGER PRIMARY KEY AUTOINCREMENT, kenh TEXT NOT NULL, du_an TEXT NOT NULL) STRICT')
   })
 
   const row = id => {
@@ -209,7 +211,7 @@ export function openTeam(path, { readOnly = false } = {}) {
         AND (loai = 'hoi' OR (loai = 'chuyen-khach' AND hoi = ?))`, id, ticket.vao)
     }
     for (const { kenh, ma, trang_thai = 'moi', nhom = null } of taken) {
-      if (ticket.du_an !== projectOf(kenh) && !one('SELECT 1 FROM tin_den WHERE kenh = ? AND ma = ? AND du_an = ?', kenh, ma, ticket.du_an)) throw wrongProject()
+      if (ticket.du_an !== projectOf(kenh) && !one("SELECT 1 FROM tin_den WHERE kenh = ? AND ma = ? AND instr(',' || du_an || ',', ',' || ? || ',')", kenh, ma, ticket.du_an)) throw wrongProject()
       if (!run("UPDATE tin_den SET trang_thai = 'xong', ticket = ? WHERE kenh = ? AND ma = ? AND trang_thai = ? AND nhom IS ? AND ticket IS NULL",
         id, kenh, ma, trang_thai, nhom).changes) throw new Refused('state', 'Tin đã được xử lý.')
     }
@@ -430,10 +432,13 @@ export function openTeam(path, { readOnly = false } = {}) {
           one(`SELECT 1 FROM ticket WHERE trang_thai NOT IN ('hoan-thanh', 'da-dung')
             AND (instr(nguon, ?) = 1 OR id IN (SELECT ticket FROM tin_den WHERE kenh = ?))`, ma + '/', ma)
         )) throw new Refused('busy', 'Kênh còn ticket mở hoặc tin chờ nên chưa đổi dự án được.')
+        if (known && known !== du_an) run('INSERT INTO doi_kenh (kenh, du_an) VALUES (?, ?)', ma, known)
         run('INSERT INTO kenh (ma, du_an, chi_doc, bat, nguoi_gui) VALUES (?, ?, ?, ?, ?) ON CONFLICT (ma) DO UPDATE SET du_an = excluded.du_an, chi_doc = excluded.chi_doc, bat = excluded.bat, nguoi_gui = excluded.nguoi_gui',
           ma, du_an, Number(Boolean(chi_doc)), Number(Boolean(bat)), nguoi_gui && JSON.stringify(nguoi_gui))
       })
     },
+    /** The projects a channel has left, in order. */
+    movesOf: kenh => all('SELECT du_an FROM doi_kenh WHERE kenh = ? ORDER BY id', kenh).map(move => move.du_an),
     channels: () => all(`SELECT kenh.*, ket_noi.loi, (SELECT count(*) FROM tin_den WHERE kenh = kenh.ma AND tin_den.trang_thai IN ('moi', 'tao', 'hoi-owner')) tin_cho
       FROM kenh LEFT JOIN ket_noi ON ket_noi.ten = substr(kenh.ma, 1, instr(kenh.ma, ':') - 1) ORDER BY kenh.ma`).map(({ nguoi_gui, chi_doc, bat, ...channel }) => ({ ...channel, chi_doc: chi_doc === 1, bat: bat === 1, nguoi_gui: JSON.parse(nguoi_gui) })),
 
@@ -451,17 +456,18 @@ export function openTeam(path, { readOnly = false } = {}) {
           const channel = one('SELECT * FROM kenh WHERE ma = ?', kenh)
           // `da_nhan`: it came while the channel was on, and only its picture took longer.
           if (!kenh.startsWith(connection + ':') || !channel || !(channel.bat || da_nhan)) continue
-          // The list of a new project says nothing about a message for the old one. The Owner gets that one below.
-          const [from, to = channel.du_an] = [du_an].flat() // two of them: it moved before the message came, see `receive`
-          const moved = from && (from !== channel.du_an || from !== to)
-          if (!(moved && da_nhan) && channel.nguoi_gui && !JSON.parse(channel.nguoi_gui).includes(nguoi)) continue
+          // The projects of the channel from when the message was written until now. More than one when it moved before the message came, see `receive`.
+          const way = du_an ? [du_an].flat() : []
+          if (way.length && way.at(-1) !== channel.du_an) way.push(channel.du_an)
+          const moved = way.length > 1
+          if (!da_nhan && channel.nguoi_gui && !JSON.parse(channel.nguoi_gui).includes(nguoi)) continue
           if (!run('INSERT OR IGNORE INTO tin_den (kenh, ma, nguoi, noi_dung, tra_loi, anh) VALUES (?, ?, ?, ?, ?, ?)', kenh, ma, nguoi, noi_dung, tra_loi, JSON.stringify(anh)).changes) continue
           kept++
           // Check both the sender and duplicates before writing any file.
           if (pictures?.length && savePicture) run('UPDATE tin_den SET anh = ? WHERE kenh = ? AND ma = ?', JSON.stringify(pictures.map(savePicture)), kenh, ma)
           if (moved) {
-            const why = `Kênh đã chuyển từ dự án ${from} sang ${to} trong lúc nhận tin.`
-            run("UPDATE tin_den SET trang_thai = 'hoi-owner', nhom = ma, luu_y = ?, du_an = ? WHERE kenh = ? AND ma = ?", JSON.stringify([why]), from !== channel.du_an ? from : to, kenh, ma)
+            const why = way.length === 2 ? `Kênh đã chuyển từ dự án ${way[0]} sang ${way[1]} trong lúc nhận tin.` : `Kênh đã đổi dự án trong lúc nhận tin: ${way.join(' → ')}.`
+            run("UPDATE tin_den SET trang_thai = 'hoi-owner', nhom = ma, luu_y = ?, du_an = ? WHERE kenh = ? AND ma = ?", JSON.stringify([why]), [...new Set(way)].filter(one => one !== channel.du_an).join(), kenh, ma)
             tell(null, 'owner', 'tin-khong-ro', `${kenh}/${ma}: ${why} Vui lòng kiểm tra trước khi chọn ticket.`)
           }
         }
@@ -533,17 +539,18 @@ export function openTeam(path, { readOnly = false } = {}) {
       }
       if (!Number.isInteger(ticket)) throw new Refused('data', 'Chọn ticket đang mở.')
       const current = row(ticket)
-      if (current.du_an !== projectOf(kenh) && messages.some(m => m.du_an !== current.du_an)) throw wrongProject()
+      if (current.du_an !== projectOf(kenh) && messages.some(m => !m.du_an?.split(',').includes(current.du_an))) throw wrongProject()
       if (current.nguon === 'owner' || STATES[current.trang_thai].het) throw new Refused('state', 'Chọn ticket của khách đang mở.')
       const noi_dung = messages.map(m => m.noi_dung).filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)'
       return team.event('listener', ticket, team.answers(ticket) ? 'khach-tra-loi' : 'bo-sung', { noi_dung, luu_y }, undefined, undefined, messages)
     },
-    /** Would a message for this ticket answer its question? Not while the question still waits to be sent: then it is about something earlier. */
+    /** Would a message for this ticket answer its question? Not while the question still waits to be sent, by us or by the Owner: then
+     *  it is about something earlier. A question that only waits for a channel that is off may never be sent, and BA must hear it. */
     answers(id) {
       const { trang_thai, vao } = row(id)
       if (trang_thai !== 'cho-khach') return false
-      const asked = all("SELECT den, trang_thai FROM tin WHERE ticket = ? AND hoi = ? AND trang_thai <> 'huy'", id, vao)
-      return !asked.length || asked.some(m => m.den !== 'khach' || m.trang_thai !== 'cho')
+      const asked = all("SELECT den, trang_thai, nguon FROM tin WHERE ticket = ? AND hoi = ? AND loai IN ('hoi', 'chuyen-khach') AND trang_thai <> 'huy'", id, vao)
+      return asked.some(m => m.trang_thai !== 'cho') || !asked.some(m => m.den === 'owner' || one('SELECT bat FROM kenh WHERE ma = ?', channelOf(m))?.bat !== 0)
     },
     /** The ticket a message belongs to: one the customer sent, or one we sent. */
     ticketAt(kenh, ma) {
