@@ -2217,7 +2217,7 @@ class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
                  secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
                  secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None,
-                 agent_team=None):
+                 agent_team=None, only_agent_team=False):
         host = ipaddress.IPv4Address(address[0])
         if not (host.is_loopback or host in ipaddress.IPv4Network("100.64.0.0/10")):
             raise ConfigError("admin.bind: expected a loopback or Tailscale IPv4 address and port")
@@ -2233,6 +2233,7 @@ class AdminServer(ThreadingHTTPServer):
         self.project_posts = threading.BoundedSemaphore(2)
         self.delivery = delivery
         self.agent_team = agent_team
+        self.only_agent_team = bool(only_agent_team)
         self.delivery_posts = threading.BoundedSemaphore(2)
         self.streams = threading.BoundedSemaphore(4)
         super().__init__(address, _Handler)
@@ -2259,15 +2260,28 @@ class AdminServer(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
+    def _allowed_agent_team_only(self):
+        path = self._path()
+        if self.command == "GET":
+            return (path in STATIC or path == "/api/me"
+                    or path == "/api/agent-team" or path.startswith("/api/agent-team/"))
+        if self.command == "POST":
+            return path in ("/api/login", "/api/logout", "/api/agent-team/commands")
+        return False
+
     def parse_request(self):
         if not super().parse_request():
             return False
         hosts = self.headers.get_all("Host", [])
-        if len(hosts) == 1 and hosts[0].lower() in self.server.allowed_hosts:
-            return True
-        self.close_connection = True
-        self._json(403, {"error": "forbidden"})
-        return False
+        if len(hosts) != 1 or hosts[0].lower() not in self.server.allowed_hosts:
+            self.close_connection = True
+            self._json(403, {"error": "forbidden"})
+            return False
+        if self.server.only_agent_team and not self._allowed_agent_team_only():
+            self.close_connection = True
+            self._json(404, {"error": "not_found"})
+            return False
+        return True
 
     def log_message(self, format, *args):
         pass
@@ -3143,7 +3157,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
             return
         if path == "/api/me":
-            self._json(200, {"ok": True, "server_time": self.server.clock(), "poll_ms": 1000})
+            payload = {"ok": True, "server_time": self.server.clock(), "poll_ms": 1000}
+            if self.server.only_agent_team:
+                payload["agent_team_only"] = True
+            self._json(200, payload)
             return
         if path == "/api/secrets":
             self._secret_summary()
@@ -3381,12 +3398,17 @@ def serve(config, db_path):
         secret_ipc.harden_process()
     except OSError:
         raise ConfigError("admin: process hardening unavailable") from None
-    delivery = _delivery(config)
-    with AdminServer(config.address, db_path, config.password_hash_file,
-                     session_hours=config.session_hours, secrets_store=SecretsStore(config.secrets),
-                     required_secrets=config.required_secrets,
-                     telegram_session_path=config.telegram_session_path, delivery=delivery,
-                     agent_team=agent_team_admin.configured()) as server:
+    only = config.only_agent_team
+    delivery = None if only else _delivery(config)
+    store = None if only else SecretsStore(config.secrets)
+    with AdminServer(config.address, None if only else db_path, config.password_hash_file,
+                     session_hours=config.session_hours, secrets_store=store,
+                     required_secrets=frozenset() if only else config.required_secrets,
+                     telegram_session_path="" if only else config.telegram_session_path,
+                     secret_client=None if only else secret_ipc.request,
+                     vendor_client=None if only else vendor_connect.request,
+                     delivery=delivery, agent_team=agent_team_admin.configured(),
+                     only_agent_team=only) as server:
         try:
             server.serve_forever()
         finally:

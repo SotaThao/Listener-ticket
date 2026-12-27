@@ -39,8 +39,10 @@ class AgentTeamAdminTests(unittest.TestCase):
         _hash_file(self.root / "passwd")
         self.now = 1_800_000_000.0
 
-    def serve(self, team):
-        server = admin.AdminServer(("127.0.0.1", 0), self.root / "x.sqlite3", self.root / "passwd", clock=lambda: self.now, agent_team=team)
+    def serve(self, team, *, only_agent_team=False):
+        server = admin.AdminServer(("127.0.0.1", 0), None if only_agent_team else self.root / "x.sqlite3",
+                                   self.root / "passwd", clock=lambda: self.now, agent_team=team,
+                                   only_agent_team=only_agent_team)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         for clean in (thread.join, server.server_close, server.shutdown):
@@ -680,6 +682,153 @@ class AgentTeamAdminTests(unittest.TestCase):
         for token in (gh_secret, tg_secret):
             self.assertNotIn(token, log_text, "token leaked in supervisor log")
         self.assertEqual(proc.poll(), None)
+
+    def test_only_agent_team_config_validation_and_no_storage_required(self):
+        from tg_triage import config as cfg_mod
+
+        secrets_dir = self.root / "only-secrets"
+        secrets_dir.mkdir()
+        _hash_file(secrets_dir / "admin-password")
+        toml = self.root / "admin.toml"
+        toml.write_text(
+            f'[admin]\nbind = "127.0.0.1:8788"\nonly_agent_team = true\n\n[secrets]\ndir = {json.dumps(secrets_dir.as_posix())}\n',
+            encoding="utf-8",
+        )
+        loaded = cfg_mod.load_admin_config(toml)
+        self.assertIsNotNone(loaded)
+        self.assertTrue(loaded.only_agent_team)
+        self.assertTrue(loaded.configured)
+        self.assertEqual(loaded.required_secrets, frozenset(("admin-password",)))
+        self.assertFalse(loaded.delivery_enabled)
+        self.assertEqual(loaded.address, ("127.0.0.1", 8788))
+
+        # Default is False.
+        default_toml = self.root / "default.toml"
+        default_toml.write_text(
+            f'[admin]\nbind = "127.0.0.1:8788"\n\n[secrets]\ndir = {json.dumps(secrets_dir.as_posix())}\n',
+            encoding="utf-8",
+        )
+        default_cfg = cfg_mod.load_admin_config(default_toml)
+        self.assertFalse(default_cfg.only_agent_team)
+
+        # Wrong type fails with a clear ConfigError.
+        for bad in ('"true"', "1", "[]"):
+            bad_toml = self.root / "bad.toml"
+            bad_toml.write_text(
+                f'[admin]\nbind = "127.0.0.1:8788"\nonly_agent_team = {bad}\n\n[secrets]\ndir = {json.dumps(secrets_dir.as_posix())}\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(cfg_mod.ConfigError) as ctx:
+                cfg_mod.load_admin_config(bad_toml)
+            self.assertIn("admin.only_agent_team", str(ctx.exception))
+
+    def test_only_agent_team_http_allowlist_and_404_for_legacy_routes(self):
+        team = self.serve(Fake(self.root), only_agent_team=True)
+        # Static files remain accessible without login.
+        for static_path in ("/", "/static/app.css", "/static/app.js", "/static/team.js"):
+            conn = http.client.HTTPConnection(*self.address, timeout=10)
+            try:
+                conn.request("GET", static_path)
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 200, static_path)
+            finally:
+                conn.close()
+
+        # Login + /api/me includes agent_team_only: true.
+        headers = self.session()
+        status, me, _ = self.request("/api/me", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertIs(me.get("agent_team_only"), True)
+
+        # Agent-team GET & POST work normally.
+        status, view, _ = self.request("/api/agent-team", headers=headers)
+        self.assertEqual((status, view["configured"]), (200, True))
+        self.assertEqual(self.command(headers, password=PASSWORD), (202, {"accepted": True}))
+
+        # Every legacy GET route returns 404 (both with and without session).
+        legacy_gets = (
+            "/api/batches", "/api/batches/abc", "/api/runs", "/api/runs/1", "/api/rounds/1",
+            "/api/costs", "/api/secrets", "/api/secrets/history", "/api/secrets/jobs/1",
+            "/api/stream", "/api/delivery", "/api/delivery/history", "/api/delivery/tickets/1",
+            "/api/agent-reports", "/api/agent-reports/models", "/api/agent-reports/stages",
+            "/api/agent-reports/vendors", "/api/agent-reports/1", "/api/gd2/progress", "/api/gd2/progress/1",
+        )
+        for path in legacy_gets:
+            self.assertEqual(self.request(path, headers=headers)[0], 404, f"GET {path} (authed)")
+            self.assertEqual(self.request(path)[0], 404, f"GET {path} (unauthed)")
+
+        # Every legacy POST route returns 404 (both with and without session).
+        legacy_posts = (
+            "/api/delivery/commands", "/api/agent-reports/order", "/api/agent-reports/confirm-end",
+            "/api/agent-reports/models", "/api/agent-reports/stages", "/api/agent-reports/vendors",
+            "/api/agent-reports/1/decision", "/api/quota", "/api/secrets/gh-token",
+            "/api/secrets/projects/list",
+        )
+        for path in legacy_posts:
+            self.assertEqual(self.request(path, {}, headers)[0], 404, f"POST {path} (authed)")
+            self.assertEqual(self.request(path, {})[0], 404, f"POST {path} (unauthed)")
+
+        # Logout works.
+        conn = http.client.HTTPConnection(*self.address, timeout=10)
+        try:
+            conn.request("POST", "/api/logout", b"", headers)
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 204)
+        finally:
+            conn.close()
+        self.assertEqual(self.request("/api/me", headers=headers)[0], 401)
+        self.assertIsNotNone(team)
+
+    def test_default_mode_me_omits_agent_team_only_and_keeps_legacy_routes(self):
+        self.serve(Fake(self.root), only_agent_team=False)
+        headers = self.session()
+        status, me, _ = self.request("/api/me", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertNotIn("agent_team_only", me)
+        self.assertEqual(self.request("/api/delivery", headers=headers)[:2], (200, {"configured": False}))
+
+    def test_main_admin_only_agent_team_starts_without_storage_or_secret_store(self):
+        from unittest.mock import patch
+        from tg_triage import __main__ as main_mod
+
+        secrets_dir = self.root / "cli-secrets"
+        secrets_dir.mkdir()
+        _hash_file(secrets_dir / "admin-password")
+        toml = self.root / "admin-only.toml"
+        toml.write_text(
+            f'[admin]\nbind = "127.0.0.1:8788"\nonly_agent_team = true\n\n[secrets]\ndir = {json.dumps(secrets_dir.as_posix())}\n',
+            encoding="utf-8",
+        )
+        seen = {}
+
+        class FakeServer:
+            def __init__(self, address, db_path, password_hash_file, **kwargs):
+                seen.update(address=address, db_path=db_path, password_hash_file=password_hash_file, **kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def serve_forever(self):
+                seen["served"] = True
+
+        with (patch.object(admin.secret_ipc, "harden_process"),
+              patch.object(admin, "AdminServer", FakeServer),
+              patch.object(admin, "_delivery", side_effect=AssertionError("delivery must not start")),
+              patch.object(admin, "SecretsStore", side_effect=AssertionError("SecretsStore must not open"))):
+            code = main_mod.main(["admin", "--config", os.fspath(toml)])
+        self.assertEqual(code, 0)
+        self.assertTrue(seen.get("served"))
+        self.assertIsNone(seen["db_path"])
+        self.assertIsNone(seen["secrets_store"])
+        self.assertIsNone(seen["delivery"])
+        self.assertIsNone(seen["secret_client"])
+        self.assertIsNone(seen["vendor_client"])
+        self.assertTrue(seen["only_agent_team"])
 
 
 if __name__ == "__main__":

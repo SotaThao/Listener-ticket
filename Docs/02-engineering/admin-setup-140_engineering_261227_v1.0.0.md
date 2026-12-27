@@ -10,7 +10,7 @@ owner: AlexChu
 
 # Engineering #140 · Cài đặt và vận hành hệ năm bot trên trang Admin
 
-- **Ticket:** #140 · **Phạm vi tài liệu này:** Phần 1 và Phần 2 (tách cài đặt, bộ chạy, Telegram, quản lý dự án, trang Năm bot). Phần 3 (gói cài Linux) thực hiện riêng.
+- **Ticket:** #140 · **Phạm vi tài liệu này:** Phần 1, Phần 2 (tách cài đặt, bộ chạy, Telegram, quản lý dự án, trang Năm bot) và Phần 3 (gói cài Linux đứng cạnh hệ cũ).
 
 ## 1. Bối cảnh và ràng buộc máy chủ
 
@@ -83,5 +83,77 @@ Quyết định kiến trúc:
 ## 3. Kiểm thử
 
 - Node (`agent-team/core/test/settings.test.mjs`, `project-setup.test.mjs`; `agent-team/bots/test/supervisor.test.mjs`, `telegram-setup.test.mjs`, `admin-setup-e2e.test.mjs`): kiểm cài đặt tách hai tệp, bộ chạy đa nền tảng, chứng minh `owner.mjs` không tự gọi `fetch`/`spawn`, Telegram/báo cáo, dự án, và luồng E2E trọn vẹn có quét token giả trong câu trả lời Admin, SQLite, tệp trạng thái/yêu cầu, nhật ký và danh sách tiến trình. Tự động chạy trên Windows, Linux và macOS trong `.github/workflows/kiem-thu.yml`.
-- Admin HTTP (`listener/tests/test_agent_team_admin.py`): kiểm `home` trống, quyền mật khẩu, GitHub qua bộ chạy và luồng E2E trọn vẹn qua HTTP thật.
-- Trình duyệt (`listener/tests/test_admin_static.py`): kiểm tĩnh không chứa `http(s)://`, không dùng parser sink, và bài trình duyệt headless ở 360 px và 1440 px cho tất cả thẻ và hộp thoại mới.
+- Admin HTTP (`listener/tests/test_agent_team_admin.py`): kiểm `home` trống, quyền mật khẩu, GitHub qua bộ chạy, luồng E2E trọn vẹn qua HTTP thật và chế độ `only_agent_team` (mọi đường cũ trả 404, chạy không cần `[storage]`).
+- Trình duyệt (`listener/tests/test_admin_static.py`): kiểm tĩnh không chứa `http(s)://`, không dùng parser sink, và bài trình duyệt headless ở 360 px và 1440 px cho tất cả thẻ/hộp thoại và chế độ `only_agent_team`.
+- Gói cài Linux (`deploy/test_agent_team_install.py` và job `agent-team-linux-install` trong `.github/workflows/kiem-thu.yml`): kiểm tĩnh unit/script (chạy được trên Windows), `shellcheck`, và bài cài thật trên `ubuntu-latest` (thiếu điều kiện, cổng bận, khóa `flock`, cài qua pty, bật, HTTP Admin, yêu cầu qua bộ chạy với Telegram giả ở `127.0.0.1`, cách ly `InaccessiblePaths`, nâng cấp, tự quay về khi bản mới hỏng, `rollback`, khởi động lại, `disable`, `remove`, và xác minh hệ cũ không đổi PID/mã băm/thời gian sửa).
+
+## 4. Cài trên máy chủ Linux
+
+Gói cài đặt hệ năm bot chạy song song cạnh hệ cũ (`tg-triage*`, `microbig-*`, `tg-gd2*`): không sửa, không khởi động lại và không ghi vào bất kỳ tệp nào của hệ cũ. Khi gỡ, hệ cũ không bị ảnh hưởng.
+
+### 4.1. Cấu trúc tệp trên máy chủ
+
+| Thành phần | Đường dẫn | Ghi chú |
+|---|---|---|
+| Mã nguồn từng bản | `/opt/agent-team/releases/<mã-bản>/` | Thuộc `root`, chỉ đọc; có liên kết `current` và `previous` |
+| Thư viện riêng | `<bản>/lib/agentfleet_common` | Chép từ `/opt/agentfleet/listener/.venv` để Admin chạy bằng `/usr/bin/python3` (>= 3.11) với `PYTHONPATH` |
+| Cấu hình | `/etc/agent-team/settings.json`, `admin.toml`, `secrets/admin-password` | `0750 root:tglistener`, tệp `0640`; không bị ghi đè khi cài lại |
+| Dữ liệu | `/data/agent-team` | `0700 tglistener:tglistener`; `settings.json` không nằm trong đây |
+| Dịch vụ systemd | `agent-team.service`, `agent-team-admin.service` | Tệp tmpfiles tại `/etc/tmpfiles.d/agent-team.conf` |
+
+Trang Admin riêng chạy với `[admin] only_agent_team = true` (mặc định `false`), chỉ mở đăng nhập/đăng xuất, tệp tĩnh, `/api/me` và `/api/agent-team*`; mọi đường cũ trả `404` và không mở cơ sở dữ liệu hay kho bí mật của Listener.
+
+### 4.2. Các lệnh quản lý
+
+Chạy bằng `sudo` từ bản giải nén của kho mã nguồn (`deploy/agent-team/install-agent-team.sh`), có khóa `flock` chống chạy song song:
+
+| Lệnh | Tác dụng |
+|---|---|
+| `sudo bash deploy/agent-team/install-agent-team.sh install [--dia-chi <IPv4>] [--cong-admin 8788] [--cong-may 8790]` | Kiểm đủ điều kiện trước khi ghi gì (báo mọi thứ còn thiếu trong một lần kèm lệnh cài), chép bản mới, tạo cấu hình nếu chưa có, hỏi mật khẩu Admin qua `admin-passwd`, thử sandbox và `systemd-analyze verify`. Chưa khởi động và chưa đổi `current`. |
+| `sudo bash deploy/agent-team/install-agent-team.sh enable` | Sao lưu `team.sqlite` bằng backup của SQLite (giữ 5 bản gần nhất trong `/data/agent-team/backups/`), chuyển `current`, bật cả hai dịch vụ, chờ nhịp mới trong `trang-thai.json` và Admin trả lời. Không lên được thì tự quay về bản trước (hoặc tắt nếu là lần đầu) và in nhật ký từ `journal`. |
+| `sudo bash deploy/agent-team/install-agent-team.sh rollback` | Sao lưu `team.sqlite`, chuyển `current` về `previous`, khởi động lại và chờ khỏe. |
+| `sudo bash deploy/agent-team/install-agent-team.sh disable` | Tắt cả hai dịch vụ `agent-team.service` và `agent-team-admin.service`. |
+| `sudo bash deploy/agent-team/install-agent-team.sh status` | In bản đang dùng/bản trước, tình trạng hai dịch vụ, địa chỉ Admin, nhịp và trạng thái từng bot (không in bí mật). |
+| `sudo bash deploy/agent-team/install-agent-team.sh remove` | Tắt và gỡ unit, tmpfiles, `/opt/agent-team`. **Giữ nguyên** `/data/agent-team` và `/etc/agent-team` để Owner tự quyết. |
+
+### 4.3. Từng bước Owner thực hiện
+
+1. **Giải nén mã nguồn** của nhánh/bản phát hành lên máy chủ.
+2. **Cài bản mới (chưa chạy):**
+   ```bash
+   sudo bash deploy/agent-team/install-agent-team.sh install
+   ```
+   - Mặc định tự lấy IPv4 Tailscale từ `tailscale ip -4` (chỉ nhận loopback `127.0.0.0/8` hoặc Tailscale `100.64.0.0/10`). Nếu máy không có Tailscale, gói tự dùng `127.0.0.1` và không bật `cong_may`.
+   - Lần đầu sẽ hỏi mật khẩu Admin trực tiếp trên terminal (`admin-passwd`).
+3. **Bật hệ mới:**
+   ```bash
+   sudo bash deploy/agent-team/install-agent-team.sh enable
+   ```
+   Khi xong, lệnh in địa chỉ Admin mới (ví dụ `http://<IP>:8788/`).
+4. **Hoàn tất cấu hình trên trang Admin mới:** đăng nhập bằng mật khẩu vừa đặt, kết nối GitHub, thêm dự án, thêm kết nối Telegram, gán kênh và chọn nơi nhận báo cáo.
+5. **Kiểm tra tình trạng bất cứ lúc nào:**
+   ```bash
+   sudo bash deploy/agent-team/install-agent-team.sh status
+   ```
+
+### 4.4. Quay lại bản trước và gỡ bỏ
+
+- **Quay lại bản trước** (sau một lần nâng cấp):
+  ```bash
+  sudo bash deploy/agent-team/install-agent-team.sh rollback
+  ```
+- **Tạm tắt cả hai dịch vụ:**
+  ```bash
+  sudo bash deploy/agent-team/install-agent-team.sh disable
+  ```
+- **Gỡ hệ mới mà giữ dữ liệu/cấu hình:**
+  ```bash
+  sudo bash deploy/agent-team/install-agent-team.sh remove
+  ```
+  Sau khi gỡ, `/data/agent-team` và `/etc/agent-team` vẫn còn để lưu trữ hoặc cài lại. Chỉ xóa thủ công hai thư mục này nếu Owner chắc chắn không cần nữa.
+
+### 4.5. Giới hạn hiện tại
+
+- **Chọn model AI:** hệ mới đọc chỉ-đọc `/var/lib/microbig-review/decisions/microbig-models.json`; việc đổi model và kết nối hãng AI vẫn thực hiện ở trang Admin của hệ cũ.
+- **Sandbox và đăng nhập Codex:** bộ chạy vẫn mượn môi trường Playwright/Node trong `/opt/agentfleet/gd2`, công cụ Node ở `/opt/microbig-tools`, `/data/agent-vendors`, hai tệp quota (`/run/tg-codex-quota/quota.json`, `/run/tg-vendor-quota/quota.json`) và phiên đăng nhập Codex (`/run/tg-gd2-codex/auth.json`, nhóm `codexapp`) của hệ cũ.
+- **Tải ảnh bằng chứng lên GitHub (`publish.mjs`):** dịch vụ `agent-team.service` chủ động ẩn `/run/tg-gd2` (không mở quyền đọc phiên trình duyệt GitHub `/run/tg-gd2/writer.json` của hệ cũ). Khi không có phiên này, ảnh `before.png`/`after.png` vẫn được chụp và lưu cục bộ trong `/data/agent-team/jobs/` và PR vẫn tạo bình thường, chỉ bỏ qua bước nhúng URL ảnh lên GitHub.

@@ -357,7 +357,9 @@ def main(argv=None, *, editor_factory=None) -> int:
             return secret_verify.probe_main(sys.stdin.buffer, sys.stdout)
         if args.command == "admin":
             from .admin import serve
-            serve(load_admin_config(args.config), load_database_path(args.config))
+            admin_config = load_admin_config(args.config)
+            db_path = None if admin_config is not None and admin_config.only_agent_team else load_database_path(args.config)
+            serve(admin_config, db_path)
             return 0
         if args.command == "admin-passwd":
             from .admin import write_password_hash

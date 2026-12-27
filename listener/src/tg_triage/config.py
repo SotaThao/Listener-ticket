@@ -287,6 +287,7 @@ class AdminConfig:
     telegram_session_path: str = ""
     delivery_enabled: bool = False
     delivery_telegram_send: bool = False
+    only_agent_team: bool = False
 
     @property
     def address(self):
@@ -527,9 +528,14 @@ def load_admin_config(path, environ=None):
     if "admin" not in data:
         return None
     env = os.environ if environ is None else environ
-    mode = _mode(data, env, default="dry-run")
+    table = _optional_table(data, "admin")
+    only_agent_team = table.get("only_agent_team", False)
+    if type(only_agent_team) is not bool:
+        raise ConfigError("admin.only_agent_team: expected boolean")
     paths = _secrets_paths(data)
-    config = _parse_admin_config(data, paths, _required_secrets(data, mode, include_admin=True))
+    required = (frozenset(("admin-password",)) if only_agent_team
+                else _required_secrets(data, _mode(data, env, default="dry-run"), include_admin=True))
+    config = _parse_admin_config(data, paths, required)
     try:
         _validate_admin_secret_stat(config.password_hash_file.stat(follow_symlinks=False))
     except FileNotFoundError:
@@ -545,6 +551,9 @@ def _parse_admin_config(data, paths, required):
     if "admin" not in data:
         return None
     table = _optional_table(data, "admin")
+    only_agent_team = table.get("only_agent_team", False)
+    if type(only_agent_team) is not bool:
+        raise ConfigError("admin.only_agent_team: expected boolean")
     bind = _string(table, "bind", "admin.bind", default="127.0.0.1:8787")
     try:
         host, port = bind.rsplit(":", 1)
@@ -557,6 +566,9 @@ def _parse_admin_config(data, paths, required):
     hours = _integer(table.get("session_hours", 12), "admin.session_hours")
     if hours > 72:
         raise ConfigError("admin.session_hours: expected integer from 1 to 72")
+    if only_agent_team:
+        return AdminConfig(bind, paths.dir / "admin-password", hours, paths,
+                           frozenset(("admin-password",)), "", False, False, True)
     session = _string(_optional_table(data, "telegram"), "session_path",
                       "telegram.session_path", empty=True, default="")
     return AdminConfig(bind, paths.dir / "admin-password", hours, paths, required, session,

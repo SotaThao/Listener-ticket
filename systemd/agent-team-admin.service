@@ -1,0 +1,43 @@
+# Dedicated Admin UI serving only the five-bot page (no Listener DB or legacy secrets).
+[Unit]
+Description=Agent Team Admin UI
+After=network-online.target tailscaled.service
+Wants=network-online.target
+ConditionPathExists=/etc/agent-team/admin.toml
+ConditionPathIsDirectory=/opt/agent-team/current
+
+[Service]
+User=tglistener
+Group=tglistener
+Environment=PYTHONPATH=/opt/agent-team/current/listener/src:/opt/agent-team/current/lib
+Environment=PYTHONUTF8=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HOME=/data/agent-team/.home
+Environment=AGENT_TEAM_FILE=/data/agent-team/team.sqlite
+Environment=AGENT_TEAM_PROGRAM=/opt/agent-team/current/agent-team/core/owner.mjs
+Environment=AGENT_TEAM_NODE=/opt/microbig-tools/bin/node
+ExecStart=/usr/bin/python3 -m tg_triage admin --config /etc/agent-team/admin.toml
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+UMask=0077
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 100.64.0.0/10
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+Delegate=no
+ReadWritePaths=/data/agent-team
+InaccessiblePaths=-/var/lib/agentfleet -/etc/tg-triage -/etc/agentfleet -/etc/tg-gd2 -/etc/tg-delivery -/etc/tg-triage-code-sync -/var/lib/microbig-delivery -/var/lib/microbig-review -/run/tg-triage-secretd -/run/tg-triage-codex-app -/run/tg-gd2 -/run/tg-gd2-codex -/var/lib/tg-triage-secretd -/var/lib/tg-triage-audit -/var/lib/tg-triage-codex -/var/lib/tg-triage-codex-workspace -/var/lib/tg-triage-secret-notices -/var/lib/tg-gd2 -/data/agentfleet -/data/agent-vendors
+MemoryMax=512M
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

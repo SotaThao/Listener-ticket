@@ -519,6 +519,61 @@ TEAM_SETUP_FLOW = r"""
   } catch (error) { document.title = "SETUP_FAIL " + error.message; }
 })();
 """
+TEAM_ONLY_HTTP = r"""
+const requested = [];
+window.fetch = async (path) => {
+  requested.push(path);
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  const common = { configured: true, ok: true, csrf_token: "b".repeat(64), confirm_seconds: 0 };
+  if (path === "/api/me") return reply(200, { ok: true, server_time: 1800000000, poll_ms: 1000, agent_team_only: true });
+  if (path === "/api/agent-team") return reply(200, {
+    ...common,
+    chua_khoi_tao: false,
+    bo_chay: { chay: true, nhip: Date.now(), bat_dau: Date.now() - 60000, cong_may: false, co_models: false, routes_du_an: [],
+      bot: { listener: { trang_thai: "dang-chay", tu: Date.now(), so_lan_chay_lai: 0, loi_gan_nhat: null, cho_den: null } } },
+    cai_dat: { ket_noi: [], bao_cao: null, bao_cao_dang_cho: null, nhat_ky: {}, bot_orca: null, loi: null },
+    ket_qua_yeu_cau: [],
+    dung_het: false, tam_dung: [], bot_orca: { tam_dung: false, luc: null },
+    ticket: [], may: [], may_tram: { cong: { dia_chi: null, chay: false }, ds: [] },
+    github: { dang_nhap: null, trang_ma: "https://github.com/login/device", ds: [], du_an: [] },
+    kenh: [], kenh_thay: [], khong_ro: [], nhom_cho: [], nhom_con_lai: 0, du_an: [],
+    bot: [{ ma: "listener", ten: "Listener", cho: 0, dang_lam: 0, tin_cho_gui: 0, tam_dung: false }],
+  });
+  return reply(404, { error: "not_found" });
+};
+"""
+TEAM_ONLY_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const v = check(); if (v) return v; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (v, what) => { if (!v) throw new Error(what); };
+  const $ = id => document.getElementById(id);
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  try {
+    await until(() => !$("team-dashboard").hidden && $("team-card-setup"), "auto opens agent-team");
+    expect(location.hash === "#agent-team", "redirects old hash to #agent-team: " + location.hash);
+    const visibleLinks = [...document.querySelectorAll("#view-nav a")].filter(a => !a.hidden && !a.closest("[hidden]"));
+    expect(visibleLinks.length === 1 && visibleLinks[0].id === "team-view-link", "only one menu item visible");
+    expect($("project-switcher").hidden, "project switcher hidden");
+    expect(document.querySelector(".sidebar-bot-pill").hidden, "legacy bot pill hidden");
+    const setupText = $("team-card-setup").textContent;
+    expect(!document.querySelector('[data-key="team-setup-models"]'), "no AI & Provider button in only mode");
+    expect(!setupText.includes("Mở AI & Provider"), "no link text to old AI & Provider page");
+    expect(setupText.includes("Admin của hệ cũ"), "explains model is picked in old Admin");
+    for (const oldHash of ["#batches", "#runs", "#costs", "#secrets/models", "#agent-reports"]) {
+      go(oldHash);
+      await new Promise(r => setTimeout(r, 40));
+      expect(!$("team-dashboard").hidden && location.hash === "#agent-team", "old hash stays on agent-team: " + oldHash);
+    }
+    const forbidden = requested.filter(p => p !== "/api/me" && p !== "/api/agent-team" && !p.startsWith("/api/agent-team/"));
+    expect(forbidden.length === 0, "must not call legacy APIs: " + forbidden.join(", "));
+    expect(document.documentElement.scrollWidth <= innerWidth, "fits at " + innerWidth);
+    document.title = "ONLY_PASS";
+  } catch (error) { document.title = "ONLY_FAIL " + error.message; }
+})();
+"""
 # One ticket on which GĐ2 asks the Owner. Everything the page reads is made up here.
 ANSWER_HTTP = r"""
 const sent = [];
@@ -1745,6 +1800,13 @@ class AdminStaticTests(unittest.TestCase):
         for viewport, mode in ((360, "setup"), (1440, "setup"), (360, "fresh"), (360, "complete")):
             with self.subTest(viewport=viewport, mode=mode):
                 self.assertEqual(self.headless_title(viewport, f'const MODE = "{mode}";' + TEAM_SETUP_HTTP, TEAM_SETUP_FLOW, "batches"), "SETUP_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_agent_team_only_mode_in_browser(self):
+        for viewport in (360, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, TEAM_ONLY_HTTP, TEAM_ONLY_FLOW, "batches"), "ONLY_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

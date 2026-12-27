@@ -3,7 +3,7 @@
 window.agentTeam = parts => {
   "use strict";
   const { $, element, setText, setStatus, reconcileRows, request, renderStepper, renderTrace, deliveryButton, deliveryTag, deliveryCardBlock,
-    pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active } = parts;
+    pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active, onlyAgentTeam = () => false } = parts;
   const POLL = 5000;
   const main = $("team-dashboard"), body = $("team-body");
   const labels = ["Làm rõ", "Tái hiện", "Đề xuất", "Duyệt", "Sửa", "Kiểm", "Merge", "Kiểm trang", "Xong"];
@@ -210,8 +210,11 @@ window.agentTeam = parts => {
         thieu: "Chưa chọn cuộc trò chuyện nhận báo cáo cho Owner.",
         nut: "Chọn nơi nhận", mo: () => activeConns.length ? openReportChooseDialog() : jumpTo("team-card-telegram") },
       { id: "models", ten: "Model AI", bat_buoc: true, xong: sup.co_models === true,
-        thieu: sup.chay ? "Chưa có tệp cấu hình model AI hợp lệ." : "Cần bộ chạy để kiểm tra cấu hình model AI.",
-        nut: "Mở AI & Provider", mo: () => { location.hash = "#secrets/models"; } },
+        thieu: onlyAgentTeam()
+          ? (sup.chay ? "Chưa có tệp cấu hình model AI hợp lệ. " : "Cần bộ chạy để kiểm tra cấu hình model AI. ") + "Model đang được chọn ở trang Admin của hệ cũ."
+          : (sup.chay ? "Chưa có tệp cấu hình model AI hợp lệ." : "Cần bộ chạy để kiểm tra cấu hình model AI."),
+        xongText: onlyAgentTeam() ? "Đã sẵn sàng. Model đang được chọn ở trang Admin của hệ cũ." : "Đã sẵn sàng.",
+        nut: onlyAgentTeam() ? null : "Mở AI & Provider", mo: onlyAgentTeam() ? null : () => { location.hash = "#secrets/models"; } },
       { id: "may-tram", ten: "Máy trạm", bat_buoc: false, xong: hasMachine,
         thieu: "Chưa có máy trạm sẵn sàng nhận việc sửa mã.",
         nut: "Thêm máy", mo: () => data.may_tram?.cong?.chay ? addMachine() : jumpTo("team-card-machines") },
@@ -221,10 +224,10 @@ window.agentTeam = parts => {
     const missingRequired = items.filter(item => item.bat_buoc && !item.xong).length;
     const missingOptional = items.filter(item => !item.bat_buoc && !item.xong).length;
     const list = rows(items, item => [
-      nameOf(item.ten, item.xong ? "Đã sẵn sàng." : item.thieu),
+      nameOf(item.ten, item.xong ? (item.xongText || "Đã sẵn sàng.") : item.thieu),
       deliveryTag(item.bat_buoc ? "Bắt buộc" : "Nên có", item.bat_buoc ? "idle" : "idle"),
       deliveryTag(item.xong ? "Xong" : "Còn thiếu", item.xong ? "ok" : item.bat_buoc ? "need" : "hold"),
-      !item.xong ? deliveryButton(item.nut, item.bat_buoc ? "delivery-primary" : "", item.mo, "team-setup-" + item.id) : null,
+      !item.xong && item.nut ? deliveryButton(item.nut, item.bat_buoc ? "delivery-primary" : "", item.mo, "team-setup-" + item.id) : null,
     ]);
 
     if (missingRequired === 0 && missingOptional === 0) {
@@ -1221,7 +1224,7 @@ window.agentTeam = parts => {
       });
     }
     const boChayKey = data.bo_chay && { ...data.bo_chay, nhip: data.bo_chay.nhip ? Math.floor(data.bo_chay.nhip / 60000) : null };
-    const view = JSON.stringify(id === null ? { ...data, csrf_token: "", confirm_seconds: 0, bo_chay: boChayKey, numbers, install: install?.lenh, guide, ghNotice, tgNotice, reportLink, projNotice, sysNotice,
+    const view = JSON.stringify(id === null ? { ...data, only: onlyAgentTeam(), csrf_token: "", confirm_seconds: 0, bo_chay: boChayKey, numbers, install: install?.lenh, guide, ghNotice, tgNotice, reportLink, projNotice, sysNotice,
       may_tram: data.may_tram && { ...data.may_tram, ds: data.may_tram.ds.map(({ luc, lenh_con, viec, ...item }) => ({ ...item, luc: ago(luc), con: Math.ceil((lenh_con ?? 0) / 60000), viec: viec?.chi_tiet })) },
       may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
     if (view === bodyKey) return;
@@ -1245,7 +1248,7 @@ window.agentTeam = parts => {
       if (!response.ok) throw new Error();
       const answer = await response.json();
       if (turn !== asked) return;
-      $("team-view-link").hidden = !answer.configured;
+      $("team-view-link").hidden = !onlyAgentTeam() && !answer.configured;
       if (!answer.configured) { setStatus($("team-status"), "Hệ năm bot chưa được cài trên máy này."); return; }
       let one = null;
       if (id !== null && shown && !answer.chua_khoi_tao) {
