@@ -132,7 +132,7 @@ def run_with_pty(cmd, answers, timeout=180):
                 buf += text
                 sys.stdout.write(text)
                 sys.stdout.flush()
-                if pending and buf.rstrip().endswith(":"):
+                if pending and text.strip() and buf.endswith("password: "):  # the prompt itself, not the line above it
                     ans = pending.pop(0)
                     os.write(master_fd, (ans + "\n").encode("utf-8"))
             elif proc.poll() is not None:
