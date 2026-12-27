@@ -2,7 +2,7 @@
 // account when one runs out. Orca is told what to do by this program; no bot and no person has to be there.
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -17,6 +17,10 @@ const GIT = () => process.env.MICROBIG_GIT || 'git'
 const FRESH = 2 // looks in a row at an agent that stands still before it counts as ended
 const wait = (ms, signal) => sleep(ms, undefined, { signal }).catch(error => { if (!signal?.aborted) throw error })
 const words = (value, limit = 160) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit)
+
+/** One folder can have two names: a link (macOS: /tmp), or a short name on Windows. Git answers with the real one. */
+const real = path => { try { return realpathSync.native(path) } catch { return path } }
+const samePath = (a, b) => relative(real(a), real(b)) === ''
 
 /** What the agent said or did last, as one line for the Owner. */
 function told(blocks) {
@@ -44,7 +48,7 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
     const items = result[kind + 's'] ?? result.items ?? result
     if (!Array.isArray(items)) throw new Error('Orca chưa trả danh sách ' + kind + '.')
     const field = tao.title ? 'title' : 'path'
-    const found = items.filter(item => tao.title ? item?.title === tao.title : item?.path && relative(item.path, tao.dir) === '')
+    const found = items.filter(item => tao.title ? item?.title === tao.title : item?.path && samePath(item.path, tao.dir))
     if (!found.length && items.some(item => typeof item?.[field] !== 'string')) throw new Error('Thiếu ' + field + ' trong danh sách ' + kind + ' của Orca.')
     if (found.length > 1) throw new Error('Chưa xác định được ' + kind + ' vừa tạo.')
     const [item] = found
@@ -132,7 +136,7 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
       return !info ? reserved : info.isFile() && readFileSync(marker, 'utf8') === dau
     }
     if (tree && (!dau || tree.goc !== goc || tree.stale || !tree.nhanh.endsWith('-' + dau)
-      || cay && relative(cay, tree.cay) !== '' || !owned())) return left
+      || cay && !samePath(cay, tree.cay) || !owned())) return left
     cay ||= tree?.cay
     if (cay && (tree || !existsSync(cay))) {
       if (!await remove(['worktree', 'rm', '--worktree', 'path:' + cay, '--force'])) left.cay = cay

@@ -7,7 +7,7 @@
 // The installed program stays as it is in `app`. A newer one is put next to it, in `ban/<version>`, and only used once it is complete.
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -262,10 +262,16 @@ async function update(link, expected) {
   use(ban)
 }
 
+/** A version that has reached the gate is good. A later stop, such as the computer going down, is no reason to go back. */
+function proven(entry) {
+  const ban = readText(USED)
+  if (valid(ban) && programOf(ban) === entry) rmSync(join(NEWER, ban, 'truoc.txt'), { force: true })
+}
 /** A new program may pass "ban" yet fail before its first beat. Do not keep starting the same broken version. */
 function rollBack(entry) {
   const ban = readText(USED)
   if (!valid(ban) || programOf(ban) !== entry) return false
+  if (!existsSync(join(NEWER, ban, 'truoc.txt'))) return false // it has worked before, see proven()
   const previous = readText(join(NEWER, ban, 'truoc.txt'))
   writeFileSync(BAD, JSON.stringify({ ban, at: Date.now() }))
   if (previous !== ban && complete(previous)) use(previous)
@@ -313,7 +319,7 @@ async function install(url, ma) {
 /** Beats, checks and works until it is removed or there is a new version. */
 async function serve() {
   lock = await acquire('dang-chay.sqlite', true)
-  if (process.connected && newest() !== SELF) return NEW_VERSION // a waiting child may have missed an update
+  if (process.connected && realpathSync(newest()) !== realpathSync(SELF)) return NEW_VERSION // a waiting child may have missed an update
   let current = null, running, checked = 0, asked = true, state = '', stop = new AbortController(), off = [], counted = 0, broken = {}, ready = false
   try { broken = { ...JSON.parse(readText(BAD)), rollback: true } } catch { /* no failed version */ }
   const hands = orcaHands({ home: HOME, off: () => off, log: say })
@@ -405,7 +411,7 @@ async function supervise() {
   for (;;) {
     const entry = newest(), child = spawn(process.execPath, [entry, 'lam'], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], windowsHide: true })
     let ready = false
-    child.on('message', message => { ready ||= message?.ready === true })
+    child.on('message', message => { if (message?.ready === true && !ready) { ready = true; proven(entry) } })
     const end = signal => { child.kill(signal); process.exit(0) }
     for (const signal of ['SIGTERM', 'SIGINT']) process.removeAllListeners(signal).once(signal, () => end(signal))
     const code = await new Promise(done => { child.on('close', done); child.on('error', () => done(1)) })
@@ -431,4 +437,5 @@ async function main([what, url, code]) {
   console.error('Cách dùng: node worker.mjs cai <địa chỉ> <mã> | chay | kiem | tu-chay | thoi-tu-chay | ban')
   process.exitCode = 1
 }
-if (process.argv[1] && SELF === process.argv[1]) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })
+// Node gives the real path here, but the one that was typed there (macOS: /tmp is a link).
+if (process.argv[1] && realpathSync(SELF) === realpathSync(process.argv[1])) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })

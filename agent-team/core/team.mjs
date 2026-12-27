@@ -65,6 +65,14 @@ export function openTeam(path, { readOnly = false } = {}) {
   const one = (sql, ...given) => db.prepare(sql).get(...given)
   const run = (sql, ...given) => db.prepare(sql).run(...given)
   const history = id => all('SELECT * FROM su_kien WHERE ticket = ? ORDER BY id', id).map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) }))
+  const set = (id, change) => {
+    const names = Object.keys(change)
+    if (!names.length) return
+    run(`UPDATE ticket SET ${names.map(name => name + ' = ?').join(', ')} WHERE id = ?`,
+      ...names.map(name => JSON_FIELDS.includes(name) ? JSON.stringify(change[name]) : change[name]), id)
+  }
+  const log = (ticket, vai, event, from, to, data) => Number(run('INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ticket.id, new Date().toISOString(), vai, event, from, to, ticket.luot, JSON.stringify(data ?? {})).lastInsertRowid)
   /** All or nothing, and one writer at a time over every process. */
   function together(body, start = 'BEGIN IMMEDIATE') {
     db.exec(start)
@@ -122,9 +130,14 @@ export function openTeam(path, { readOnly = false } = {}) {
     }
     if (!columns('ticket').includes('da_duyet')) {
       db.exec('ALTER TABLE ticket ADD COLUMN da_duyet INTEGER NOT NULL DEFAULT 0; UPDATE ticket SET da_duyet = duyet;')
-      // Only numbered queues can still have a grant. A revised proposal may have cleared the approval flag.
-      for (const { id } of all('SELECT id FROM ticket WHERE uy_quyen = ? AND duyet = 0', FULL)) {
-        if (history(id).map(permission()).at(-1)?.agreed) run('UPDATE ticket SET da_duyet = 1 WHERE id = ?', id)
+      // Only numbered queues can still have a grant, and their program did not end it at every change of scope. A revised
+      // proposal may also have cleared the approval flag. The history says what still holds.
+      for (const ticket of all("SELECT * FROM ticket WHERE uy_quyen <> 0 OR id IN (SELECT ticket FROM su_kien WHERE su_kien = 'duyet')")) {
+        const { given = 0, agreed } = history(ticket.id).map(permission()).at(-1) ?? {}
+        if (agreed) set(ticket.id, { da_duyet: 1 })
+        if (given >= ticket.uy_quyen) continue
+        log(ticket, 'dieu-phoi', 'thu-hoi', ticket.trang_thai, ticket.trang_thai, { ly_do: 'Nâng cấp hàng chờ. Quyền cũ đã hết hiệu lực, Owner cấp lại nếu cần.' })
+        set(ticket.id, { uy_quyen: 0 })
       }
     }
     // `lan` distinguishes an invitation sent again after the machine became unavailable from a duplicate delivery.
@@ -151,14 +164,6 @@ export function openTeam(path, { readOnly = false } = {}) {
     return found
   }
   const shown = ({ khoa, da_doc, bo_sung, da_duyet, ...ticket }) => ({ ...ticket, ten_trang_thai: STATES[ticket.trang_thai].ten })
-  const set = (id, change) => {
-    const names = Object.keys(change)
-    if (!names.length) return
-    run(`UPDATE ticket SET ${names.map(name => name + ' = ?').join(', ')} WHERE id = ?`,
-      ...names.map(name => JSON_FIELDS.includes(name) ? JSON.stringify(change[name]) : change[name]), id)
-  }
-  const log = (ticket, vai, event, from, to, data) => Number(run('INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    ticket.id, new Date().toISOString(), vai, event, from, to, ticket.luot, JSON.stringify(data ?? {})).lastInsertRowid)
   const tell = (id, den, loai, noi_dung = '', nguon = null, hoi = null) => run('INSERT INTO tin (ticket, den, loai, noi_dung, nguon, hoi) VALUES (?, ?, ?, ?, ?, ?)', id, den, loai, noi_dung, nguon, hoi)
   const notice = (id, kind, text, at) => {
     if (!one("SELECT 1 FROM tin WHERE ticket = ? AND den = 'owner' AND loai = ? AND noi_dung = ? AND hoi = ?", id, kind, text, at)) tell(id, 'owner', kind, text, null, at)
@@ -280,9 +285,11 @@ export function openTeam(path, { readOnly = false } = {}) {
       const may = change.may ?? ticket.may
       const busy = one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam' AND id <> ?", may, id)
       if (busy && event === 'giao-may') throw new Refused('machine', `${may} đang làm ticket #${busy.so}.`)
-      if (event === 'giao-may' && one('SELECT 1 FROM may WHERE ten = ? AND san_sang = 0', may)) throw new Refused('machine', `${may} chưa sẵn sàng nhận việc.`)
+      // The Owner may have let it rest or removed it since somebody chose it.
+      const open = one('SELECT 1 FROM may WHERE ten = ? AND san_sang = 1 AND nghi = 0', may)
+      if (event === 'giao-may' && !open) throw new Refused('machine', `${may} chưa sẵn sàng nhận việc.`)
       // During QA or CI the machine may have taken another ticket. Keep the repair and its files in the queue, and where it was.
-      if (busy || event !== 'giao-may' && lastMachine(ticket) && !team.places(id).length) change.trang_thai = 'san-sang'
+      if (busy || !open || event !== 'giao-may' && lastMachine(ticket) && !team.places(id).length) change.trang_thai = 'san-sang'
     }
     const den = change.trang_thai || ticket.trang_thai
     if (isPeerReturn(event) && den === 'cho-owner') {
@@ -380,8 +387,10 @@ export function openTeam(path, { readOnly = false } = {}) {
         const eligible = candidate => {
           const t = row(candidate.id)
           if (skipProjects?.has(t.du_an) || leave(t) || t.trang_thai === 'san-sang' && blockedBy(t)) return false
-          // A ticket tied to a busy machine must not hold up unrelated work on other machines.
-          if (by === 'dieu-phoi' && lastMachine(t) && team.machines().some(m => m.ten === t.may && m.noi && m.on_dinh && m.san_sang && !m.nghi && m.dang_lam !== null)) {
+          // A ticket that can only wait, for its own busy machine or for any at all, must not hold up the others: one of them
+          // may have a machine, or a question for the Owner.
+          if (by === 'dieu-phoi' && (lastMachine(t) ? team.machines().some(m => m.ten === t.may && m.noi && m.on_dinh && m.san_sang && !m.nghi && m.dang_lam !== null)
+            : !team.places(t.id).length)) {
             waiting ??= candidate
             return false
           }

@@ -91,6 +91,7 @@ export async function setup(t, agents = {}, more = {}) {
       return s.assign(id)
     },
     assign(id) {
+      if (!team.machines().some(machine => machine.ten === 'A')) team.beat('A')
       const dp = team.claim('dieu-phoi', 'dp')
       team.event('dieu-phoi', id, 'giao-may', { main: f.main, may: 'A', model: 'm@high' }, dp.key)
       return id

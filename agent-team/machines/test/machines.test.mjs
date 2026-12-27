@@ -272,6 +272,7 @@ function given(team, may) {
   say('ba', 'ro-viec', { tom_tat: 'a', pham_vi: 'a', tieu_chi: ['a'], uu_tien: 2, do_kho: 'de' })
   say('dev', 'de-xuat', { main: 'a'.repeat(40), nguyen_nhan: 'a', cach_sua: 'a', tep: ['a.css'], ke_hoach: { checks: ['TC-1: a'] } })
   team.event('owner', id, 'duyet')
+  if (!team.machines().some(machine => machine.ten === may)) team.beat(may)
   say('dieu-phoi', 'giao-may', { may, model: 'm@high' })
   return id
 }

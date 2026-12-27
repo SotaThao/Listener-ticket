@@ -2,7 +2,7 @@
 // they decide on line endings, so a patch from Windows and one from Linux are the same.
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Refused } from './note.mjs'
 
@@ -31,7 +31,12 @@ async function aside(dir, work) {
 export function take(dir, base) {
   return aside(dir, async ({ top, real, own, env }) => {
     await git(top, ['cat-file', '-e', base + '^{commit}']).catch(() => { throw new Refused('base', `Bản sao này không có phiên bản gốc ${base}.`) })
-    if (existsSync(real)) copyFileSync(real, own)
+    if (existsSync(real)) {
+      copyFileSync(real, own)
+      // Git reads a file again when it is as new as the index. A copy with a newer time would hide an edit of the same length.
+      const time = Math.floor(statSync(real).mtimeMs / 1000) - 1
+      utimesSync(own, time, time)
+    }
     await git(top, ['add', '-A'], { env })
     const cay = await line(top, ['write-tree'], { env })
     return { cay, patch: await git(top, ['diff-tree', '-p', '--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', base, cay]) }

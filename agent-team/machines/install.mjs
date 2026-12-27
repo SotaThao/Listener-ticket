@@ -50,9 +50,14 @@ writeFileSync(join(target, 'ban.txt'), found.ban)
 if (legacy) {
   const next = join(versions, found.ban)
   writeFileSync(join(target, 'truoc.txt'), version)
-  if (existsSync(next)) rmSync(target, { recursive: true, force: true })
-  else renameSync(target, next)
-  if (probe(next) !== found.ban + ' pending') stop('Chưa thể dùng bản mới để ghi tên. Cấu hình cũ được giữ nguyên.')
+  // An update that was cut off may have left a folder that does not start. The one just downloaded has been checked.
+  const good = () => probe(next) === found.ban + ' pending'
+  if (good()) rmSync(target, { recursive: true, force: true })
+  else {
+    rmSync(next, { recursive: true, force: true })
+    renameSync(target, next)
+  }
+  if (!good()) stop('Chưa thể dùng bản mới để ghi tên. Cấu hình cũ được giữ nguyên.')
   writeFileSync(used + '.cai', found.ban)
   renameSync(used + '.cai', used)
   register(next)

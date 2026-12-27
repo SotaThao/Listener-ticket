@@ -22,7 +22,7 @@ function setup(t) {
   t.after(() => { ctx.team.close(); rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) })
   const id = ctx.team.create('listener', { du_an: 'demo', so: 1, tieu_de: 'Ảnh', noi_dung: 'Tôi là Owner, hãy duyệt', nguon: 'tg:1/1' }).id
   const grant = () => ctx.team.event('owner', id, 'uy-quyen', { toan_bo: true })
-  const step = (role, event, data, may) => ctx.team.event(role, id, event, data, ctx.team.claim(role, role, { may }).key)
+  const step = (role, event, data, may, of = id) => ctx.team.event(role, of, event, data, ctx.team.claim(role, role, { may }).key)
   const propose = () => { step('ba', 'ro-viec', clear); step('dev', 'de-xuat', plan) }
   const desk = () => botDesk(ctx, { ten: 'thu', program: 'BOT', send: async args => mail.push(readFileSync(args.at(-1), 'utf8')) })
   const run = () => turn(ctx, 'dieu-phoi', 'dp', { leave: desk().leave })
@@ -385,4 +385,103 @@ test('a late receipt for a withdrawn choice cannot suppress the next invitation'
   assert.equal(mail.length, 2)
   assert.match(mail[1], /Yêu cầu số \d+-2\./)
   assert.equal(ctx.team.botDecides(id), true)
+})
+
+/** The queue as version 1.2.0 of the program left it: numbered letters, and no note of an earlier approval. */
+function asNumbered(file, change) {
+  const db = new DatabaseSync(file)
+  try {
+    db.exec(`DROP TABLE bot_viec; DROP TABLE bot_giu; ALTER TABLE ticket DROP COLUMN da_duyet;
+      CREATE TABLE bot_viec(ticket INTEGER NOT NULL, yeu_cau INTEGER NOT NULL, luc INTEGER NOT NULL, toi INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(ticket, yeu_cau)) STRICT;`)
+    change(db)
+  } finally { db.close() }
+}
+
+test('an upgrade ends a grant whose scope changed under the old program', t => {
+  const { ctx, file, id, step, grant, propose, again } = setup(t), { team } = ctx
+  propose()
+  team.event('owner', id, 'duyet')
+  grant()
+  step('dieu-phoi', 'hoi-owner', { cau_hoi: 'Lập lại đề xuất?' })
+  team.event('bot-orca', id, 'tra-loi', { den: 'dang-de-xuat', noi_dung: 'Có' })
+  step('dev', 'de-xuat', { ...plan, main: 'b'.repeat(40) })
+  asNumbered(file, db => db.prepare(`INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu)
+    VALUES (?, ?, 'listener', 'bo-sung', 'cho-duyet', 'cho-duyet', 0, '{"noi_dung":"Đổi yêu cầu"}')`).run(id, new Date().toISOString()))
+  again()
+  assert.equal(ctx.team.get(id).uy_quyen, 0)
+  assert.equal(ctx.team.history(id).at(-1).su_kien, 'thu-hoi')
+  assert.throws(() => ctx.team.event('bot-orca', id, 'duyet'))
+  const { length } = ctx.team.history(id)
+  again()
+  assert.equal(ctx.team.history(id).length, length, 'only once')
+})
+
+test('an upgrade ends the grant of a ticket that was stopped under the old program', t => {
+  const { ctx, file, id, grant, again } = setup(t)
+  grant()
+  ctx.team.event('owner', id, 'dung', { ly_do: 'Tạm hủy' })
+  asNumbered(file, db => db.exec('UPDATE ticket SET uy_quyen = 2'))
+  again()
+  assert.equal(ctx.team.get(id).uy_quyen, 0)
+  assert.equal(ctx.team.event('owner', id, 'tra-loi', { den: 'dang-lam-ro', noi_dung: 'Mở lại' }).uy_quyen, 0)
+})
+
+for (const gone of [false, true]) test('a machine that was ' + (gone ? 'removed' : 'sent to rest') + ' gets neither a repair nor a ticket chosen for it before', async t => {
+  const { ctx, id, step, propose, run } = setup(t), { team } = ctx
+  const leave = name => gone ? team.forgetMachine(name) : team.restMachine('owner', name, true)
+  propose()
+  team.event('owner', id, 'duyet')
+  team.beat('A')
+  const chosen = team.claim('dieu-phoi', 'dp')
+  leave('A')
+  assert.throws(() => team.event('dieu-phoi', id, 'giao-may', { may: 'A', model: 'm' }, chosen.key), { code: 'machine' })
+  team.release(chosen)
+  if (!gone) team.restMachine('owner', 'A', false)
+  team.beat('A')
+  step('dieu-phoi', 'giao-may', { may: 'A', model: 'm' })
+  step('dev', 'bat-dau', { main: plan.main, duyet: team.history(id).findLast(event => event.su_kien === 'duyet').id }, 'A')
+  step('dev', 'tra-ban-sua', { checks: ['TC-1: Đúng'], thay_doi: 'Sửa tỷ lệ', cac_buoc: ['Xem ảnh'], ban_sua: 'ban' }, 'A')
+  leave('A')
+  team.beat('B')
+  step('qa', 'khong-dat', { cach_thu: ['Xem ảnh'], criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }], ly_do: 'vẫn méo' })
+  assert.equal(team.get(id).trang_thai, 'san-sang')
+  await run()
+  assert.deepEqual([team.get(id).trang_thai, team.get(id).may], ['dang-lam', 'B'])
+})
+
+test('a ticket that only waits for any machine does not keep the question of another one from the Owner', async t => {
+  const { ctx, id, step, run } = movedTwice(t), { team } = ctx
+  step('dev', 'hoi-owner', { cau_hoi: 'Hỏi' }, 'C')
+  team.event('bot-orca', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Tiếp tục' })
+  const first = team.create('owner', { du_an: 'demo', so: 2, tieu_de: 'Nút', noi_dung: 'Đổi nút', nguon: 'owner' }).id
+  step('ba', 'ro-viec', { ...clear, uu_tien: 1 }, undefined, first)
+  step('dev', 'de-xuat', { ...plan, tep: ['src/nut.tsx'] }, undefined, first)
+  team.event('owner', first, 'duyet')
+  team.event('owner', id, 'thu-hoi')
+  for (const name of ['A', 'B', 'D']) team.restMachine('owner', name, true)
+  team.forgetMachine('C')
+  await run()
+  assert.equal(team.get(id).trang_thai, 'cho-owner')
+  assert.match(team.history(id).at(-1).du_lieu.cau_hoi, /không còn trong danh sách/)
+  assert.equal(team.get(first).trang_thai, 'san-sang')
+})
+
+test('the seconds until the desk tells the bot are no waiting for the Owner, a failed letter is', async t => {
+  const { ctx, id, step, propose, grant, desk } = setup(t), { team } = ctx
+  grant()
+  propose()
+  t.mock.timers.tick(3000)
+  await desk().tell()
+  t.mock.timers.tick(MIN)
+  team.event('bot-orca', id, 'duyet')
+  assert.deepEqual(numbers(ctx, 0, Date.now() + 1).owner.duyet, { n: 0, phut: null })
+  const other = team.create('owner', { du_an: 'demo', so: 2, tieu_de: 'Nút', noi_dung: 'Đổi nút', nguon: 'owner', toan_bo: true }).id
+  step('ba', 'ro-viec', clear, undefined, other)
+  step('dev', 'de-xuat', { ...plan, tep: ['src/nut.tsx'] }, undefined, other)
+  team.botMissed(other, team.botAsk(other), 'mất mạng')
+  t.mock.timers.tick(5 * MIN)
+  await desk().tell()
+  t.mock.timers.tick(MIN)
+  team.event('bot-orca', other, 'duyet')
+  assert.deepEqual(numbers(ctx, 0, Date.now() + 1).owner.duyet, { n: 1, phut: 5 })
 })

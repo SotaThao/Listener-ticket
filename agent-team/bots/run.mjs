@@ -5,7 +5,7 @@
 // `dev` with a machine fixes what was given to that machine, without one it writes the proposals. Every bot is a process of
 // its own, so one that stands still holds up nobody else (MM-96). Stopping it is always safe: it goes on where it was.
 // A bot serves every project: which one it works for is written on the ticket it takes.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openTeam } from '../core/team.mjs'
@@ -128,4 +128,5 @@ async function main() {
   } else await loop(tickets)
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await main()
+// Node gives the real path here, but the one that was typed there (macOS: /tmp is a link).
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) await main()
