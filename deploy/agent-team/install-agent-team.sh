@@ -393,7 +393,7 @@ PY
 print_journal_tail() {
   printf '\n--- Nhật ký gần nhất từ journal ---\n' >&2
   journalctl -u "$UNIT_BOT" -u "$UNIT_ADMIN" -n 50 --no-pager >&2 || true
-  printf '-----------------------------------\n' >&2
+  printf -- '-----------------------------------\n' >&2
 }
 
 cmd_install() {
@@ -781,7 +781,7 @@ cmd_enable() {
 
   if ! wait_healthy "$start_ms" "$admin_bind"; then
     printf 'Lỗi: bản %s không lên được sau khi bật.\n' "$(basename "$target")" >&2
-    print_journal_tail
+    print_journal_tail || true  # printing never stands in the way of what follows
     if [ "$had_previous" -eq 1 ]; then
       printf 'Đang tự quay về bản trước: %s...\n' "$(basename "$old_current")" >&2
       ln -sfn "$old_current" "$CURRENT_LINK"
@@ -837,7 +837,7 @@ cmd_rollback() {
   systemctl restart "$UNIT_BOT" "$UNIT_ADMIN" || true
 
   if ! wait_healthy "$start_ms" "$admin_bind"; then
-    print_journal_tail
+    print_journal_tail || true  # printing never stands in the way of what follows
     die "Đã trỏ về bản $(basename "$prev") nhưng dịch vụ chưa lên được."
   fi
 
