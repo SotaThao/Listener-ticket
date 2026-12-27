@@ -24,7 +24,7 @@ window.agentTeam = parts => {
     "tra-ban-sua": "Đã có bản sửa", "mat-may": "Mất kết nối máy", "nghiem-thu-dat": "Nghiệm thu đạt", "khong-dat": "Không đạt, sửa lại", "da-tao-pr": "Đã có PR", "ci-loi": "CI không đạt", "bat-dau-merge": "Bắt đầu merge",
     "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Trả lời",
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
-  let data = null, ticket = null, numbers = null, costs = null, costsDays = 7, costsBot = "all", costsAsked = 0, install = null, guide = null, ghNotice = null, tgNotice = null, reportLink = null, projNotice = null, sysNotice = null;
+  let data = null, ticket = null, numbers = null, costs = null, costsDays = 7, costsBot = "all", costsAsked = 0, install = null, guide = null, ghNotice = null, tgNotice = null, scanNotice = null, scanningGroups = false, reportLink = null, projNotice = null, sysNotice = null;
   let pendingReqs = new Map(); // id -> action label for requests that exceeded 15s
   let listKey = "", bodyKey = "", stepKey = "", stepOf = "github", tgLeft = "", drawn = "", timer = 0, asked = 0, shown = false;
 
@@ -711,6 +711,22 @@ window.agentTeam = parts => {
   }
 
   // --- channels & unassigned chats ----------------------------------------------
+  async function scanTelegramGroups() {
+    try {
+      const resp = await request("/api/agent-team/commands", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": data.csrf_token },
+        body: JSON.stringify({ action: "kenh-quet", id: null, seen: null, data: {} }),
+      });
+      if (!resp) return { error: "Phiên đăng nhập đã hết." };
+      const reply = await resp.json();
+      if (!resp.ok) return { error: reply.message || "Không quét được danh sách nhóm." };
+      return reply.result || { nhom: [], loi: [] };
+    } catch {
+      return { error: "Chưa quét được nhóm từ Telegram. Thử lại sau." };
+    }
+  }
+
   function channelSpec(channel, seenPlace) {
     const check = (name, label, on) => { const wrap = element("label", "agent-note"), box = element("input"); box.type = "checkbox"; box.id = "delivery-field-" + name; box.checked = on; wrap.append(box, " " + label); return wrap; };
     const id = textInput("channel", channel?.ma || seenPlace?.ma || "", true);
@@ -722,6 +738,89 @@ window.agentTeam = parts => {
     if (channel) project.value = channel.du_an;
     queueMicrotask(() => wrapControl(project));
     const peopleInput = textInput("people", channel?.nguoi_gui?.join(", ") || "", false);
+
+    let groupScanner = null;
+    const hasRealAccount = (data.cai_dat?.ket_noi || []).some(isAccount);
+    if (!channel && !seenPlace && (hasRealAccount || (data.kenh_thay || []).length)) {
+      groupScanner = element("div", "delivery-field");
+      const status = element("p", "agent-note");
+      status.setAttribute("role", "status");
+      status.hidden = true;
+      const pickerWrap = element("div", "delivery-field");
+      pickerWrap.hidden = true;
+      let scanned = (data.kenh_thay || []).map(p => ({ ma: p.ma, ten: p.ten || p.ma, da_gan: false }));
+      let filterText = "";
+
+      const renderGroups = () => {
+        pickerWrap.replaceChildren();
+        if (!scanned.length) { pickerWrap.hidden = true; return; }
+        pickerWrap.hidden = false;
+        if (scanned.length > 5) {
+          const search = element("input", "field");
+          search.type = "search";
+          search.placeholder = "Tìm nhanh theo tên nhóm…";
+          search.value = filterText;
+          search.addEventListener("input", () => {
+            filterText = search.value.trim().toLowerCase();
+            renderList();
+          });
+          pickerWrap.append(search);
+        }
+        const fieldset = element("fieldset", "delivery-radios team-messages");
+        const legend = element("legend", "", "Chọn nhanh nhóm thực tế");
+        fieldset.append(legend);
+        const listHost = element("div");
+        fieldset.append(listHost);
+        const renderList = () => {
+          listHost.replaceChildren();
+          const shownList = filterText
+            ? scanned.filter(g => g.ten.toLowerCase().includes(filterText) || g.ma.toLowerCase().includes(filterText))
+            : scanned;
+          if (!shownList.length) {
+            listHost.append(element("p", "agent-note", "Không thấy nhóm nào khớp từ khóa."));
+            return;
+          }
+          for (const g of shownList) {
+            const label = element("label"), radio = element("input");
+            radio.type = "radio";
+            radio.name = "team-scanned-group";
+            radio.value = g.ma;
+            radio.checked = id.value.trim() === g.ma;
+            radio.addEventListener("change", () => { if (radio.checked) id.value = g.ma; });
+            const meta = g.ma + (g.da_gan ? " · đã gán" : "");
+            label.append(radio, nameOf(g.ten, meta));
+            listHost.append(label);
+          }
+        };
+        renderList();
+        pickerWrap.append(fieldset);
+      };
+
+      if (hasRealAccount) {
+        const scanRow = element("div", "delivery-actions team-choices");
+        const scanBtn = deliveryButton("Quét nhóm từ Telegram", "", async () => {
+          scanBtn.disabled = true;
+          setStatus(status, "Đang quét danh sách nhóm từ tài khoản Telegram…");
+          const r = await scanTelegramGroups();
+          scanBtn.disabled = false;
+          if (r.error) { setStatus(status, r.error); return; }
+          if (r.dang_lam) { setStatus(status, r.thong_bao || "Telegram phản hồi chậm, chờ ít giây rồi bấm quét lại."); return; }
+          scanned = r.nhom || [];
+          filterText = "";
+          renderGroups();
+          const note = scanned.length
+            ? "Đã quét được " + scanned.length + " nhóm. Bấm chọn 1 nhóm bên dưới để điền nhanh Mã kênh."
+            : "Tài khoản Telegram chưa tham gia nhóm nào.";
+          setStatus(status, r.loi?.length ? note + " (" + r.loi.join("; ") + ")" : note);
+          void load();
+        }, "team-kenh-scan");
+        scanRow.append(scanBtn);
+        groupScanner.append(scanRow, status, pickerWrap);
+      } else {
+        groupScanner.append(status, pickerWrap);
+      }
+      renderGroups();
+    }
 
     let senderPicker = null;
     if (seenPlace?.nguoi_thay?.length) {
@@ -744,6 +843,7 @@ window.agentTeam = parts => {
     return { action: "kenh", title: channel ? "Sửa kênh" : "Gán kênh", ok: "Lưu kênh",
       body: [
         line("Listener chỉ đọc kênh đã gán. Mỗi kênh chỉ để một hệ thống xử lý."),
+        groupScanner,
         dialogField("Mã kênh, dạng ket-noi:id", id),
         dialogField("Dự án", project),
         senderPicker,
@@ -774,8 +874,34 @@ window.agentTeam = parts => {
       ];
     })) : null;
 
+    const actions = element("div", "delivery-actions team-choices");
+    actions.append(deliveryButton("Gán kênh", "", () => decide({ id: null, ...channelSpec(null) }), "team-kenh"));
+    if ((data.cai_dat?.ket_noi || []).some(isAccount)) {
+      const scanCardBtn = deliveryButton("Quét nhóm từ Telegram", "", async () => {
+        if (scanningGroups) return;
+        scanningGroups = true;
+        scanNotice = "Đang quét danh sách nhóm từ tài khoản Telegram…";
+        draw();
+        const r = await scanTelegramGroups();
+        scanningGroups = false;
+        if (r.error) scanNotice = r.error;
+        else if (r.dang_lam) scanNotice = r.thong_bao || "Telegram phản hồi chậm, chờ ít giây rồi làm mới trang.";
+        else {
+          const total = (r.nhom || []).length, fresh = (r.nhom || []).filter(g => !g.da_gan).length;
+          scanNotice = total
+            ? "Đã quét được " + total + " nhóm (" + fresh + " nhóm chưa gán)." + (r.loi?.length ? " Lỗi: " + r.loi.join("; ") : "")
+            : "Tài khoản Telegram chưa tham gia nhóm nào.";
+        }
+        await load();
+        draw();
+      }, "team-kenh-scan-card");
+      scanCardBtn.disabled = scanningGroups;
+      actions.append(scanCardBtn);
+    }
+
     return cardWithId("team-card-channels", "Kênh của Listener", assignedNode,
-      deliveryButton("Gán kênh", "", () => decide({ id: null, ...channelSpec(null) }), "team-kenh"),
+      actions,
+      scanNotice && element("p", "agent-note team-said", scanNotice),
       seenNode);
   }
 

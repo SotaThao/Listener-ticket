@@ -232,9 +232,42 @@ class TelegramClient:
         self.session = None
         return True
 
-    async def get_dialogs(self):
+    async def get_dialogs(self, limit=None):
+        may_fail("get_dialogs")
+        me = self.account()
+        out, seen_ids = [], set()
+        for entry in read("nhom.json", []):
+            if me and entry.get("cua") not in (None, me["id"]):
+                continue
+            chat = entry["chat"]
+            self.seen.add(chat)
+            if chat in seen_ids:
+                continue
+            seen_ids.add(chat)
+            kind = entry.get("loai", "nhom")
+            if kind == "rieng":
+                entity = person(chat, entry.get("ten", "Rieng"), entry.get("username"))
+            else:
+                entity = SimpleNamespace(
+                    id=chat,
+                    title=entry.get("ten", str(chat)),
+                    first_name=None,
+                    username=None,
+                    megagroup=kind == "nhom",
+                    broadcast=kind == "kenh",
+                )
+            out.append(SimpleNamespace(id=chat, name=entry.get("ten", str(chat)), entity=entity))
         for line in self.lines():
-            self.seen.add(json.loads(line)["chat"])
+            given = json.loads(line)
+            self.seen.add(given["chat"])
+            if me and given.get("cua") != me["id"]:
+                continue
+            if given["chat"] in seen_ids:
+                continue
+            seen_ids.add(given["chat"])
+            msg = Message(given)
+            out.append(SimpleNamespace(id=given["chat"], name=given.get("ten_chat") or given.get("ten_nguoi") or str(given["chat"]), entity=msg._chat))
+        return out[:limit] if limit is not None else out
 
     async def get_input_entity(self, chat):
         if chat in self.seen or self.session.knows(chat):

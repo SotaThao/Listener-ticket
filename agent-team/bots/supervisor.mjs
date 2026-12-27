@@ -654,6 +654,32 @@ export async function startSupervisor(settingsFile, {
         return { ten, da_go: true, tat_bao_cao: wasReport, da_dang_xuat: Boolean(out?.da_dang_xuat),
           huong_dan: out?.da_dang_xuat ? null : 'Chưa đăng xuất được khỏi Telegram. Tệp phiên đã xóa. Mở ứng dụng Telegram, vào Cài đặt, Thiết bị, rồi gỡ thiết bị của Agent system.' }
       },
+      'kenh-quet': async ({ ten } = {}) => {
+        const ownerData = readOwnerSettings(home).data
+        const allReal = Object.entries(ownerData.ket_noi || {}).filter(([, cfg]) => cfg?.loai === REAL).map(([name]) => name)
+        const targets = ten ? [ten] : allReal
+        if (ten && !allReal.includes(ten)) throw new Refused('data', `Không tìm thấy tài khoản Telegram "${ten}".`)
+        if (!targets.length) throw new Refused('data', 'Chưa có tài khoản Telegram thật nào để quét nhóm.')
+        const assigned = new Set(team.channels().map(c => c.ma))
+        const nhom = [], loi = []
+        const now = Date.now()
+        for (const connName of targets) {
+          try {
+            const res = await gate({ lenh: 'nhom', ten: connName }, { timeoutMs: 45000 })
+            for (const item of res?.nhom || []) {
+              const ma = `${connName}:${item.chat}`
+              const da_gan = assigned.has(ma)
+              if (!da_gan) team.recordUnassigned({ kenh: ma, ten: item.ten, loai: 'nhom', luc: now })
+              nhom.push({ ma, ten: item.ten || ma, ket_noi: connName, da_gan })
+            }
+          } catch (error) {
+            loi.push(`${connName}: ${error.message}`)
+          }
+        }
+        if (!nhom.length && loi.length) throw new Refused('telegram', loi[0])
+        nhom.sort((a, b) => Number(a.da_gan) - Number(b.da_gan) || a.ten.localeCompare(b.ten, 'vi'))
+        return { nhom, loi }
+      },
       'bao-cao-thu': async () => {
         const merged = (() => { try { return settingsOf(settingsFile) } catch { return currentSettings } })()
         const to = merged.bao_cao

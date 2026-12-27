@@ -193,3 +193,35 @@ test('removing logs out of Telegram first; when that fails the files still go an
   assert.match((await f.act('ket-noi-go', { ten: 'tg' })).message, /Không tìm thấy/)
   f.tg.clean()
 })
+
+test('kenh-quet scans real Telegram groups only, excludes private chats and broadcast channels, and records unassigned groups', async t => {
+  const f = await setup(t)
+  assert.match((await f.act('kenh-quet')).message, /Chưa có tài khoản Telegram thật/)
+  await f.login()
+  await until(async () => (await f.act('ket-noi-kiem', { ten: 'tg' })).trang_thai === 'ok', 'connected')
+  f.team.setChannel('owner', { ma: `tg:${GROUP}`, du_an: 'demo', bat: true })
+  writeFileSync(join(f.tg.host, 'nhom.json'), JSON.stringify([
+    { cua: ACCOUNT.id, chat: GROUP, ten: 'Nhóm Đã Gán', loai: 'nhom' },
+    { cua: ACCOUNT.id, chat: -1001000000999, ten: 'Nhóm Thử Microbig', loai: 'nhom' },
+    { cua: ACCOUNT.id, chat: -4400, ten: 'Nhóm Nhỏ Nội Bộ', loai: 'nhom' },
+    { cua: ACCOUNT.id, chat: PERSON, ten: 'RIENG-KHONG-DUOC-LO', loai: 'rieng' },
+    { cua: ACCOUNT.id, chat: -1001000000888, ten: 'KENH-PHAT-KHONG-DUOC-LO', loai: 'kenh' },
+  ]))
+  const scanned = await f.act('kenh-quet')
+  assert.equal(scanned.ok, true, scanned.message)
+  assert.deepEqual(scanned.loi, [])
+  assert.deepEqual(scanned.nhom, [
+    { ma: 'tg:-4400', ten: 'Nhóm Nhỏ Nội Bộ', ket_noi: 'tg', da_gan: false },
+    { ma: 'tg:-1001000000999', ten: 'Nhóm Thử Microbig', ket_noi: 'tg', da_gan: false },
+    { ma: `tg:${GROUP}`, ten: 'Nhóm Đã Gán', ket_noi: 'tg', da_gan: true },
+  ])
+  const unseen = f.team.unassignedChannels().map(({ ma, ten }) => ({ ma, ten })).sort((a, b) => a.ma.localeCompare(b.ma))
+  assert.deepEqual(unseen, [
+    { ma: 'tg:-1001000000999', ten: 'Nhóm Thử Microbig' },
+    { ma: 'tg:-4400', ten: 'Nhóm Nhỏ Nội Bộ' },
+  ])
+  assert.deepEqual(holding(f.home, ['RIENG-KHONG-DUOC-LO', 'KENH-PHAT-KHONG-DUOC-LO']), [])
+  const outside = f.replies.join('\n') + f.said.join('\n')
+  assert.ok(!outside.includes('RIENG-KHONG-DUOC-LO') && !outside.includes('KENH-PHAT-KHONG-DUOC-LO'))
+  f.tg.clean()
+})
