@@ -54,7 +54,7 @@ systemctl enable --now tg-model-prices.timer tg-model-prices.path
 systemctl start tg-model-prices.service
 ~~~
 
-3. Kiểm tra sau cài. Timer chạy mỗi ngày và sau khi khởi động máy. Nút **Kiểm tra giá ngay** ghi `/run/tg-triage-admin/prices-asked` tối đa một lần mỗi phút. Unit path gọi cùng dịch vụ. Tiến trình dùng tài khoản tạm, chỉ đọc danh mục công khai đầy đủ của LiteLLM và models.dev, tối đa 16 MiB mỗi nguồn. File kết quả tối đa 1 MiB, thay nguyên file. Lệnh sau chỉ in mốc kiểm tra và số model theo nguồn. `None` là nguồn chưa đọc được.
+3. Kiểm tra sau cài. Timer chạy mỗi ngày và sau khi khởi động máy. Nút **Kiểm tra giá ngay** ghi `/run/tg-triage-admin/prices-asked` tối đa một lần mỗi phút. Unit path gọi cùng dịch vụ. Tiến trình dùng tài khoản `tg-triage-probe` không có quyền gì khác, chỉ đọc danh mục công khai đầy đủ của LiteLLM và models.dev, tối đa 16 MiB mỗi nguồn. File kết quả tối đa 1 MiB, thay nguyên file. Lệnh sau chỉ in mốc kiểm tra và số model theo nguồn. `None` là nguồn chưa đọc được.
 
 ~~~sh
 systemctl is-active tg-model-prices.timer tg-model-prices.path

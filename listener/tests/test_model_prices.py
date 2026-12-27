@@ -263,15 +263,24 @@ class ReaderTests(unittest.TestCase):
 
 
 class UnitTests(unittest.TestCase):
+    def test_sources_see_a_named_client(self):
+        opener = Mock()
+        opener.open.side_effect = OSError()
+        with patch.object(feed, "build_opener", return_value=opener), self.assertRaises(OSError):
+            feed.fetch(feed.SOURCES["models.dev"])
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, feed.SOURCES["models.dev"])
+        self.assertEqual(request.header_items(), [("User-agent", "model-price-reader/1.0")])
+
     def test_daily_service_and_owner_trigger_are_isolated(self):
         units = Path(__file__).resolve().parents[2] / "systemd"
         service = (units / "tg-model-prices.service").read_text()
-        for text in ("DynamicUser=yes", "ProtectSystem=strict", "NoNewPrivileges=yes",
+        for text in ("User=tg-triage-probe\nGroup=tg-triage-probe", "RuntimeDirectoryMode=0755", "ProtectSystem=strict", "NoNewPrivileges=yes",
                      "TemporaryFileSystem=/opt:ro /etc:ro /var:ro /run:ro", "ProtectHome=yes",
                      "RuntimeDirectory=tg-model-prices", "BindPaths=/run/tg-model-prices",
                      "LimitFSIZE=1M", "-m tg_triage.model_prices"):
             self.assertIn(text, service)
-        for text in ("EnvironmentFile=", "LoadCredential=", "/var/lib/", "tg-triage-admin", "tg-triage-secretd"):
+        for text in ("DynamicUser=yes", "EnvironmentFile=", "LoadCredential=", "/var/lib/", "tg-triage-admin", "tg-triage-secretd"):
             self.assertNotIn(text, service)
         self.assertIn("OnCalendar=*-*-* 05:00:00 Asia/Ho_Chi_Minh", (units / "tg-model-prices.timer").read_text())
         self.assertIn("PathChanged=" + str(feed.ASKED), (units / "tg-model-prices.path").read_text())
