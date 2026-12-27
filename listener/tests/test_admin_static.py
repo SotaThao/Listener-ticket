@@ -233,7 +233,14 @@ TEAM_FLOW = r"""
     await until(() => !body().includes("curl LENH-CAI"), "a command that is over is not shown any more");
     for (const text of ["To-Chuc/demo", "Tài khoản: @alice (cũng ghi được: @bob)", "Chưa kết nối"]) expect(body().includes(text), "github card: " + text);
     await command("team-gh-connect", () => expect($("delivery-confirm-body").textContent.includes("toàn bộ kho mã của tài khoản GitHub đó"), "full-access warning"), ["gh-bat-dau", {}], "github device login");
+    const step = $("team-step");
+    expect(step.open && step.textContent.includes("AB12-CD34") && step.querySelector("a").href === "https://github.com/login/device", "the code comes up by itself");
+    expect(step.scrollWidth <= step.clientWidth, "the box of the code fits");
     await until(() => body().includes("AB12-CD34") && body().includes("https://github.com/login/device"), "github device code");
+    $("team-step-close").click();
+    press("team-gh-connect");
+    expect(step.open && !$("delivery-confirm").open, "a sign-in that waits shows its code again and asks for no second one");
+    $("team-step-close").click();
     expect(!body().includes("evil.example"), "device link is always fixed");
     gh.trang_ma = "https://github.com.evil.example/login"; dispatchEvent(new HashChangeEvent("hashchange"));
     await until(() => body().includes("Mở trang cài đặt của GitHub"), "an address outside GitHub is no link");
@@ -242,6 +249,11 @@ TEAM_FLOW = r"""
     expect(document.documentElement.scrollWidth <= innerWidth, "github device panel fits");
     await command("team-gh-huy", () => {}, ["gh-huy", {}], "cancel github login");
     await until(() => body().includes("Đã hủy kết nối GitHub."), "github cancelled");
+    await command("team-gh-connect", () => {}, ["gh-bat-dau", {}], "sign in again");
+    gh.dang_nhap = { id: "0123456789abcdef", trang_thai: "xong", ma: null, ten: "alice", du_an_ghi: ["demo"] };
+    await until(() => step.textContent.includes("Đã kết nối @alice"), "the box says when it is done");
+    expect($("team-step-cancel").hidden && !step.textContent.includes("AB12-CD34"), "nothing left to cancel");
+    $("team-step-close").click();
     await command("team-gh-connect", () => { $("delivery-confirm-body").querySelector("details").open = true; $("delivery-field-gh-token").value = "github_pat_DemoFineGrained123456"; }, ["gh-khoa", { khoa: "github_pat_DemoFineGrained123456" }], "github fine-grained token");
     await until(() => body().includes("@bob") && body().includes("chưa xác nhận được quyền ghi"), "fine-grained account shown");
     expect(!body().includes("github_pat_DemoFineGrained123456"), "pasted key never appears on page");
