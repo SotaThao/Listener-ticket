@@ -40,7 +40,7 @@ export async function github(ctx, request, ticket) {
   if (answer.status === 'stale') throw stale()
   const key = JSON.stringify([ctx.home, ctx.project.ma, request.op, request.source ?? request.number, request.pr])
   if (answer.status === 'error' && answer.code === 'github_422') {
-    const same = JSON.stringify([request.head, ticket?.vao, request.title, request.messages]) // a new fix or another text starts again
+    const same = JSON.stringify([request.head, ticket?.vao, request.title, request.messages, request.pictures]) // a new fix or another text or picture starts again
     const count = rejected.get(key)?.same === same ? rejected.get(key).count + 1 : 1
     if (count >= 3) {
       rejected.delete(key)
@@ -68,7 +68,8 @@ const changedMain = files => ['hoi-owner', { cau_hoi: `main đã đổi tệp ${
 
 /** Bring the branch and the pull request to the accepted fix. Returns what to say about the ticket: [event, data]. */
 async function bring(ctx, ticket, fix) {
-  const answer = await github(ctx, { op: 'deliver', ...request(ctx, ticket, fix) }, ticket)
+  const known = [...pullsOf(ctx.team.history(ticket.id)).keys()]
+  const answer = await github(ctx, { op: 'deliver', known, ...request(ctx, ticket, fix) }, ticket)
   if (answer.status === 'done') return ['da-tao-pr', { pr: answer.pr, head: answer.head }]
   if (answer.status === 'merged') return ['merge-loi', { commit: answer.commit, ly_do: `PR #${ticket.pr} đã được merge trước khi bản sửa mới lên tới đó.` }]
   if (answer.status === 'main_changed') return changedMain(answer.files)
@@ -109,7 +110,8 @@ function pullsOf(history) {
 }
 
 /** A merge can still be going online, or have failed to, whatever became of its ticket: the Owner was asked, stopped it, had it
- *  done again, or merged it by hand later. The next one waits. A deployment that failed waits only for what the Owner decides.
+ *  done again, or merged it by hand later. The next one waits. A deployment that failed waits only for what the Owner decides:
+ *  when the ticket is over they are told, and the next one, which contains it, goes on. It may be run again, so it is looked at again.
  *  `closed`: look again at the closed ones too. Somebody can open and merge those, but asking every round costs too much. */
 async function leftDeploying(ctx, project, { closed = false } = {}) {
   let found = false
@@ -127,7 +129,9 @@ async function leftDeploying(ctx, project, { closed = false } = {}) {
           found = true
           ctx.team.notice(ticket.id, 'cho-merge', `GitHub không cho xem PR #${pr}, nên các PR sau của dự án chờ, chưa tự merge.`)
         } else if (seen.status === 'merged' && seen.deployed !== 'verified' && (asked || seen.deployed === 'waiting')) found = true
-        else if (seen.status !== 'open') settled.set(key, { vao: ticket.vao, closed: seen.status === 'closed' }) // an open one may still be merged by hand
+        else if (seen.status === 'merged' && seen.deployed !== 'verified') {
+          if (!events.includes('merge-loi')) ctx.team.notice(ticket.id, 'cho-merge', `PR #${pr} đã merge nhưng chưa lên trang thật. Các PR sau vẫn được merge tiếp.`)
+        } else if (seen.status !== 'open') settled.set(key, { vao: ticket.vao, closed: seen.status === 'closed' }) // an open one may still be merged by hand
       } catch (error) {
         if (!error.again && !(error instanceof Refused)) throw error
         if (error.again || asked) found = true

@@ -38,23 +38,20 @@ export async function receive(ctx, name, connection, signal) {
   const keep = () => ctx.team.keepRouting(name, saved.cursor, { attempts: saved.retry?.attempts, projects: Object.fromEntries(routed) })
   try {
     // The connection waits for messages. A channel switched on meanwhile counts at once, one that moved keeps its project.
-    const before = new Map(assigned(ctx, name).map(channel => [channel.ma, channel]))
+    const before = new Map(assigned(ctx, name).map(channel => [channel.ma, { ...channel, moves: ctx.team.movesOf(channel.ma).length }]))
     const now = kenh => ctx.team.channels().find(channel => channel.ma === kenh)
     const allowed = (channel, nguoi) => nguoi === undefined || !channel.nguoi_gui || channel.nguoi_gui.includes(nguoi)
     const route = (kenh, nguoi, ma) => {
       const key = `${kenh}/${ma}`
       if (routed.has(key)) return routed.get(key)
-      const channel = now(kenh), old = before.get(kenh), moved = channel && old && old.du_an !== channel.du_an
-      // Moved while we waited: nobody can say for which of the two it was written. The Owner is asked, wherever the channel goes next.
-      const du_an = Boolean(channel?.bat && (allowed(channel, nguoi) || moved && allowed(old, nguoi))) && (moved ? [old.du_an, channel.du_an] : channel.du_an)
+      const channel = now(kenh), old = before.get(kenh), left = old ? ctx.team.movesOf(kenh).slice(old.moves) : [], moved = left.length > 0
+      // Moved while we waited, perhaps back again: nobody can say for which project it was written. The Owner is asked, wherever the channel goes next.
+      const du_an = Boolean(channel?.bat && (allowed(channel, nguoi) || moved && allowed(old, nguoi))) && (moved ? [...left, channel.du_an] : channel.du_an)
       if (ma !== undefined) routed.set(key, du_an)
       return du_an
     }
-    // Somebody taken off the list meanwhile is refused. The list of another project does not count: the Owner gets the message.
-    const wanted = (kenh, nguoi, ma) => {
-      const du_an = route(kenh, nguoi, ma), channel = now(kenh)
-      return Boolean(du_an && channel && (Array.isArray(du_an) || du_an !== channel.du_an || allowed(channel, nguoi)))
-    }
+    // The list of the moment it arrived counts. Somebody taken off it later may still be read up to then.
+    const wanted = (kenh, nguoi, ma) => Boolean(route(kenh, nguoi, ma))
     // Kept before the first picture is fetched: the program may be stopped right there, and the batch comes again.
     const arrived = () => { if (routed.size) keep() }
     const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, arrived, signal, attempts: saved.retry?.attempts })

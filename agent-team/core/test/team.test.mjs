@@ -880,6 +880,24 @@ test('a channel that is off keeps its messages back and nobody else waits for it
   assert.deepEqual(own.at(-1), ['chuyen-khach', 'tg:1/5'])
 })
 
+test('a message answers a question unless it still waits to be sent, by us or by the Owner', t => {
+  const { team, add } = given(t)
+  channel(team, 'tg:1'); channel(team, 'tg:2')
+  const ask = nguon => { const { id } = add({ nguon }); team.event('ba', id, 'hoi-khach', { cau_hoi: nguon }, team.claim('ba', 'ba-' + id).key); return id }
+  const id = ask('tg:1/5')
+  assert.equal(team.answers(id), false, 'still to be sent')
+  channel(team, 'tg:1', { bat: false })
+  assert.equal(team.answers(id), true, 'it may never be sent')
+  channel(team, 'tg:1')
+  team.messageNotSent('l', team.takeMessage('listener', 'l').id, true)
+  assert.equal(team.answers(id), false, 'the Owner has it to send')
+  for (let m; (m = team.takeMessage('dieu-phoi', 'dp'));) team.messageSent('dp', m.id, 'x')
+  assert.equal(team.answers(id), true)
+  const other = ask('tg:2/5')
+  team.messageSent('l', team.takeMessage('listener', 'l').id, 'tg:2/77')
+  assert.equal(team.answers(other), true)
+})
+
 test('a machine is lost after 60 silent seconds, and gets work again when it has stayed for ten minutes', t => {
   const { team } = given(t), at = now => { const { noi, on_dinh } = team.machines(now)[0]; return [noi, on_dinh] }
   const start = 1e12

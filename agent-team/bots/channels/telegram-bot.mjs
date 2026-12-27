@@ -49,7 +49,7 @@ export function telegramBot(name, { token }, { fetch = globalThis.fetch, api = '
         const { update_id, message } = update
         const { kenh, ma, nguoi } = address(message), noi_dung = message.text ?? message.caption ?? ''
         const image = message.photo?.at(-1) ?? (/^image\/(?:png|jpeg|webp)$/.test(message.document?.mime_type || '') ? message.document : null)
-        if ((!noi_dung.trim() && !image) || !wanted(kenh, nguoi, ma)) continue // the sender may have been taken off the list by now
+        if (!noi_dung.trim() && !image) continue
         const pictures = []
         let missing = ''
         if (image) try { pictures.push(await picture(image.file_id, signal)) } catch (error) {
