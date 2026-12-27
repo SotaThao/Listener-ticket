@@ -189,7 +189,7 @@ async function decide(ctx, ticket, fix, seen, deploying) {
     }
     if (seen.deployed === 'waiting') return true
     if (seen.deployed !== 'verified') {
-      say('merge-loi', { commit: seen.commit, ly_do: `PR #${ticket.pr} đã merge nhưng chưa lên trang thật: ${Object.keys(seen.proofs).filter(name => seen.proofs[name] === 'fail').join(', ')}.` })
+      say('merge-loi', { commit: seen.commit, dung_ban: true, ly_do: `PR #${ticket.pr} đã merge nhưng chưa lên trang thật: ${Object.keys(seen.proofs).filter(name => seen.proofs[name] === 'fail').join(', ')}.` })
       return false
     }
     const ours = team.history(ticket.id).some(event => event.su_kien === 'bat-dau-merge' && event.du_lieu.head === seen.head)

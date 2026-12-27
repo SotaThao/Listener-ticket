@@ -2,6 +2,7 @@
 import { Refused } from '../step-journal/note.mjs'
 import { modelFor, sender } from './context.mjs'
 import { quotaOf } from './quota.mjs'
+import { oneLine } from './summary.mjs'
 
 const FULL = 95 // MM-54
 const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''
@@ -52,10 +53,10 @@ const TEXT = {
 export async function report(ctx, name, send) {
   const message = ctx.team.takeMessage('dieu-phoi', name)
   if (!message) return false
-  const { ticket } = message, head = ticket ? `[${ticket.du_an}] #${ticket.so} ${ticket.tieu_de}` : 'Hệ năm bot'
+  const { ticket } = message, head = ticket ? `[${ticket.du_an}] #${ticket.so} ${oneLine(ticket.tieu_de)}` : 'Hệ năm bot'
   try {
     const source = message.loai === 'chuyen-khach' && ticket?.nguon
     ctx.team.messageSent(name, message.id, await send([head, TEXT[message.loai] || message.loai, source, message.noi_dung].filter(Boolean).join('\n')))
-  } catch (error) { throw Object.assign(error, { again: true }) }
+  } catch (error) { throw Object.assign(error, { again: true, more: error.sent === false && ctx.team.ownerNotReached(name, message.id) }) }
   return true
 }

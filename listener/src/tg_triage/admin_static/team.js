@@ -195,7 +195,7 @@ window.agentTeam = parts => {
   const part = (title, ...nodes) => { const node = element("section"); node.append(element("p", "agent-note", title), ...nodes); return node; };
 
   async function count(days) {
-    numbers = { days };
+    const mine = numbers = { days };
     draw();
     let next;
     try {
@@ -204,7 +204,7 @@ window.agentTeam = parts => {
       if (!response.ok) throw new Error();
       next = { days, found: (await response.json()).so_lieu };
     } catch { next = { days, failed: true }; }
-    if (numbers?.days !== days || !data) return; // another period was chosen, or the page was closed
+    if (numbers !== mine || !data) return; // asked again since, or the page was closed
     numbers = next;
     draw();
   }
@@ -218,7 +218,7 @@ window.agentTeam = parts => {
     else {
       const [listener, ba, dev, qa] = k.bot;
       nodes.push(part("Ticket và tốc độ, giá trị giữa", pairs([["Ticket", k.ticket.moi + " mới · " + k.ticket.xong + " xong · " + k.ticket.dung + " dừng · " + k.ticket.dang_mo + " đang mở"],
-        ["Duyệt đến bắt đầu", span(k.toc_do.xep_hang)], ["Bắt đầu đến bản sửa", span(k.toc_do.sua)], ["Bản sửa đến PR", span(k.toc_do.giao)],
+        ["Duyệt đến giao máy", span(k.toc_do.xep_hang)], ["Bắt đầu đến bản sửa", span(k.toc_do.sua)], ["Bản sửa đến PR", span(k.toc_do.giao)],
         ["Token mỗi ticket xong", k.token_moi_ticket === null ? "Chưa có" : k.token_moi_ticket.toLocaleString("vi-VN")]])),
       part("Thời gian chờ bạn, không tính cho máy hay model", pairs([["Duyệt", span(k.owner.duyet)], ["Quyết định", span(k.owner.quyet)], ["Merge", span(k.owner.merge)]])),
       part("Từng model", k.model.length ? rows(k.model, item => [nameOf(item.model, ["đạt ngay lần đầu " + share(item.dat_lan_dau).toLowerCase(), ...item.theo_do_kho.map(one => levels[one.do_kho] + " " + share(one)), "sửa " + span(item.sua).toLowerCase(), item.token.toLocaleString("vi-VN") + " token"].join(" · ")), few(item)]) : line("Chưa có.")),

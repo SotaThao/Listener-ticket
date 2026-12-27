@@ -23,17 +23,19 @@ const group = () => {
 /**
  * `tickets`: as the queue shows them. `events`: the whole history of every ticket something happened to since `from`.
  * `usage`: the lines of the usage file. `from` and `to` in ms. Something counts in the period in which it ended.
+ * `open`: how many tickets were not finished at `to`; without it the ones that are not finished now.
  */
-export function kpi({ tickets, events, usage = [] }, from, to) {
+export function kpi({ tickets, events, usage = [], open = tickets.filter(ticket => !STATES[ticket.trang_thai].het).length }, from, to) {
   const within = ms => ms >= from && ms < to, byId = new Map(tickets.map(ticket => [ticket.id, ticket])), histories = Map.groupBy(events, event => event.ticket)
   const count = {}, wait = { duyet: [], quyet: [], merge: [] }, speed = { xep_hang: [], sua: [], giao: [] }
-  const models = group(), machines = group(), channels = group(), repeated = group(), done = new Set()
+  const models = group(), machines = group(), channels = group(), repeated = group(), done = new Set(), stopped = new Set()
   const model = name => models.of(name, () => ({ model: name, giao: 0, dat: 0, tong: 0, sua: [], token: 0, theo_do_kho: group() }))
   const machine = name => machines.of(name, () => ({ may: name, giao: 0, ban_sua: 0, mat: 0, chuyen_di: 0 }))
 
   for (const [id, history] of histories) {
     const ticket = byId.get(id)
-    let round = null, entered = null, held = 0, authorized = false
+    // `round`: everything that belongs to one approval. `since`: from when the Owner is waited for in this state, null while nobody waits for them.
+    let round = null, entered = null, since = null, waited = null, held = 0, authorized = false, merged = false, level = null
     /** Since `start`, without the time in which the Owner had to say something (MM-62). */
     const span = (start, now) => start && now - start.at - (held - start.held)
     for (const event of history) {
@@ -43,21 +45,34 @@ export function kpi({ tickets, events, usage = [] }, from, to) {
         const asked = OWNER[event.tu]
         if (asked && entered !== null) {
           held += at - entered
-          // With the permission to merge nobody waits for the Owner there.
-          if (now && !(asked === 'merge' && authorized)) wait[asked].push(at - entered)
+          if (since !== null) waited += at - since
+          if (now && waited !== null) wait[asked].push(waited)
         }
         entered = at
+        // With the permission to merge nobody waits for the Owner there.
+        since = OWNER[event.den] && !(OWNER[event.den] === 'merge' && authorized) ? at : null
+        waited = null
       }
       const here = { at, held }
-      if (name === 'uy-quyen') authorized = true
-      else if (['thu-hoi', 'bo-sung', 'khach-tra-loi', 'de-xuat', 'da-merge', 'merge-loi'].includes(name)) authorized = false // as in flow.mjs
-      // A question before the work was given to a machine belongs to the same wait.
-      if (event.den === 'san-sang' && event.vai === 'owner') { if (!round?.approved) round = { approved: here } }
-      else if (name === 'giao-may') {
+      const may = name === 'uy-quyen' || !['thu-hoi', 'bo-sung', 'khach-tra-loi', 'de-xuat', 'da-merge', 'merge-loi'].includes(name) && authorized // as in flow.mjs
+      if (may !== authorized && event.den === 'cho-merge') {
+        if (since !== null) waited += at - since
+        since = may ? null : at
+      }
+      authorized = may
+      if (['da-merge', 'merge-loi'].includes(name)) merged = true
+      if (['ro-loi', 'ro-viec'].includes(name)) level = data.do_kho ?? level
+      // Another try on the approved plan is the same approval, unless its fix was merged: DEV begins anew then as well.
+      if (name === 'duyet' || event.den === 'san-sang' && event.vai === 'owner' && (merged || !round)) {
+        round = { approved: here, level: level ?? ticket?.do_kho ?? 'chua-ro' }
+        merged = false
+      } else if (name === 'giao-may') {
         round ??= {}
+        const given = data.model.split('@')[0].replace(/^codex:/, '') // written both ways, the same model
         if (round.may && round.may !== data.may && now) machine(round.may).chuyen_di++
         if (round.approved && now) speed.xep_hang.push(span(round.approved, at))
-        Object.assign(round, { may: data.may, model: data.model.split('@')[0], approved: null, given: here })
+        if (round.model !== given) round.begun = null // the time of the other model is not the time of this one
+        Object.assign(round, { may: data.may, model: given, approved: null, given: here })
         if (now) { machine(round.may).giao++; model(round.model).giao++ }
       } else if (name === 'bat-dau' && round) round.begun = here
       else if (name === 'tra-ban-sua' && round) {
@@ -69,11 +84,15 @@ export function kpi({ tickets, events, usage = [] }, from, to) {
         if (now && !round.delivered) speed.giao.push(span(round.fixed, at))
         round.delivered = true
       } else if (name === 'mat-may' && round?.may && now) machine(round.may).mat++
-      // The first fix of an approval is judged once: by the acceptance or CI, or by the merge that let it through.
-      if (round?.fixed && !round.judged && ['khong-dat', 'ci-loi', 'da-merge'].includes(name)) {
+      // Sent back to the same machine: the repair is timed like one that is given to another machine.
+      else if (['khong-dat', 'ci-loi'].includes(name) && event.den === 'dang-lam' && round) round.given = here
+      // The first fix of an approval is judged once: by the acceptance or CI, or by the merge that let it through. What was
+      // merged as accepted is good, also when the deployment fails afterwards.
+      const passed = name === 'da-merge' || name === 'merge-loi' && data.dung_ban === true
+      if (round?.fixed && !round.judged && (passed || ['khong-dat', 'ci-loi'].includes(name))) {
         round.judged = true
         if (now) {
-          const good = Number(name === 'da-merge'), level = ticket?.do_kho || 'chua-ro', all = model(round.model)
+          const good = Number(passed), level = round.level ?? ticket?.do_kho ?? 'chua-ro', all = model(round.model)
           for (const one of [all, all.theo_do_kho.of(level, () => ({ do_kho: level, dat: 0, tong: 0 }))]) { one.dat += good; one.tong++ }
         }
       }
@@ -83,8 +102,9 @@ export function kpi({ tickets, events, usage = [] }, from, to) {
         channels.of(kenh, () => ({ kenh, ticket: 0 })).ticket++
       }
       if (name === 'kiem-dat') done.add(id)
+      if (name === 'dung') stopped.add(id)
       const undecided = name === 'kiem-khong-dat' && data.chua_ket_luan
-      if (['khong-dat', 'ci-loi', 'tra-lai', 'tra-ba', 'mat-may', 'merge-loi', 'kiem-khong-dat'].includes(name) && !undecided || name === 'hoi-owner') {
+      if (['khong-dat', 'thieu-bang-chung', 'ci-loi', 'tra-lai', 'tra-ba', 'mat-may', 'merge-loi', 'kiem-khong-dat'].includes(name) && !undecided || name === 'hoi-owner') {
         const key = name === 'hoi-owner' ? name + ':' + event.vai : name
         repeated.of(key, () => ({ su_kien: name, vai: event.vai, lan: 0, ticket: new Set() })).lan++
         repeated.of(key).ticket.add(id)
@@ -103,7 +123,7 @@ export function kpi({ tickets, events, usage = [] }, from, to) {
   const failedLive = n('kiem-khong-dat') - n('chua_ket_luan'), live = n('kiem-dat') + failedLive
   return {
     tu: new Date(from).toISOString(), den: new Date(to).toISOString(),
-    ticket: { moi: n('tao'), xong: done.size, dung: n('dung'), dang_mo: tickets.filter(ticket => !STATES[ticket.trang_thai].het).length },
+    ticket: { moi: n('tao'), xong: done.size, dung: stopped.size, dang_mo: open },
     toc_do: { xep_hang: minutes(speed.xep_hang), sua: minutes(speed.sua), giao: minutes(speed.giao) },
     owner: { duyet: minutes(wait.duyet), quyet: minutes(wait.quyet), merge: minutes(wait.merge) },
     token_moi_ticket: tokens.size ? Math.round([...tokens.values()].reduce((sum, value) => sum + value, 0) / tokens.size) : null,

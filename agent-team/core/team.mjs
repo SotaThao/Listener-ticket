@@ -98,6 +98,8 @@ export function openTeam(path, { readOnly = false } = {}) {
     }
     // Only set when the channel moved to another project while the message was being received.
     if (!one("SELECT 1 FROM pragma_table_info('tin_den') WHERE name = 'du_an'")) db.exec('ALTER TABLE tin_den ADD COLUMN du_an TEXT')
+    // Up to when each summary for the Owner has looked, also when there was nothing to say.
+    db.exec('CREATE TABLE IF NOT EXISTS da_tong_hop (loai TEXT PRIMARY KEY, luc INTEGER NOT NULL) STRICT')
   })
 
   const row = id => {
@@ -122,8 +124,9 @@ export function openTeam(path, { readOnly = false } = {}) {
   const stopped = bot => Boolean(one('SELECT 1 FROM tam_dung WHERE bot IN (?, ?)', bot, EVERYTHING))
   const worker = name => { if (!said(name)) throw new Refused('worker', 'Thiếu tên của tiến trình nhận việc.') }
   const deferred = new Set() // Try the other channels first after a refusal, without reordering any channel's messages.
+  const refused = new Set() // The same for single messages to the Owner: one that is refused must not hold back a decision behind it.
   const waiting = (den, name) => all("SELECT * FROM tin WHERE den = ? AND (trang_thai = 'cho' OR trang_thai = 'dang-gui' AND nguoi_giu = ?) ORDER BY id", den, name)
-    .find(message => den === 'owner' || (!deferred.has(channelOf(message)) && one('SELECT bat FROM kenh WHERE ma = ?', channelOf(message))?.bat !== 0))
+    .find(message => den === 'owner' ? !refused.has(message.id) : (!deferred.has(channelOf(message)) && one('SELECT bat FROM kenh WHERE ma = ?', channelOf(message))?.bat !== 0))
   // An answer can arrive while the question is being sent, or while the Owner checks a missing receipt.
   const retryState = `CASE WHEN loai = 'hoi' AND NOT EXISTS
     (SELECT 1 FROM ticket WHERE id = tin.ticket AND trang_thai = 'cho-khach' AND vao = tin.hoi) THEN 'huy' ELSE 'cho' END`
@@ -300,14 +303,18 @@ export function openTeam(path, { readOnly = false } = {}) {
       })
     },
 
-    /** A summary for the Owner that belongs to no ticket. `title` is its first line and names the period: each is said once. */
-    summary: (loai, title, text) => together(() => {
-      if (one("SELECT 1 FROM tin WHERE ticket IS NULL AND loai = ? AND substr(noi_dung, 1, ?) = ?", loai, title.length + 1, title + '\n')) return false
-      tell(null, 'owner', loai, title + '\n' + text)
-      return true
+    /** A summary for the Owner that belongs to no ticket, and up to when (ms) it has looked. Both together, so no time is
+     *  said twice or left out. Without `text` there was nothing to say. */
+    summary: (loai, to, text) => together(() => {
+      if (team.summedUp(loai) >= to) return false
+      run('INSERT INTO da_tong_hop (loai, luc) VALUES (?, ?) ON CONFLICT (loai) DO UPDATE SET luc = excluded.luc', loai, to)
+      if (text) tell(null, 'owner', loai, text)
+      return Boolean(text)
     }),
-    startedBefore: ms => Boolean(one('SELECT 1 FROM su_kien WHERE luc < ? LIMIT 1', new Date(ms).toISOString())),
-    lastSummary: loai => one('SELECT noi_dung FROM tin WHERE ticket IS NULL AND loai = ? ORDER BY id DESC LIMIT 1', loai)?.noi_dung.split('\n', 1)[0] ?? null,
+    summedUp: loai => one('SELECT luc FROM da_tong_hop WHERE loai = ?', loai)?.luc ?? null,
+    firstEvent: () => { const { luc } = one('SELECT min(luc) luc FROM su_kien'); return luc && Date.parse(luc) },
+    /** The state every ticket was in at that time (ms): Map id → state. */
+    statesAt: ms => new Map(all('SELECT ticket, den FROM su_kien WHERE id IN (SELECT max(id) FROM su_kien WHERE luc < ? GROUP BY ticket)', new Date(ms).toISOString()).map(({ ticket, den }) => [ticket, den])),
 
     /** Back into the queue, as it was: this one cannot go on now, and others can. */
     release(claim) {
@@ -349,8 +356,9 @@ export function openTeam(path, { readOnly = false } = {}) {
         if (den === 'khach' && stopped(by)) return null // the Owner still hears everything
         // A channel that is switched off keeps its messages, and the other channels do not wait for it (MM-101).
         let found = waiting(den, name)
-        if (!found && den === 'khach' && deferred.size) {
-          deferred.clear()
+        const later = den === 'khach' ? deferred : refused
+        if (!found && later.size) {
+          later.clear()
           found = waiting(den, name)
         }
         if (!found) return null
@@ -366,6 +374,12 @@ export function openTeam(path, { readOnly = false } = {}) {
       if (!message) throw new Refused('stale', 'Tin này không còn do tiến trình này gửi.')
       if (message.den === 'khach' && message.trang_thai === 'cho') deferred.add(channelOf(message))
       return Boolean(waiting('khach', name))
+    },
+    /** The Owner did not get it, for sure. It stays in the queue, and what waits behind it goes first. */
+    ownerNotReached(name, id) {
+      if (!run("UPDATE tin SET trang_thai = 'cho', nguoi_giu = NULL WHERE id = ? AND den = 'owner' AND nguoi_giu = ? AND trang_thai = 'dang-gui'", id, name).changes) throw new Refused('stale', 'Tin này không còn do tiến trình này gửi.')
+      refused.add(id)
+      return Boolean(waiting('owner', name))
     },
     messageSent(name, id, bien_nhan) {
       if (!said(bien_nhan)) throw new Refused('data', 'Thiếu biên nhận của tin đã gửi.')
