@@ -276,6 +276,74 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual(give(versions())[0], 202)
         self.assertEqual([item["toan_bo"] for item in tickets()], [True, True])
 
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_github_connections_work_through_admin_and_never_leak_the_key(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        secret = "github_pat_AdminHttpTestSecret98765"
+        (self.root / "projects").mkdir(parents=True, exist_ok=True)
+        shipped = PROGRAM.parents[1] / "projects" / "microbig.json"
+        profile = json.loads(shipped.read_text(encoding="utf-8"))
+        profile.update(ten="Dự án thử", repo="To-Chuc/demo", ma_repo=101)
+        profile["phat_hanh"]["repo"] = "To-Chuc/demo"
+        (self.root / "projects" / "demo.json").write_text(json.dumps(profile), encoding="utf-8")
+        (self.root / "projects" / "demo.md").write_text("Demo", encoding="utf-8")
+
+        class FakeGitHubApi(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("Authorization") != f"Bearer {secret}":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                if self.path == "/user":
+                    body = json.dumps({"login": "alice"}).encode()
+                elif self.path == "/repos/To-Chuc/demo":
+                    body = json.dumps({"id": 101, "full_name": "To-Chuc/demo", "private": True, "archived": False, "permissions": {"push": True}}).encode()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+        api = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHubApi)
+        api_thread = threading.Thread(target=api.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        api_thread.start()
+        for clean in (api_thread.join, api.server_close, api.shutdown):
+            self.addCleanup(clean)
+        old_api = os.environ.get("AGENT_TEAM_GITHUB_API")
+        os.environ["AGENT_TEAM_GITHUB_API"] = f"http://127.0.0.1:{api.server_address[1]}"
+        self.addCleanup(lambda: os.environ.__setitem__("AGENT_TEAM_GITHUB_API", old_api) if old_api is not None else os.environ.pop("AGENT_TEAM_GITHUB_API", None))
+
+        self.serve(self.queue(""))
+        headers = self.session()
+        # Adding or removing a GitHub key always requires the password.
+        self.assertEqual(self.command(headers, "gh-khoa", id=None, seen=None, data={"khoa": secret})[0], 400)
+        status, reply = self.command(headers, "gh-khoa", PASSWORD, id=None, seen=None, data={"khoa": secret})
+        self.assertEqual((status, reply["accepted"], reply["result"]["ten"]), (202, True, "alice"))
+        self.assertNotIn(secret, json.dumps(reply))
+        acct_id = reply["result"]["id"]
+
+        status, page, _ = self.request("/api/agent-team", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertNotIn(secret, json.dumps(page))
+        demo = next(p for p in page["github"]["du_an"] if p["ma"] == "demo")
+        self.assertEqual((demo["nguoi"], demo["trang_thai"]), ("alice", "ok"))
+
+        status, checked = self.command(headers, "gh-kiem", PASSWORD, id=None, seen=None, data={"id": acct_id})
+        self.assertEqual((status, checked["result"]["trang_thai"]), (202, "ok"))
+        self.assertNotIn(secret, json.dumps(checked))
+
+        self.assertEqual(self.command(headers, "gh-go", id=None, seen=None, data={"id": acct_id})[0], 400)
+        status, removed = self.command(headers, "gh-go", PASSWORD, id=None, seen=None, data={"id": acct_id})
+        self.assertEqual((status, removed["accepted"]), (202, True))
+        self.assertIn("settings/tokens", removed["result"]["thu_hoi_url"])
+        self.assertNotIn(secret, json.dumps(removed))
+
 
 if __name__ == "__main__":
     unittest.main()

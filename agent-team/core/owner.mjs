@@ -2,12 +2,13 @@
 // What the Admin page may ask and do, one request for each start:  node owner.mjs <data file>  with JSON on stdin.
 // Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { refreshHandoff } from '../bots/context.mjs'
 import { numbers, repeatedText } from '../bots/summary.mjs'
 import { guide, installCommand } from '../machines/guide.mjs'
 import { openMachines, SYSTEMS } from '../machines/registry.mjs'
 import { Refused } from '../step-journal/note.mjs'
+import { cancelLogin, checkAccount, githubView, removeAccount, saveToken, startLogin } from './github-auth.mjs'
 import { notesOf, noteText } from './contracts.mjs'
 import { FULL, ROLES, STATES } from './flow.mjs'
 import { listProjects, readProject } from './projects.mjs'
@@ -49,6 +50,39 @@ const MACHINE = {
   'may-go': (machines, { may, ngay }) => machines.remove(may, ngay === true),
 }
 
+function githubOf() {
+  try { return githubView(dirname(file)) } catch (error) {
+    console.error(error.stack)
+    return { dang_nhap: null, ds: [], du_an: [], loi: 'Chưa đọc được kết nối GitHub. Việc nhận tin và ticket không bị ảnh hưởng.' }
+  }
+}
+
+const GITHUB_ACTIONS = {
+  'gh-bat-dau': async () => startLogin(dirname(file), { team: resolve(file) }),
+  'gh-khoa': async (team, { khoa }) => {
+    const saved = await saveToken(dirname(file), khoa)
+    for (const ma of saved.du_an_ghi) team.connectionWorks('github:' + ma)
+    return saved
+  },
+  'gh-kiem': async (team, { id }) => {
+    const checked = await checkAccount(dirname(file), id)
+    if (checked.mang) throw new Refused('network', checked.loi)
+    if (checked.doi) throw new Refused('behind', 'Tài khoản vừa được gỡ, kết nối lại hoặc kiểm bởi lượt khác. Tải lại trang để xem kết quả mới.')
+    if (checked.trang_thai === 'ok') {
+      team.connectionWorks('github:' + checked.id)
+      for (const ma of checked.du_an_ghi || []) team.connectionWorks('github:' + ma)
+    }
+    return checked
+  },
+  'gh-go': (team, { id }) => {
+    const removed = removeAccount(dirname(file), id)
+    // It is not broken but gone. The next one that breaks is told again.
+    for (const what of [removed.id, ...removed.du_an]) team.connectionWorks('github:' + what)
+    return removed
+  },
+  'gh-huy': () => cancelLogin(dirname(file)),
+}
+
 const ASKS = {
   view(team) {
     const all = team.overview(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
@@ -58,7 +92,7 @@ const ASKS = {
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
       bot_orca: { tam_dung: team.stopped('bot-orca'), luc: team.botSeen() },
       ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
-      may: team.machines(), may_tram: machinesOf(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
+      may: team.machines(), may_tram: machinesOf(), github: githubOf(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
   },
   ticket(team, { id }) {
     const { ticket, history, tin } = team.snapshot(id)
@@ -80,7 +114,7 @@ const ASKS = {
     const found = numbers({ home: dirname(file), team }, now - ngay * 86400000, now)
     return { ngay, so_lieu: { ...found, lap_lai: found.lap_lai.map(item => ({ ...item, ten: repeatedText(item) })) } }
   },
-  do(team, { action, id, data = {}, seen, actor }) {
+  async do(team, { action, id, data = {}, seen, actor }) {
     if (typeof data !== 'object' || data === null) throw new Refused('data', 'Dữ liệu không hợp lệ.')
     if (EVENTS.includes(action)) {
       if (!Number.isInteger(seen)) throw new Refused('data', 'Thiếu phiên bản đang xem.')
@@ -111,6 +145,7 @@ const ASKS = {
       return { id: team.create('owner', { ...data, toan_bo: false }).id }
     }
     else if (Object.hasOwn(MACHINE, action)) return { ket_qua: withMachines(machines => MACHINE[action](machines, data)) ?? null }
+    else if (Object.hasOwn(GITHUB_ACTIONS, action)) return { ket_qua: await GITHUB_ACTIONS[action](team, data) ?? null }
     else throw new Refused('data', 'Không có thao tác này.')
     return {}
   },
@@ -123,7 +158,7 @@ try {
   const ask = JSON.parse(readFileSync(0, 'utf8'))
   if (!Object.hasOwn(ASKS, ask.op)) throw new Refused('data', 'Không có yêu cầu này.')
   team = openTeam(file)
-  answer = { ok: true, ...ASKS[ask.op](team, ask) }
+  answer = { ok: true, ...await ASKS[ask.op](team, ask) }
 } catch (error) {
   if (!(error instanceof Refused)) console.error(error.stack)
   answer = error instanceof Refused ? { ok: false, code: error.code, message: error.message } : { ok: false, code: 'failed', message: 'Không đọc được dữ liệu của hệ năm bot.' }

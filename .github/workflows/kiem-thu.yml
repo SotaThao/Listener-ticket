@@ -1,0 +1,170 @@
+# CI test workflow for pull requests into staging and pushes to staging.
+name: Kiểm thử
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches:
+      - staging
+  push:
+    branches:
+      - staging
+
+# Cancel older runs of the same pull request while keeping staging push runs intact.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  agent-team-node:
+    name: agent-team · ${{ matrix.part.ten }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ubuntu-latest
+          - macos-latest
+        part:
+          # Globs inside run-node-tests.mjs pick up every *.test.mjs file automatically.
+          - id: loi-nhat-ky
+            ten: "Lõi và nhật ký"
+            dirs: "agent-team/core/test,agent-team/step-journal/test"
+            shard: ""
+            python: false
+          - id: bot-1
+            ten: "Các bot (1/2)"
+            dirs: "agent-team/bots/test"
+            shard: "1/2"
+            python: true
+          - id: bot-2
+            ten: "Các bot (2/2)"
+            dirs: "agent-team/bots/test"
+            shard: "2/2"
+            python: true
+          - id: may-tram-1
+            ten: "Máy trạm (1/2)"
+            dirs: "agent-team/machines/test"
+            shard: "1/2"
+            python: false
+          - id: may-tram-2
+            ten: "Máy trạm (2/2)"
+            dirs: "agent-team/machines/test"
+            shard: "2/2"
+            python: false
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Node 24 LTS satisfies agent-team's >= 22.13 requirement (node:sqlite) and matches machines/guide.mjs.
+      - name: Cài Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+
+      # release.test.mjs invokes agent-team/bots/github_cli.py through python/python3.
+      - name: Cài Python 3.12 cho kiểm thử gọi GitHub CLI
+        if: ${{ matrix.part.python }}
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      # microbig-workspace.mjs defaults to /usr/bin/git; resolve the runner's Git at runtime on Windows.
+      - name: Đặt đường dẫn Git trên Windows
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          $git = (Get-Command git -ErrorAction Stop).Source
+          Add-Content -Path $env:GITHUB_ENV -Value "MICROBIG_GIT=$git"
+
+      - name: Đặt thông tin Git tạm
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Chạy kiểm thử Node
+        env:
+          TEST_TITLE: "agent-team · ${{ matrix.part.ten }} (${{ matrix.os }})"
+          TEST_DIRS: ${{ matrix.part.dirs }}
+          TEST_SHARD: ${{ matrix.part.shard }}
+        run: node .github/scripts/run-node-tests.mjs
+
+  agent-team-python:
+    name: agent-team · Python (GitHub CLI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Cài Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Chạy kiểm thử GitHub CLI
+        env:
+          TEST_TITLE: "agent-team · Python (test_github_cli.py)"
+        run: python -B .github/scripts/run_python_tests.py --mode unittest --start-dir agent-team/bots/test --pattern test_github_cli.py
+
+  listener-python:
+    name: listener · Python (phần chạy độc lập)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Cài Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      # Install only public dependencies pinned in listener/pyproject.toml (never the private agentfleet-common).
+      - name: Cài gói phụ thuộc công khai của listener
+        run: python -m pip install --disable-pip-version-check "telethon>=1.45,<2" "Pillow==13.0.0"
+
+      - name: Đặt thông tin Git tạm
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Lọc import thật và chạy kiểm thử listener
+        env:
+          PYTHONPATH: ".:listener:listener/src"
+          TEST_TITLE: "listener · Python (phần chạy độc lập)"
+        run: python -B .github/scripts/run_python_tests.py --mode listener
+
+  chinh-sach:
+    name: Kiểm tra chính sách
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Cài Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Đối chiếu tài liệu và mã chính sách
+        run: python -B scripts/check-telegram-triage-policy.py
+
+      - name: Chạy kiểm thử bộ kiểm tra chính sách
+        env:
+          TEST_TITLE: "Kiểm tra chính sách (test_telegram_triage_policy.py)"
+        run: python -B .github/scripts/run_python_tests.py --mode unittest --start-dir scripts --pattern test_telegram_triage_policy.py

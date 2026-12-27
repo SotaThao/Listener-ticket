@@ -1,7 +1,8 @@
 // The only door to the code of tg-triage, which is used as it is and never changed here (MM-108). Some of its files carry
 // the name of the first project it served; what comes through here works for every project, or is told which one.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { Refused } from '../../listener/gd2-native/microbig-workspace.mjs'
+import { tokenFromHome } from '../core/github-auth.mjs'
 
 export { splitModel } from '../../listener/gd2-native/codex-agent.mjs'
 export { createProgressTracker, recordUsage } from '../../listener/gd2-native/gd2-runner.mjs'
@@ -15,9 +16,14 @@ export { holdsSecret, runAgent } from '../../listener/gd2-native/vendor-agent.mj
 /** What the sandbox script has to know: the folders of this system, never those of tg-triage. */
 export const sandboxEnv = ({ cfg }) => ({ MICROBIG_DATA: cfg.data, GD2_TICKETS_ROOT: cfg.tickets, GD2_CODEX_BIN: cfg.sandbox })
 
-/** The GitHub key of one project, from a file like the one tg-triage keeps. Read for every use, so a withdrawn key stops working. */
-export function tokenOf(file, { ma_repo, repo }) {
-  const item = JSON.parse(readFileSync(file, 'utf8')).projects.find(project => project.id === ma_repo)
-  if (item?.mode !== 'live' || item.repo !== repo || !item.token) throw new Refused('route', repo)
-  return item.token
+/** The GitHub key of one project. An entry in `routes` still wins; otherwise use the connected account under `<home>/github/`.
+ *  Read fresh on every use so a removed account stops working at once. */
+export function tokenOf(file, { ma_repo, repo }, home) {
+  if (file && existsSync(file)) {
+    const item = JSON.parse(readFileSync(file, 'utf8')).projects.find(project => project.id === ma_repo)
+    if (item?.mode === 'live' && item.repo === repo && item.token) return item.token
+  }
+  const found = home && tokenFromHome(home, { ma_repo, repo })
+  if (found) return found
+  throw new Refused('route', `Chưa kết nối GitHub dùng được cho ${repo}.`)
 }

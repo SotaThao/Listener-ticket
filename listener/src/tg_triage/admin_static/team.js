@@ -13,13 +13,13 @@ window.agentTeam = parts => {
   const mine = ticket => !ticket.bot && ["cho-duyet", "cho-owner"].includes(ticket.trang_thai) || ticket.trang_thai === "cho-merge" && !ticket.uy_quyen;
   const FULL = 2; // `uy_quyen` of a ticket, as in flow.mjs
   const places = [["dang-lam-ro", "BA làm rõ lại"], ["dang-tai-hien", "QA tái hiện lại"], ["dang-de-xuat", "DEV đề xuất lại"], ["san-sang", "Làm tiếp theo đề xuất đã duyệt"]];
-  const alwaysAsk = ["uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh", "may-them", "may-duyet", "may-go"]; // as in agent_team_admin.py
+  const alwaysAsk = ["uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh", "may-them", "may-duyet", "may-go", "gh-bat-dau", "gh-khoa", "gh-go"]; // as in agent_team_admin.py
   const said = { tao: "Tạo ticket", "hoi-khach": "Hỏi người gửi", "khach-tra-loi": "Người gửi trả lời", "bo-sung": "Người gửi bổ sung", "ro-loi": "Đã rõ, cần tái hiện", "ro-viec": "Đã rõ",
     "tai-hien-duoc": "Tái hiện được", "khong-tai-hien": "Không tái hiện được", "de-xuat": "Đề xuất cách sửa", duyet: "Duyệt đề xuất", "tra-lai": "Trả lại đề xuất", "giao-may": "Giao cho máy", "bat-dau": "Bắt đầu sửa", "tra-ba": "Hỏi lại BA", "tra-qa": "Hỏi lại QA", "thieu-bang-chung": "Thiếu ảnh nghiệm thu, QA kiểm lại",
     "tra-ban-sua": "Đã có bản sửa", "mat-may": "Mất kết nối máy", "nghiem-thu-dat": "Nghiệm thu đạt", "khong-dat": "Không đạt, sửa lại", "da-tao-pr": "Đã có PR", "ci-loi": "CI không đạt", "bat-dau-merge": "Bắt đầu merge",
     "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Trả lời",
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
-  let data = null, ticket = null, numbers = null, install = null, guide = null, listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
+  let data = null, ticket = null, numbers = null, install = null, guide = null, ghNotice = null, listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
 
   const chosen = () => Number(/^#agent-team\/([1-9]\d{0,9})$/.exec(location.hash)?.[1]) || null;
   const when = iso => new Date(iso).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
@@ -30,12 +30,13 @@ window.agentTeam = parts => {
   // --- decisions ----------------------------------------------------------------
   /** `spec`: { title, ok, action, body, payload }. Nothing is sent before the Owner has confirmed. */
   function decide(spec) {
-    const id = spec.id ?? null, seen = id === null ? null : ticket.da_xem;
-    openDeliveryDialog({ payload: () => ({}), ...spec, done: undefined, ticket: alwaysAsk.includes(spec.action) ? null : id ?? 0, revision: null, // null always asks for the password
+    const id = spec.id ?? null, seen = id === null ? null : ticket.da_xem, askNow = typeof spec.action === "function" ? true : alwaysAsk.includes(spec.action);
+    openDeliveryDialog({ payload: () => ({}), ...spec, done: undefined, ticket: askNow ? null : id ?? 0, revision: null, // null always asks for the password
       accepted: reply => { spec.done?.(reply); void load(); return ""; },
       send: async password => {
+        const action = typeof spec.action === "function" ? spec.action() : spec.action;
         const response = await request("/api/agent-team/commands", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": data.csrf_token },
-          body: JSON.stringify({ action: spec.action, id, seen, data: spec.payload?.() ?? {}, confirm_password: password }) });
+          body: JSON.stringify({ action, id, seen, data: spec.payload?.() ?? {}, confirm_password: password }) });
         if (response?.status === 409) void load();
         return response;
       } });
@@ -218,6 +219,7 @@ window.agentTeam = parts => {
       deliveryButton("Xử lý", "", () => decide({ id: null, ...groupSpec(group) }), "team-nhom-" + group.kenh + "/" + group.nhom)]),
       data.nhom_con_lai ? line("Còn " + data.nhom_con_lai + " nhóm. Xử lý xong một nhóm để xem nhóm tiếp theo.") : null));
     nodes.push(machinesNode());
+    nodes.push(githubNode());
     nodes.push(deliveryCardBlock("Kênh của Listener", data.kenh.length ? rows(data.kenh, channel => [nameOf(channel.ma, [projectName(channel.du_an), channel.chi_doc ? "chỉ đọc" : "được trả lời", channel.nguoi_gui ? channel.nguoi_gui.length + " người được gửi" : "mọi người được gửi", channel.tin_cho ? channel.tin_cho + " tin chờ xử lý" : "", channel.loi].filter(Boolean).join(" · ")),
       deliveryTag(channel.loi ? "Lỗi kết nối" : channel.bat ? "Đang bật" : "Đã tắt", channel.loi ? "danger" : channel.bat ? "ok" : "hold"), deliveryButton("Sửa", "", () => decide({ id: null, ...channelSpec(channel) }), "team-kenh-" + channel.ma)]) : line("Chưa gán kênh nào."),
     deliveryButton("Gán kênh", "", () => decide({ id: null, ...channelSpec(null) }), "team-kenh")));
@@ -345,6 +347,126 @@ window.agentTeam = parts => {
       gone.length ? element("p", "agent-note", "Đã gỡ: " + gone.join(", ") + ". Số liệu và lịch sử vẫn còn.") : null);
   }
 
+  // --- github -------------------------------------------------------------------
+  const GH_CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+  /** The address comes from the server, and only one of GitHub becomes a link. */
+  const externalLink = url => {
+    const { protocol, host, username } = URL.canParse(url) ? new URL(url) : {};
+    if (protocol !== "https:" || host !== "github.com" || username) return element("span", "", "trang cài đặt của GitHub");
+    const a = element("a", "", url);
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    return a;
+  };
+
+  function connectGitHub() {
+    const tokenInput = textInput("gh-token", "", false);
+    tokenInput.type = "password";
+    tokenInput.autocomplete = "off";
+    tokenInput.maxLength = 400;
+    const alt = element("details");
+    alt.append(element("summary", "agent-note", "Hoặc dán khóa giới hạn quyền (fine-grained token)"),
+      line("Chỉ dùng khi bạn muốn cấp quyền hẹp cho vài kho mã. Nếu bỏ trống, hệ thống sẽ tạo mã đăng nhập qua trình duyệt."),
+      dialogField("Khóa GitHub (fine-grained token)", tokenInput));
+    decide({
+      id: null,
+      action: () => fieldValue("gh-token").trim() ? "gh-khoa" : "gh-bat-dau",
+      title: "Kết nối GitHub",
+      ok: "Tiếp tục",
+      body: [
+        line("Đăng nhập bằng trình duyệt sẽ cấp quyền truy cập toàn bộ kho mã của tài khoản GitHub đó."),
+        line("Một tài khoản dùng được cho mọi dự án mà tài khoản đó có quyền ghi. Thêm tài khoản mới không thay tài khoản cũ."),
+        alt,
+      ],
+      payload: () => { const khoa = fieldValue("gh-token").trim(); return khoa ? { khoa } : {}; },
+      done: reply => {
+        const res = reply?.result;
+        if (res?.loai === "pat" && res.ten) {
+          ghNotice = { text: "Đã lưu khóa của @" + res.ten + (res.du_an_ghi?.length ? ". Có quyền ghi: " + res.du_an_ghi.map(projectName).join(", ") + "." : ".") + (res.ghi_chu ? " " + res.ghi_chu : "") };
+        } else {
+          ghNotice = null;
+        }
+      },
+    });
+  }
+
+  function githubNode() {
+    const gh = data.github || { dang_nhap: null, ds: [], du_an: [] };
+    const login = gh.dang_nhap;
+    const actions = element("div", "delivery-actions team-choices");
+    actions.append(deliveryButton("Kết nối GitHub", "", connectGitHub, "team-gh-connect"));
+    const cancel = () => decide({ id: null, action: "gh-huy", title: "Hủy kết nối GitHub", ok: "Hủy kết nối", body: [line("Dừng phiên đăng nhập GitHub đang chờ xác nhận.")], done: () => { ghNotice = null; } });
+
+    let loginPanel = null;
+    if (login?.trang_thai === "khoi-tao") {
+      loginPanel = part("Đang tạo mã đăng nhập GitHub…", deliveryButton("Hủy", "", cancel, "team-gh-huy"));
+    } else if (login?.trang_thai === "cho" && GH_CODE.test(login.ma || "")) {
+      const left = login.het_han ? Math.max(1, Math.ceil((login.het_han - Date.now()) / 60000)) : 15;
+      const openLine = element("p", "");
+      openLine.append("Mở ", externalLink(gh.trang_ma), " và nhập mã trên (còn khoảng " + left + " phút). Trang sẽ tự cập nhật khi xong.");
+      loginPanel = part("Mã đăng nhập GitHub (dùng một lần)", secretCommand(login.ma), openLine, deliveryButton("Hủy", "", cancel, "team-gh-huy"));
+    } else if (login?.trang_thai === "xong" && login.ten) {
+      const where = login.du_an_ghi?.length ? " Có quyền ghi: " + login.du_an_ghi.map(projectName).join(", ") + "." : "";
+      loginPanel = part("Kết nối GitHub gần nhất", line("Đã kết nối @" + login.ten + "." + where));
+    } else if (login?.trang_thai === "loi" || login?.trang_thai === "huy") {
+      loginPanel = part("Kết nối GitHub gần nhất", line(login.loi || "Đã hủy kết nối GitHub."));
+    }
+
+    let noticeNode = null;
+    if (ghNotice) {
+      const p = element("p", "agent-note team-said");
+      p.append(ghNotice.text);
+      if (ghNotice.url) p.append(externalLink(ghNotice.url), ".");
+      noticeNode = p;
+    }
+
+    const projectList = gh.du_an.length ? rows(gh.du_an, item => {
+      const who = item.nguoi ? "Tài khoản: @" + item.nguoi + (item.khac?.length ? " (cũng ghi được: " + item.khac.map(n => "@" + n).join(", ") + ")" : "") : "";
+      const checked = item.kiem_luc ? "kiểm tra lúc " + when(item.kiem_luc) : "chưa kiểm tra";
+      const about = nameOf(item.ten, [item.repo, who, checked].filter(Boolean).join(" · "));
+      if (item.trang_thai === "hong" && item.loi) about.append(element("div", "agent-note team-said", "Hỏng: " + item.loi));
+      if (item.ghi_chu) about.append(element("div", "agent-note team-said", item.ghi_chu));
+      const tag = item.trang_thai === "ok" ? deliveryTag("Dùng được", "ok")
+        : item.trang_thai === "hong" ? deliveryTag("Hỏng", "danger")
+        : deliveryTag("Chưa kết nối", "idle");
+      return [about, tag];
+    }) : line("Chưa có dự án nào.");
+
+    const accounts = gh.ds || [];
+    const accountList = accounts.length ? part("Tài khoản đã kết nối", rows(accounts, acc => {
+      const kind = acc.loai === "gh" ? "Đăng nhập GitHub" : "Khóa giới hạn quyền";
+      const serves = acc.du_an?.length ? "ghi được: " + acc.du_an.map(projectName).join(", ") : "chưa ghi được dự án nào";
+      const checked = acc.kiem_luc ? "kiểm tra lúc " + when(acc.kiem_luc) : "chưa kiểm tra";
+      const about = nameOf("@" + acc.ten, [kind, serves, checked].join(" · "));
+      if (acc.trang_thai === "hong" && acc.loi) about.append(element("div", "agent-note team-said", "Hỏng: " + acc.loi));
+      if (acc.ghi_chu) about.append(element("div", "agent-note team-said", acc.ghi_chu));
+      const checkBtn = deliveryButton("Kiểm tra", "", () => decide({
+        id: null, action: "gh-kiem", title: "Kiểm tra @" + acc.ten, ok: "Kiểm tra",
+        body: [line("Kiểm tra quyền đọc và ghi của tài khoản @" + acc.ten + " trên các dự án. Không ghi gì lên GitHub.")],
+        payload: () => ({ id: acc.id }),
+        done: reply => {
+          const r = reply?.result;
+          if (!r) return;
+          ghNotice = { text: r.trang_thai === "ok" ? "Tài khoản @" + r.ten + " dùng được." + (r.ghi_chu ? " " + r.ghi_chu : "") : "Tài khoản @" + r.ten + " hỏng: " + r.loi };
+        },
+      }), "team-gh-kiem-" + acc.id);
+      const removeBtn = deliveryButton("Gỡ", "delivery-danger", () => decide({
+        id: null, action: "gh-go", title: "Gỡ tài khoản @" + acc.ten, ok: "Gỡ",
+        body: [line("Xóa khóa của @" + acc.ten + " khỏi máy chủ ngay lập tức. Các dự án chỉ dùng tài khoản này sẽ ngừng đẩy mã cho tới khi kết nối lại.")],
+        payload: () => ({ id: acc.id }),
+        done: reply => {
+          const r = reply?.result;
+          ghNotice = { text: "Đã xóa khóa của @" + acc.ten + " khỏi máy chủ. Để thu hồi hẳn quyền trên GitHub, mở ", url: r?.thu_hoi_url };
+        },
+      }), "team-gh-go-" + acc.id);
+      return [about, deliveryTag(acc.trang_thai === "ok" ? "Dùng được" : "Hỏng", acc.trang_thai === "ok" ? "ok" : "danger"), checkBtn, removeBtn];
+    })) : null;
+
+    return deliveryCardBlock("GitHub", actions, gh.loi && line(gh.loi), loginPanel, noticeNode, projectList,
+      gh.du_an.some(item => item.trang_thai !== "ok") && element("p", "agent-note", "Dự án có khóa trong tệp routes vẫn chạy bằng khóa đó, dù ở đây chưa kết nối."), accountList);
+  }
+
   // --- numbers ------------------------------------------------------------------
   // Only on request: they are counted from the whole history of every ticket of the period.
   const span = ({ n, phut }) => n ? (phut < 90 ? phut + " phút" : Math.round(phut / 6) / 10 + " giờ") + " · " + n + " lần" : "Chưa có";
@@ -415,7 +537,7 @@ window.agentTeam = parts => {
         if (focused) button.focus({ preventScroll: true });
       });
     }
-    const view = JSON.stringify(id === null ? { ...data, csrf_token: "", confirm_seconds: 0, numbers, install: install?.lenh, guide, may_tram: data.may_tram && { ...data.may_tram, ds: data.may_tram.ds.map(({ luc, lenh_con, viec, ...item }) => ({ ...item, luc: ago(luc), con: Math.ceil((lenh_con ?? 0) / 60000), viec: viec?.chi_tiet })) }, may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
+    const view = JSON.stringify(id === null ? { ...data, csrf_token: "", confirm_seconds: 0, numbers, install: install?.lenh, guide, ghNotice, may_tram: data.may_tram && { ...data.may_tram, ds: data.may_tram.ds.map(({ luc, lenh_con, viec, ...item }) => ({ ...item, luc: ago(luc), con: Math.ceil((lenh_con ?? 0) / 60000), viec: viec?.chi_tiet })) }, may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
     if (view === bodyKey) return;
     bodyKey = view;
     const open = new Set([...body.querySelectorAll("details[open][data-key]")].map(node => node.dataset.key)), focus = body.contains(document.activeElement) ? document.activeElement.dataset.key : "";
@@ -452,7 +574,8 @@ window.agentTeam = parts => {
     } catch {
       if (turn === asked && shown) setStatus($("team-status"), "Chưa đọc được hệ năm bot. Đang thử lại.");
     }
-    if (turn === asked && active()) timer = setTimeout(load, shown ? POLL : POLL * 12);
+    const waitingGh = shown && ["khoi-tao", "cho"].includes(data?.github?.dang_nhap?.trang_thai);
+    if (turn === asked && active()) timer = setTimeout(load, waitingGh ? 2000 : shown ? POLL : POLL * 12);
   }
 
   $("team-overview").addEventListener("click", () => { main.dataset.overview = "1"; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
@@ -461,6 +584,6 @@ window.agentTeam = parts => {
     look: load,
     show() { main.hidden = false; shown = true; void load(); },
     hide() { main.hidden = true; shown = false; },
-    close() { asked++; clearTimeout(timer); main.hidden = true; shown = false; data = ticket = numbers = install = guide = null; listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
+    close() { asked++; clearTimeout(timer); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = null; listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
   };
 };

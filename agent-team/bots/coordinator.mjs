@@ -1,12 +1,77 @@
 // Điều phối: gives an approved ticket to a machine, moves it when the machine is gone, and tells the Owner. No AI here.
+import { existsSync, readFileSync } from 'node:fs'
 import { lastMachine, MOVES } from '../core/flow.mjs'
+import { brokenProjects, checkAccount, DAY_MS, githubView, loadAccounts } from '../core/github-auth.mjs'
 import { DECIDED, heading } from '../core/owner-mail.mjs'
+import { readProject } from '../core/projects.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { modelFor, sender } from './context.mjs'
 import { quotaOf } from './quota.mjs'
 
 const FULL = 95 // MM-54
 const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''
+
+function routeHasToken(routesFile, project) {
+  if (!routesFile || !project || !existsSync(routesFile)) return false
+  try {
+    const item = JSON.parse(readFileSync(routesFile, 'utf8')).projects?.find(p => p.id === project.ma_repo)
+    return Boolean(item?.mode === 'live' && item.repo === project.repo && item.token)
+  } catch { return false }
+}
+
+const AGAIN = 600000
+/** What GitHub answered at work, as release.mjs writes it down. */
+const atWork = error => /^40[134]\. /.test(error ?? '')
+/** Look at the connected GitHub accounts once a day, and at a broken one every ten minutes. A network fault is not a broken key.
+ *  The Owner hears once when a connection breaks, and again only after it has worked. What was refused at work is looked at as if it were
+ *  broken. When the look finds nothing, that error stays until the work itself succeeds or the Owner acts: the work may use another key
+ *  (routes), or need a permission that cannot be seen without writing. */
+export async function checkGitHub(ctx, { now = Date.now(), api, fetchImpl } = {}) {
+  let accounts
+  try { accounts = loadAccounts(ctx.home) } catch { return { checked: 0, broken: 0 } }
+  if (!accounts.length) return { checked: 0, broken: 0 }
+  let checked = 0, mang = false
+  for (const account of accounts) {
+    const broken = account.trang_thai === 'hong' || Object.entries(account.du_an || {}).some(([ma, entry]) => entry.trang_thai === 'hong' || entry.trang_thai === 'ok' && atWork(ctx.team.connectionError('github:' + ma)))
+    if (now - (account.kiem_luc || 0) < (broken ? AGAIN : DAY_MS)) continue
+    let found
+    try { found = await checkAccount(ctx.home, account.id, { now, api, fetchImpl }) } catch (error) {
+      if (error instanceof Refused) continue // removed meanwhile
+      throw error
+    }
+    if (found.mang) mang = true
+    else if (!found.doi) checked++
+  }
+  const view = githubView(ctx.home, now), told = new Set()
+  let broken = 0
+  for (const item of view.du_an) {
+    if (item.trang_thai === 'ok') {
+      if (!atWork(ctx.team.connectionError('github:' + item.ma))) ctx.team.connectionWorks('github:' + item.ma)
+    } else if (item.trang_thai === 'hong' && item.repo) {
+      broken++
+      told.add(item.id_nguoi)
+      ctx.team.connectionFailed('github:' + item.ma, `${item.ten} (${item.repo}): ${item.loi}`, true)
+    }
+  }
+  for (const account of view.ds) {
+    if (account.trang_thai === 'ok') ctx.team.connectionWorks('github:' + account.id)
+    else if (!told.has(account.id)) {
+      broken++
+      ctx.team.connectionFailed('github:' + account.id, `@${account.ten}: ${account.loi}`)
+    }
+  }
+  return { checked, broken, mang }
+}
+
+/** Tickets of a project whose key is known to be broken stay in the queue. Those of other projects go on. Asked for one turn. */
+export function withoutGitHub(ctx) {
+  let broken
+  return ticket => {
+    broken ??= brokenProjects(ctx.home)
+    if (!broken.has(ticket.du_an)) return false
+    try { return !routeHasToken(ctx.cfg?.routes, readProject(ctx.home, ticket.du_an)) } catch { return true }
+  }
+}
 
 /** What the next turn of DEV works with: the model, and the version of main of its first turn. */
 export function workOf(ctx, ticket, history) {

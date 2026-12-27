@@ -154,7 +154,7 @@ test('what GitHub refuses goes to the Owner, a lost answer is asked again', asyn
   const s = await setup(t, {}, { github: async () => ({ status: 'error', code: 'github_401' }) }), id = await s.toDeliver()
   await assert.rejects(deliver(s.ctx, s.team.claim('giao', 'giao')), error => error.again === true)
   assert.equal(s.team.get(id).trang_thai, 'dang-giao')
-  assert.match(s.told().at(-1)[1], /github demo: 401/)
+  assert.match(s.told().at(-1)[1], /github:demo: 401/)
 })
 
 test('after the Owner has heard of a foreign commit the next fix may go on top of it', async t => {

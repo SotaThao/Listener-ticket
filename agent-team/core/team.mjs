@@ -185,8 +185,8 @@ export function openTeam(path, { readOnly = false } = {}) {
     run(`UPDATE bot_viec SET toi = 0, luc = -1, lan = lan + 1 WHERE ticket <> 0 AND luc >= 0 AND ${which}`, ...given)
   }
   // Recheck under the same write lock as the assignment or receipt. A machine may be busy and free again between desk polls.
-  const withdrawIfUnavailable = id => {
-    if (team.botAsked(id) && !team.botTurn(id)) takeBack('ticket = ? AND yeu_cau = ?', id, team.botAsk(id))
+  const withdrawIfUnavailable = (id, free) => {
+    if (team.botAsked(id) && !team.botTurn(id, free)) takeBack('ticket = ? AND yeu_cau = ?', id, team.botAsk(id))
   }
   function recheckChoices() {
     for (const pending of all(`SELECT id FROM ticket t WHERE trang_thai IN ('san-sang', 'dang-chuyen') AND uy_quyen = ?
@@ -503,7 +503,7 @@ export function openTeam(path, { readOnly = false } = {}) {
     }, sending ? 'BEGIN IMMEDIATE' : 'BEGIN'),
     /** What it was asked cannot be done now: no machine is left, or it was stopped. It may have looked and gone away, so it is asked
      *  anew, under another name, when it can. */
-    botUnable: id => { if (team.botAsked(id)) together(() => withdrawIfUnavailable(id)) },
+    botUnable: (id, free) => { if (team.botAsked(id)) together(() => withdrawIfUnavailable(id, free)) },
     /** Called inside claim. Bound the wait even when sending has not begun. A failed send (luc = 0) releases it immediately. */
     botWait(id, now = Date.now()) {
       const number = team.botAsk(id), asked = team.botAsked(id)
@@ -701,14 +701,18 @@ export function openTeam(path, { readOnly = false } = {}) {
     },
     /** Nothing could be kept of a batch. When it comes again its messages still belong to the projects of the first time. */
     keepRouting: (connection, cursor, retry) => run('INSERT INTO ket_noi (ten, con_tro) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET con_tro = excluded.con_tro', connection, JSON.stringify({ cursor, retry })),
-    /** A connection does not work. The Owner hears it once, until it has worked again (MM-101). */
-    connectionFailed(connection, loi) {
+    /** A connection does not work. The Owner hears it once, until it has worked again (MM-101). `sure`: this reason replaces the known one. */
+    connectionFailed(connection, loi, sure = false) {
       together(() => {
-        if (one('SELECT loi FROM ket_noi WHERE ten = ?', connection)?.loi) return
+        if (team.connectionError(connection)) {
+          if (sure) run('UPDATE ket_noi SET loi = ? WHERE ten = ? AND loi <> ?', loi, connection, loi)
+          return
+        }
         run('INSERT INTO ket_noi (ten, loi) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET loi = excluded.loi', connection, loi)
         tell(null, 'owner', 'kenh-loi', `${connection}: ${loi}`)
       })
     },
+    connectionError: connection => one('SELECT loi FROM ket_noi WHERE ten = ?', connection)?.loi ?? null,
     connectionWorks: connection => run('UPDATE ket_noi SET loi = NULL WHERE ten = ? AND loi IS NOT NULL', connection),
     /** Messages of a channel: 'moi' is not sorted yet, 'tao' becomes a ticket together with the others of its group. */
     incoming(kenh, state, { waitForIssuesOf } = {}) {
