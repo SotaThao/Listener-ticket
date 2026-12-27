@@ -1016,6 +1016,24 @@ const rejectFix = (does, may) => {
   return does('qa', 'khong-dat', { cach_thu: ['Xem ảnh'], criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }], ly_do: 'vẫn méo' })
 }
 
+test('a repair does not go back to a machine that is gone or has only just come back, and neither takes a ticket', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1.8e12 })
+  for (const back of [false, true]) {
+    const { team, does, toWork } = given(t), id = toWork(), { may } = team.get(id)
+    does('dev', 'tra-ban-sua', { checks, thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], ban_sua: 'cay-1' }, { may })
+    t.mock.timers.tick(100000)
+    if (back) team.beat(may)
+    team.beat('máy rảnh')
+    assert.deepEqual(team.machines().filter(machine => machine.ten === may).map(({ noi, on_dinh }) => [noi, on_dinh]), [[back, false]])
+    assert.equal(does('qa', 'khong-dat', { cach_thu: ['Xem ảnh'], criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }], ly_do: 'vẫn méo' }).trang_thai, 'san-sang')
+    assert.deepEqual([team.history(id).some(event => event.su_kien === 'mat-may'), team.get(id).chuyen], [false, 0], 'nothing was lost')
+    const claim = team.claim('dieu-phoi', 'dp')
+    assert.throws(() => team.event('dieu-phoi', id, 'giao-may', { may, model: 'm1' }, claim.key), refused('machine'))
+    assert.equal(team.places(id)[0].ten, 'máy rảnh')
+    assert.equal(team.event('dieu-phoi', id, 'giao-may', { may: 'máy rảnh', model: 'm1' }, claim.key).trang_thai, 'dang-lam')
+  }
+})
+
 test('legacy queues drop every grant once, including merge on a stopped ticket', t => {
   for (const old of ['absent', 'vao']) {
     const { team, file, toMerge, toApproval } = given(t), id = toMerge(), second = toApproval()

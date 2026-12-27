@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #115 · Máy trạm"
-version: "1.4.0"
+version: "1.5.0"
 status: draft
 area: platform
 created: 2026-12-27
@@ -11,7 +11,7 @@ owner: AlexChu
 # Engineering #115 · Máy trạm
 
 - **Ticket:** #115 · **Nhánh tích hợp:** `staging` · dựa trên hệ năm bot (#119)
-- **Phiên bản** v1.4.0 · **Harness** AlexChu · **Thực hiện** Claude Code
+- **Phiên bản** v1.5.0 · **Harness** AlexChu · **Thực hiện** Claude Code
 - Đã kiểm trên một máy Windows, gồm việc mẫu với Orca, Codex và Antigravity thật. Trên Linux và macOS mới chạy bộ kiểm thử trên GitHub (#135). Chưa chạy trên máy trạm thật.
 
 ## 1. Phạm vi
@@ -262,6 +262,15 @@ Trong đợt này còn sửa ba lỗi do lần chạy trên Linux và macOS và 
 - Nhật ký bước trên Linux và macOS có thể bỏ sót một sửa đổi cùng độ dài ngay sau một lệnh Git.
 - Bản đã chạy tốt có thể tự lùi về bản cũ khi máy tắt giữa lúc khởi động.
 
+### Kiểm tra chéo lần 4 bằng Gemini (v1.5.0)
+
+Phiên Gemini thứ hai đọc phần sửa của v1.4.0 và kết luận không còn lỗi chặn merge. Hai lỗi còn lại đã sửa, mỗi lỗi có bài kiểm thử:
+
+| Lỗi ở v1.4.0 | Nay |
+|---|---|
+| Lượt sửa sau QA hoặc CI vẫn về máy đã mất kết nối hay vừa nối lại chưa đủ 10 phút | Về hàng chờ để máy đang ổn định nhận; lệnh giao cho máy đó bị từ chối |
+| Khách bổ sung hoặc đổi mức ưu tiên lúc bot Orca đang giữ việc thì vài giây bị tính là chờ Owner | Thời gian của bot tính liền một mạch, không cắt theo từng sự kiện |
+
 ## Changelog
 
 | Version | Ngày | Thay đổi |
@@ -271,3 +280,4 @@ Trong đợt này còn sửa ba lỗi do lần chạy trên Linux và macOS và 
 | v1.2.0 | 2026-12-27 | Sửa 28 mục từ lượt kiểm tra chéo bằng Codex; mỗi bản cập nhật một thư mục, quyền hết khi dừng hoặc merge |
 | v1.3.0 | 2026-12-27 | Sửa 30 mục từ lượt kiểm tra chéo lần 2: đồng bộ, đăng ký máy, dọn trong Orca, quyền của bot, tin báo và số liệu |
 | v1.4.0 | 2026-12-27 | Sửa 6 mục từ lượt kiểm tra chéo lần 3 và 3 lỗi gặp khi chạy trên Linux và macOS |
+| v1.5.0 | 2026-12-27 | Sửa 2 mục từ lượt kiểm tra chéo lần 4: máy chưa ổn định không nhận lượt sửa, số liệu chờ Owner |

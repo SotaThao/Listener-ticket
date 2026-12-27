@@ -310,6 +310,25 @@ test('a revoked request stops accruing bot time even before a desk poll', async 
   assert.deepEqual(numbers(ctx, 0, Date.now() + 1).owner.duyet, { n: 1, phut: 2 })
 })
 
+for (const [what, tell] of [['more text of the customer', team => id => team.event('listener', id, 'bo-sung', { noi_dung: 'Thêm ảnh' })], ['another priority', team => id => team.event('bot-orca', id, 'uu-tien', { uu_tien: 1 })]]) {
+  test('what the bot decides after ' + what + ' is no wait for the Owner, what the Owner decides still is', async t => {
+    for (const by of ['bot-orca', 'owner']) {
+      const { ctx, id, grant, propose, desk } = setup(t)
+      grant(); propose()
+      t.mock.timers.tick(3000)
+      await desk().tell()
+      t.mock.timers.tick(7000)
+      tell(ctx.team)(id)
+      t.mock.timers.tick(MIN)
+      if (by === 'owner') { ctx.team.event('owner', id, 'thu-hoi'); t.mock.timers.tick(2 * MIN) }
+      ctx.team.event(by, id, 'duyet')
+      const { n, phut } = numbers(ctx, 0, Date.now() + 1).owner.duyet
+      assert.deepEqual([n, phut], by === 'owner' ? [1, 2.1] : [0, null])
+      t.mock.timers.reset()
+    }
+  })
+}
+
 test('a multi-part Owner order retries just the unconfirmed part after restart', async t => {
   const { ctx, id, step, again } = setup(t), order = 'Giữ nguyên. '.repeat(800) + 'Chỉ trong bản thử.'
   step('ba', 'hoi-owner', { cau_hoi: 'Đổi khung?' })

@@ -51,7 +51,12 @@ export function kpi({ tickets, events, usage = [], held, open = tickets.filter(t
     for (const [index, event] of history.entries()) {
       const at = Date.parse(event.luc), now = within(at), name = event.su_kien, data = event.du_lieu ?? {}
       if (now) count[name] = (count[name] || 0) + 1
-      if (who) {
+      // With the permission to merge nobody waits for the Owner there, and with the full one the bot of Orca decides the rest while it
+      // answers. The permission can come and go while the ticket stays where it is.
+      const { given } = permitted(event), then = decider(event.den, given, history.slice(0, index + 1))
+      // More text from the customer or another priority changes nothing about what the bot was asked: its time goes on.
+      const goesOn = who === 'bot' && then === 'bot' && event.den === event.tu && name !== 'uy-quyen'
+      if (who && !goesOn) {
         // The bot of Orca can also look and decide by itself, before anybody has told it.
         // Until the desk has told it a few seconds pass; when it then kept the request to the end, nobody waited for the Owner.
         const had = held?.get(id + ' ' + asked) ?? [], alone = !had.length || had[0].tu - since <= SOON && !ownersPart(had, had[0].tu, at)
@@ -66,13 +71,11 @@ export function kpi({ tickets, events, usage = [], held, open = tickets.filter(t
         }
         waited = null
       }
-      const here = { at, paused }, { given } = permitted(event)
+      const here = { at, paused }
       if (['ro-loi', 'ro-viec'].includes(name)) level = data.do_kho ?? level
-      // With the permission to merge nobody waits for the Owner there, and with the full one the bot of Orca decides the rest while it
-      // answers. The permission can come and go while the ticket stays where it is.
       if (event.den !== event.tu || name === 'uy-quyen') asked = event.id
-      who = decider(event.den, given, history.slice(0, index + 1))
-      since = at
+      who = then
+      if (!goesOn) since = at
       if (['da-merge', 'merge-loi'].includes(name)) merged = true
       // Another try on the approved plan is the same approval, unless its fix was merged: DEV begins anew then as well.
       if (name === 'duyet' || event.den === 'san-sang' && ['owner', 'bot-orca'].includes(event.vai) && (merged || !round)) {
