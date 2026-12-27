@@ -47,6 +47,7 @@ export async function station(t) {
         await f.register?.()
         if (f.reject) return await reply({ loi: 'refused' }, 400)
         f.replacement = data.khoa
+        await f.registered?.()
         return await reply({ ten: 'A2' })
       }
       if (req.url === '/nhip') {
@@ -54,6 +55,7 @@ export async function station(t) {
         if (data.that) f.starts.push({ ban: data.that.ban, fresh })
         f.beats++
         const extra = await f.beat?.(data)
+        if (extra === 503) return await reply({}, 503)
         if (f.removed || f.replacement && !fresh || extra === 401) return await reply({}, 401)
         return await reply({ trang_thai: 'san-sang', ban: f.offer.ban, ...extra })
       }

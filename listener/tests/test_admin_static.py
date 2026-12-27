@@ -93,6 +93,7 @@ const tram = { cong: { dia_chi: "http://x", chay: true }, ds: [place({ ten: "Bà
 const one = { id: 1, da_xem: 3, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
 const other = { ...one, id: 2, da_xem: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "cho-khach", ten_trang_thai: "Chờ khách" };
 const delegated = { ...one, id: 3, so: 5, tieu_de: "Việc giao bot", uy_quyen: true, toan_bo: true, bot: true };
+const order = "Giữ khung " + "x".repeat(4500) + "\nChỉ trong bản thử nội bộ.";
 const event = (id, vai, su_kien, tu, den, du_lieu = {}) => ({ id, luc: stamp, vai, ten_vai: vai, su_kien, tu, den, luot: 1, du_lieu });
 const past = [event(1, "listener", "tao", null, "dang-lam-ro"), event(2, "ba", "ro-viec", "dang-lam-ro", "dang-de-xuat"), event(3, "dev", "de-xuat", "dang-de-xuat", "cho-duyet")];
 window.fetch = async (path, options = {}) => {
@@ -128,7 +129,12 @@ window.fetch = async (path, options = {}) => {
     sent.push(command);
     if (sent.length === 1) return reply(409, { error: "refused", message: "Ticket vừa thay đổi." });
     Object.assign(one, { trang_thai: "san-sang", ten_trang_thai: "Sẵn sàng" });
-    past.push(event(4, "owner", "duyet", "cho-duyet", "san-sang"));
+    past.push(event(4, "owner", "duyet", "cho-duyet", "san-sang"),
+      event(5, "bot-orca", "giao-may", "san-sang", "dang-lam"),
+      event(6, "bot-orca", "mat-may", "dang-lam", "dang-chuyen", { con_noi: true, ly_do: "Máy chậm" }),
+      event(7, "bot-orca", "giao-may", "dang-chuyen", "dang-lam", { lenh: order }),
+      event(8, "dev", "hoi-owner", "dang-lam", "cho-owner", { cau_hoi: "Làm tiếp?" }),
+      event(9, "owner", "tra-loi", "cho-owner", "san-sang"));
     return reply(202, { accepted: true });
   }
   return reply(404, {});
@@ -192,6 +198,7 @@ TEAM_FLOW = r"""
       const boxes = [...$("delivery-confirm-body").querySelectorAll("input[type=checkbox]")];
       expect(boxes.map(box => box.value).join() === "2,1" && !boxes[0].checkValidity(), "only the open ones without it, and none is chosen");
       expect($("delivery-confirm-body").textContent.includes("duyệt đề xuất, chọn máy") && $("delivery-confirm").scrollWidth <= $("delivery-confirm").clientWidth, "what it means, and it fits");
+      for (const rule of ["10 phút", "máy cũ", "đã được duyệt lúc bạn cấp quyền", "lập lại đề xuất"]) expect($("delivery-confirm-body").textContent.includes(rule), "delegation: " + rule);
       boxes[0].click();
     }, ["uy-quyen-nhanh", { ds: [{ id: 2, da_xem: 8 }] }], "the quick way");
     press("team-guide");
@@ -204,7 +211,7 @@ TEAM_FLOW = r"""
     press("team-guide-macos");
     await until(() => body().includes("Chưa tải được hướng dẫn"), "a guide that fails");
     await command("team-may-Bàn 2-may-duyet", () => expect($("delivery-confirm-body").textContent.includes("Hệ điều hành khác") && $("delivery-confirm-body").textContent.includes("<b>pc</b>"), "what the machine really is"), ["may-duyet", { may: "Bàn 2" }], "approve");
-    await command("team-may-Bàn 1-may-go", () => { expect($("delivery-confirm-body").textContent.includes("Việc #7"), "the work it has"); $("delivery-confirm-body").querySelector("input[type=checkbox]").checked = true; }, ["may-go", { may: "Bàn 1", ngay: true }], "remove");
+    await command("team-may-Bàn 1-may-go", () => { expect($("delivery-confirm-body").textContent.includes("Việc #7") && $("delivery-confirm-body").textContent.includes("Nếu hết lượt, bạn quyết"), "the work it has and the move limit"); $("delivery-confirm-body").querySelector("input[type=checkbox]").checked = true; }, ["may-go", { may: "Bàn 1", ngay: true }], "remove");
     await command("team-may-add", () => { $("delivery-field-name").value = " Bàn 4 "; $("delivery-field-system").value = "linux"; }, ["may-them", { ten: "Bàn 4", he: "linux", thay: false }], "add");
     await until(() => body().includes("Chạy lệnh này trên máy Bàn 4") && body().includes("curl LENH-CAI") && body().includes("lệnh cài còn 15 phút"), "the command");
     await until(() => body().includes("Trạng thái từng mục sẽ hiện khi máy mới chạy lệnh cài"), "not the results of another machine");
@@ -217,6 +224,7 @@ TEAM_FLOW = r"""
     const said = $("team-body").textContent;
     for (const text of ["12.5 phút · 2 lần", "2 giờ", "<i>m</i>", "đạt ngay lần đầu 1/2 (50%)", "CI không đạt: 3 ticket", "Dự án thử #7", "tin bị listener bỏ sót"]) expect(said.includes(text), "numbers: " + text);
     expect(said.split("Chưa đủ 10").length === 2, "only the model has too few tickets to compare");
+    expect(said.includes("1 bị trả lại") && !said.includes("bị bạn trả lại"), "DEV totals include returns by the bot");
     expect(document.documentElement.scrollWidth <= innerWidth, "the numbers fit on the screen");
     press("team-kpi-30");
     await until(() => $("team-body").textContent.includes("Chưa đếm được"), "a failure stays in its card");
@@ -294,6 +302,8 @@ TEAM_FLOW = r"""
     await until(() => $("team-body").textContent.includes("Sẵn sàng"), "approved");
     expect(JSON.stringify(sent[1]) === JSON.stringify({ action: "duyet", id: 1, seen: 3, data: {}, confirm_password: "secret" }), "what was sent " + JSON.stringify(sent[1]));
     expect(!document.querySelector('#team-body [data-key="team-duyet"]'), "it cannot be approved twice");
+    expect(body().includes("Chủ động chuyển máy") && !body().includes("Mất kết nối máy"), "a requested move is not an outage");
+    expect(body().includes(order) && document.documentElement.scrollWidth <= innerWidth, "the whole Owner order stays readable");
     document.title = "TEAM_PASS";
   } catch (error) { document.title = "TEAM_FAIL " + error.message; }
 })();

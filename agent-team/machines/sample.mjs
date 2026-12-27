@@ -38,7 +38,7 @@ export async function trySample({ home, desk, ten, model, effort, signal }) {
     await commitBaseline(join(dir, 'repo'))
     if (signal?.aborted) return { huy: true } // removed while preparing the sample
     const job = { id: ma, ten: 'viec-mau', dir, model, effort, cai_dat: null, chuan_bi: [], bo_qua: '^(?!)', prompt: `${ORDER}\n\nThư mục làm việc: \`${dir}\`` }
-    const { huy, loi } = await new Promise(answer => desk.give(ten, job, { events() {}, answer }))
+    const { huy, loi } = await new Promise(answer => desk.give(ten, { ...job, sample: true }, { events() {}, answer }))
     if (huy || signal?.aborted) return { huy: true }
     const wrong = loi ? loi.reason || (loi.quota ? 'Tài khoản AI trên máy đã hết hạn mức.' : loi.message) : judge()
     return { dat: !wrong, ly_do: wrong }

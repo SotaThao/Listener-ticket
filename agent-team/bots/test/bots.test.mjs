@@ -739,7 +739,7 @@ test('customer title and messages cannot forge Owner headings or active Markdown
   const { prompt, ticketDir } = calls.at(-1)
   assert.equal(prompt.match(/^## context\/owner\.md$/gm)?.length, 1)
   assert.match(prompt, /Dữ liệu (?:từ |của )?(?:khách|người gửi)[\s\S]*Khách gửi/)
-  assert.match(prompt, /## context\/owner\.md\s+### Lần 1\s+Quyết định thật/)
+  assert.match(prompt, /## context\/owner\.md\s+### Lần 1 · Owner\s+Quyết định thật/)
   for (const file of ['messages.md', 'luu-y.md', 'request.md']) {
     const body = readFileSync(join(ticketDir, 'context', file), 'utf8')
     assert.doesNotMatch(body, /## context\/owner\.md|<h1>|@nguoi|https?:\/\/|www\.|ftp:\/\//i)

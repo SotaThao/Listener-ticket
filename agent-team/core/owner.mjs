@@ -19,9 +19,10 @@ const known = ma => readProject(dirname(file), String(ma ?? ''))
 const brief = ({ da_xem, bot, id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen > 0, toan_bo: uy_quyen === FULL, khach: nguon !== 'owner',
   da_xem, bot }) // `bot`: the bot of Orca is deciding this now
 
-/** The history on the page is for looking back. Long texts in it must not keep the whole ticket from being shown. */
+/** The history on the page is for looking back. Long texts in it must not keep the whole ticket from being shown. Only the words the
+ *  bot of Orca says it was told stay whole: the Owner compares them. */
 const clipped = value => typeof value === 'string' ? value.length > 2000 ? value.slice(0, 2000) + '…' : value
-  : Array.isArray(value) ? value.map(clipped) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, clipped(item)])) : value
+  : Array.isArray(value) ? value.map(clipped) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, name === 'lenh' ? item : clipped(item)])) : value
 
 /** The machines are in a file of their own. A fault there takes only their card from the page. */
 function withMachines(body) {
@@ -105,7 +106,10 @@ const ASKS = {
       const ticket = team.resolveGroup('owner', data)
       if (ticket) refreshHandoff({ home: dirname(file), team }, ticket)
     }
-    else if (action === 'tao') { known(data.du_an); return { id: team.create('owner', data).id } }
+    else if (action === 'tao') { // The full authority is asked for apart, with the password again.
+      known(data.du_an)
+      return { id: team.create('owner', { ...data, toan_bo: false }).id }
+    }
     else if (Object.hasOwn(MACHINE, action)) return { ket_qua: withMachines(machines => MACHINE[action](machines, data)) ?? null }
     else throw new Refused('data', 'Không có thao tác này.')
     return {}

@@ -2,7 +2,7 @@
 // account when one runs out. Orca is told what to do by this program; no bot and no person has to be there.
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -33,6 +33,26 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
   // Written down before anything is left behind, so the next start can clear it away.
   const read = () => { try { return JSON.parse(readFileSync(FILE, 'utf8')) } catch (error) { if (error.code === 'ENOENT') return { kho: {} }; throw error } }
   const keep = change => { const next = { ...read(), ...change }; writeFileSync(FILE + '.tmp', JSON.stringify(next)); renameSync(FILE + '.tmp', FILE); return next }
+  const pendingStop = () => read().con?.some(item => item.viec)
+  const pendingError = () => Object.assign(new Error('machine_pending'), { reason: 'Đang chờ Orca xác nhận đã dừng Agent cũ. Sẽ thử lại.' })
+  // A lost create reply leaves only a unique title or the exact private store path to look up.
+  async function recoverCreation() {
+    const { tao, kho } = read()
+    if (!tao) return
+    const kind = tao.title ? 'terminal' : 'repo'
+    const result = await orca([kind, 'list'], { timeout: 15000 })
+    const items = result[kind + 's'] ?? result.items ?? result
+    if (!Array.isArray(items)) throw new Error('Orca chưa trả danh sách ' + kind + '.')
+    const field = tao.title ? 'title' : 'path'
+    const found = items.filter(item => tao.title ? item?.title === tao.title : item?.path && relative(item.path, tao.dir) === '')
+    if (!found.length && items.some(item => typeof item?.[field] !== 'string')) throw new Error('Thiếu ' + field + ' trong danh sách ' + kind + ' của Orca.')
+    if (found.length > 1) throw new Error('Chưa xác định được ' + kind + ' vừa tạo.')
+    const [item] = found
+    if (!item) keep({ tao: null })
+    else if (tao.title && item.handle) keep({ cua_so: item.handle, tao: null })
+    else if (!tao.title && item.id) keep({ kho: { ...kho, [tao.name]: item.id }, tao: null })
+    else throw new Error('Thiếu mã ' + kind + ' vừa tạo.')
+  }
   const git = async (cwd, ...args) => (await promisify(execFile)(GIT(), ['-c', 'core.autocrlf=false', '-c', 'core.longpaths=true', '-c', 'core.fsmonitor=false', '-c', 'user.name=agent-team', '-c', 'user.email=agent-team@localhost', '-c', 'commit.gpgsign=false', ...args], { cwd, windowsHide: true, maxBuffer: 64 << 20 })).stdout.trim()
 
   /** One store for each project. Orca knows it as a project and makes the worktrees from it. */
@@ -50,8 +70,10 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
       writeFileSync(join(dir, '.git', 'info', 'exclude'), '/*\n!/repo/\n')
       await git(dir, 'commit', '-q', '--allow-empty', '-m', 'bắt đầu')
     }
+    keep({ tao: { name, dir } })
     const { repo } = await orca(['repo', 'add', '--path', dir])
-    keep({ kho: { ...read().kho, [name]: repo.id } })
+    if (!repo?.id) throw new Error('Orca chưa trả mã dự án vừa tạo.')
+    keep({ kho: { ...read().kho, [name]: repo.id }, tao: null })
     return { dir, id: repo.id }
   }
   /** Work is only started for a terminal of Orca. Ours stays empty; it is made again when Orca was restarted. */
@@ -59,8 +81,12 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
     for (let again = false; ; again = true) {
       let handle = again ? null : read().cua_so
       if (!handle) {
-        const { terminal, handle: plain } = await orca(['terminal', 'create', '--worktree', 'path:' + dir, '--title', 'agent-team'])
-        keep({ cua_so: handle = terminal?.handle ?? plain })
+        const title = 'agent-team-' + randomBytes(12).toString('hex')
+        keep({ tao: { title }, cua_so: null })
+        const { terminal, handle: plain } = await orca(['terminal', 'create', '--worktree', 'path:' + dir, '--title', title])
+        handle = terminal?.handle ?? plain
+        if (!handle) throw new Error('Orca chưa trả mã terminal vừa tạo.')
+        keep({ cua_so: handle, tao: null })
       }
       if (signal?.aborted) throw new Error('cancelled')
       try { return await orca(['orchestration', 'worker-start', ...args], { handle, timeout: 180000 }) } catch (error) {
@@ -87,7 +113,7 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
     })
   }
   /** Only unfinished commands go back on the list. A later retry must not delete a new branch or a reused directory. */
-  async function away({ viec, cay, nhanh, kho, goc, du_an, cua_so }) {
+  async function away({ viec, cay, nhanh, kho, goc, dau, du_an, cua_so }) {
     const left = {}
     if (viec && !await stopWork(viec)) left.viec = viec
     if (du_an && !await remove(['project', 'setup-delete', '--setup', du_an, '--force'])) left.du_an = du_an
@@ -99,17 +125,26 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
       const { dang } = read()
       if (dang?.cay === cay && dang.viec && !await stopWork(dang.viec)) left.viec = dang.viec
     }
-    // A crash during creation left a branch name but no path. Match just that branch.
-    if (tree && (cay && relative(cay, tree.cay) !== '' || !cay && goc && tree.goc !== goc || tree.stale && existsSync(tree.cay))) return left
+    // Before create returns only the reserved random branch is known. Afterwards require the checkout's own marker too.
+    const reserved = !cay
+    const owned = () => {
+      const marker = join(tree.cay, '.agent-team-id'), info = lstatSync(marker, { throwIfNoEntry: false })
+      return !info ? reserved : info.isFile() && readFileSync(marker, 'utf8') === dau
+    }
+    if (tree && (!dau || tree.goc !== goc || tree.stale || !tree.nhanh.endsWith('-' + dau)
+      || cay && relative(cay, tree.cay) !== '' || !owned())) return left
     cay ||= tree?.cay
     if (cay && (tree || !existsSync(cay))) {
       if (!await remove(['worktree', 'rm', '--worktree', 'path:' + cay, '--force'])) left.cay = cay
-      if (tree) rmSync(cay, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      if (tree && existsSync(cay)) {
+        if (!owned()) return left
+        rmSync(cay, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      }
     }
-    if (repo && nhanh) {
+    if (repo && tree) {
       await git(kho, 'worktree', 'prune')
       const tip = await git(kho, 'branch', '--list', nhanh, '--format=%(objectname)')
-      if (tip && (tree || goc === tip)) await git(kho, 'branch', '-D', nhanh)
+      if (tip && goc === tip && !(await treesOf(kho)).some(item => item.nhanh === nhanh)) await git(kho, 'update-ref', '-d', 'refs/heads/' + nhanh, goc)
     }
     return left
   }
@@ -138,26 +173,51 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
 
   const hands = {
     /** What an earlier run left: a machine that was switched off, or a program that was killed. */
-    async clean() {
+    async clean(force = false) {
       await giveBack()
       try { rmSync(spec, { force: true }) } catch (error) { log('chưa xóa được tệp giao việc: ' + error.message) }
       const { dang, con = [] } = read()
-      if (dang || con.length) keep({ con: await clear([dang, ...con]), dang: null })
+      if (dang || con.length) keep({ con: await clear([dang, ...con.map(item => force ? { ...item, sau: 0 } : item)]), dang: null })
+      await recoverCreation()
+    },
+    async ready() {
+      if (pendingStop() || read().tao || read().dang) await hands.clean()
+      return !pendingStop()
     },
     /** The machine was taken out: nothing of the projects stays, neither here nor in Orca. */
     async forget() {
-      await hands.clean()
-      const { kho, cua_so, con = [], chon } = read()
-      const projects = Object.values(kho).map(du_an => ({ du_an }))
+      await hands.clean(true)
+      const { kho, cua_so, con = [], chon } = read(), held = [], projects = [], dirs = []
+      // Keep a reused checkout's parent store, but finish the other projects and terminal.
+      for (const [name, du_an] of Object.entries(kho)) {
+        const dir = join(STORES, name)
+        try {
+          if (!/^\w[\w.-]{0,79}$/.test(name)) throw new Error('tên kho không hợp lệ')
+          if (existsSync(join(dir, '.git')) && ((await treesOf(dir)).length ||
+            (await git(dir, 'branch', '--list', '--format=%(refname:short)')).split('\n').some(branch => branch !== 'main'))) {
+            throw new Error('worktree hoặc nhánh chưa xác định được chủ')
+          }
+          projects.push({ du_an })
+          dirs.push(dir)
+        } catch (error) {
+          held.push([name, du_an])
+          log('Giữ lại kho ' + name + ': ' + error.message)
+        }
+      }
       const pending = [...con, ...await clear([...projects, cua_so && { cua_so }])]
-      rmSync(STORES, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-      if (pending.length || chon) keep({ kho: {}, cua_so: null, con: pending })
-      else rmSync(FILE, { force: true })
+      for (const dir of held.length ? dirs : [STORES]) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      if (held.length || pending.length || chon || existsSync(spec)) {
+        keep({ kho: Object.fromEntries(held), cua_so: null, con: pending })
+        return false
+      }
+      rmSync(FILE, { force: true })
+      return true
     },
 
     /** A worktree with the code as it was before the first change. Its folder is the folder of the job. */
     async open({ ten = 'viec-mau' }, base) {
       await hands.clean()
+      if (pendingStop()) throw pendingError()
       const name = /^\w[\w.-]{0,79}$/.test(ten) ? ten : 'viec', project = name.replace(/-\d+$/, ''), { dir: kho, id } = await store(project)
       rmSync(join(kho, 'repo'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
       put(kho, { tep: base })
@@ -170,11 +230,11 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
       }
       await git(kho, 'commit', '-q', '--allow-empty', '-m', `Bản gốc cho ${name}`)
       const main = await git(kho, 'rev-parse', 'HEAD')
-      const busy = read().con?.length || await git(kho, 'branch', '--list', name)
-      const nhanh = busy ? name + '-' + randomBytes(6).toString('hex') : name
-      keep({ dang: { kho, nhanh, goc: main } }) // before Orca makes it: this program may be stopped before it hears where it is
+      const dau = randomBytes(12).toString('hex'), nhanh = name + '-' + dau
+      keep({ dang: { kho, nhanh, goc: main, dau } })
       const { worktree } = await orca(['worktree', 'create', '--repo', 'id:' + id, '--name', nhanh, '--base-branch', main, '--no-parent', '--setup', 'skip'], { timeout: 180000 })
-      keep({ dang: { cay: worktree.path, nhanh: worktree.branch.replace(/^refs\/heads\//, ''), kho, goc: main } })
+      writeFileSync(join(worktree.path, '.agent-team-id'), dau, { flag: 'wx' })
+      keep({ dang: { cay: worktree.path, nhanh: worktree.branch.replace(/^refs\/heads\//, ''), kho, goc: main, dau } })
       return worktree.path
     },
     async close() {
@@ -187,11 +247,16 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
     async agent({ ticketDir, model, effort, prompt, signal, onProgress = () => {} }) {
       const want = agentOf(model)
       if (!want) throw Object.assign(new Error('machine_model'), { reason: `Orca trên máy trạm không chạy được model ${model}.` })
-      const spent = new Set(), done = () => existsSync(join(ticketDir, 'RESULT.json'))
+      if (pendingStop() || read().dang?.viec) throw pendingError()
+      await recoverCreation()
+      const spent = new Set(), result = join(ticketDir, 'RESULT.json')
+      const done = () => {
+        try { JSON.parse(readFileSync(result, 'utf8').replace(/^\uFEFF/, '')); return true } catch { return false }
+      }
       // One of an earlier start would look like the result of this one, also when this one runs out of its limit.
-      rmSync(join(ticketDir, 'RESULT.json'), { force: true })
       for (let turn = 1; ; turn++) {
         if (signal?.aborted) throw new Error('cancelled')
+        rmSync(result, { force: true })
         await giveBack()
         const list = await accounts({ signal }), account = choose(list, want.hang, { tat: off(), spent }), before = list.find(item => item.hang === want.hang && item.chon)?.id
         onProgress({ action: 'account', detail: `${turn > 1 ? 'Đổi sang tài khoản' : 'Tài khoản'} ${account.ten}${account.goi ? ' · ' + account.goi : ''}${account.dung === null ? '' : ` · đã dùng ${Math.round(account.dung)}%`}` })
@@ -222,7 +287,7 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
         if (done()) return { usage: {} } // Orca does not say how many tokens it took
         if (!stopped) throw Object.assign(new Error('agent_stopped'), { reason: 'Orca chưa xác nhận đã dừng Agent cũ nên chưa thể đổi tài khoản.' })
         const now = (await accounts().catch(() => list)).find(item => item.hang === want.hang && item.id === account.id)
-        if (!isQuotaError(said) && !(now?.dung >= FULL)) throw Object.assign(new Error('agent_stopped'), { reason: `Agent dừng khi chưa có kết quả${said ? ': ' + words(said, 200) : '.'}` })
+        if (!isQuotaError(said) && !(now?.dung >= FULL)) throw Object.assign(new Error('agent_stopped'), { reason: existsSync(result) ? 'Agent đã dừng nhưng RESULT.json chưa phải JSON hợp lệ.' : `Agent dừng khi chưa có kết quả${said ? ': ' + words(said, 200) : '.'}` })
         spent.add(account.id)
       }
     },
@@ -253,6 +318,8 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
           cursor = read.cursor ?? cursor
         } catch { /* the next look shows it */ }
         const { worker, dispatch, activity } = show.projection?.stage || {}, wants = show.observation?.agentWait
+        // A completed dispatch may still carry the previous question.
+        if (['succeeded', 'failed', 'stopped'].includes(worker) || ['completed', 'failed'].includes(dispatch) || ['completed', 'failed'].includes(show.dispatch?.status)) return show.dispatch?.lastFailure ? `${last} ${words(typeof show.dispatch.lastFailure === 'string' ? show.dispatch.lastFailure : JSON.stringify(show.dispatch.lastFailure), 400)}` : last
         if (wants) {
           const what = words(wants.message || wants.title || wants.kind || 'câu hỏi')
           if (what !== asked) onProgress({ action: 'waiting', detail: `Agent chờ người trả lời trong Orca: ${asked = what}` })
@@ -260,7 +327,6 @@ export function orcaHands({ home, off = () => [], every = 5000, log = () => {} }
           continue
         }
         asked = ''
-        if (['succeeded', 'failed', 'stopped'].includes(worker) || ['completed', 'failed'].includes(dispatch) || ['completed', 'failed'].includes(show.dispatch?.status)) return show.dispatch?.lastFailure ? `${last} ${words(typeof show.dispatch.lastFailure === 'string' ? show.dispatch.lastFailure : JSON.stringify(show.dispatch.lastFailure), 400)}` : last
         // It ended its turn without a word to Orca. With a result that is enough, without one it will not go on by itself.
         still = activity === 'working' ? 0 : still + 1
         if (still >= (done() ? FRESH : activity ? FRESH * 3 : FRESH * 12)) return last // without any activity it is still being started

@@ -138,6 +138,25 @@ class AgentTeamAdminTests(unittest.TestCase):
         return agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(file), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE})
 
     @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_creating_a_ticket_in_a_confirmed_session_never_grants_authority(self):
+        self.serve(self.queue(""))
+        projects = self.root / "projects"
+        projects.mkdir()
+        for suffix in (".json", ".md"):
+            shutil.copyfile(PROGRAM.parents[1] / "projects" / ("microbig" + suffix), projects / ("demo" + suffix))
+        headers = self.session()
+        ticket = {"du_an": "demo", "so": 1, "tieu_de": "Ảnh", "noi_dung": "Giữ tỷ lệ"}
+        self.assertEqual(self.command(headers, "tao", PASSWORD, id=None, seen=None, data=ticket)[0], 202)
+        self.assertEqual(self.command(headers, "tao", id=None, seen=None, data=dict(ticket, so=2, toan_bo=True))[0], 202)
+        status, page, _ = self.request("/api/agent-team/tickets/2", headers=headers)
+        self.assertEqual((status, page["ticket"]["uy_quyen"]), (200, 0))
+        self.assertNotIn("toan_bo", page["lich_su"][0]["du_lieu"])
+        grant = {"id": 2, "seen": page["da_xem"], "data": {"toan_bo": True}}
+        self.assertEqual(self.command(headers, "uy-quyen", **grant)[0], 400)
+        self.assertEqual(self.command(headers, "uy-quyen", PASSWORD, **grant)[0], 202)
+        self.assertEqual(self.request("/api/agent-team/tickets/2", headers=headers)[1]["ticket"]["uy_quyen"], 2)
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
     def test_missing_receipts_identify_the_ticket_and_reply_even_for_old_results(self):
         team = self.serve(self.queue("""
             const { DatabaseSync } = await import('node:sqlite')

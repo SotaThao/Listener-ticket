@@ -2,12 +2,42 @@
 // as a plain file, inside the folder of the job, at a place that was allowed. Nothing of it is run here.
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { gunzip, gzip } from 'node:zlib'
 import { Refused } from '../step-journal/note.mjs'
 
+export const temporary = path => /(?:^|\/)[a-f0-9]{24}\.dang-ghi$/.test(path)
 export const LIMIT = 256 << 20
+// Leave room for gzip framing and incompressible blocks at the decoded limit.
+export const WIRE = LIMIT + (1 << 20)
+export function receiver(capacity = 2 * (WIRE + LIMIT)) {
+  let used = 0
+  return async (stream, limit = WIRE, expanded = LIMIT, length) => {
+    const parts = []
+    let size = 0, held = 0
+    const reserve = bytes => {
+      if (used + bytes > capacity) throw new Refused('busy', 'Cổng đang nhận nhiều gói. Thử lại sau.')
+      held += bytes
+      used += bytes
+    }
+    const check = bytes => { if (bytes > limit) throw new Refused('pack', 'Gói dữ liệu quá lớn.') }
+    try {
+      check(Number(length))
+      for await (const part of stream) {
+        size += part.length
+        check(size)
+        reserve(part.length)
+        parts.push(part)
+      }
+      if (!size) throw new Refused('pack', 'Gói dữ liệu trống.')
+      reserve(expanded)
+      const data = Buffer.concat(parts, size)
+      parts.length = 0
+      return await decode(data, expanded)
+    } finally { used -= held }
+  }
+}
 export const versionOf = tep => createHash('sha256').update(JSON.stringify(tep)).digest('hex').slice(0, 16)
 export const encode = value => promisify(gzip)(JSON.stringify(value), { level: 3 })
 export async function decode(buffer, limit = LIMIT) {
@@ -68,10 +98,18 @@ export function changes(dir, before, after) {
 
 /** Write files into `dir`. Refuses all of them when one is not allowed. A link that is in the way is replaced, never followed. */
 export function put(dir, { tep = [], xoa = [] }, allowed = () => true) {
+  dir = resolve(dir)
   if (!Array.isArray(tep) || !Array.isArray(xoa)) throw new Refused('pack', 'Gói dữ liệu sai dạng.')
+  // Buffer.from accepts truncated base64 and ignores invalid characters.
+  for (const item of tep) {
+    if (!Array.isArray(item) || item.length < 2 || item.length > 3 || typeof item[1] !== 'string') throw new Refused('pack', 'Tệp trong gói sai dạng.')
+    const [, data, mode] = item
+    if (data.length % 4 || /[^A-Za-z0-9+/]/.test(data.replace(/={1,2}$/, ''))) throw new Refused('pack', 'Nội dung tệp trong gói không hợp lệ.')
+    if (mode != null && mode !== 0 && mode !== 1) throw new Refused('pack', 'Quyền chạy không hợp lệ.')
+  }
   const incoming = new Map(), folded = path => path.normalize('NFC').toLowerCase()
   const conflict = path => new Refused('pack', `Hai tệp chỉ khác nhau chữ hoa, máy chủ không giữ được cả hai: ${path.slice(0, 80)}`)
-  for (const path of [...tep.map(item => Array.isArray(item) && typeof item[1] === 'string' ? item[0] : null), ...xoa]) {
+  for (const path of [...tep.map(([path]) => path), ...xoa]) {
     if (!safePath(path) || !allowed(path)) throw new Refused('pack', `Đường dẫn không được nhận: ${String(path).slice(0, 80)}`)
   }
   for (const [path] of tep) for (let part = path; part !== '.'; part = dirname(part)) {
@@ -82,47 +120,102 @@ export function put(dir, { tep = [], xoa = [] }, allowed = () => true) {
     }
     incoming.set(key, part === path ? null : part)
   }
-  const folder = (path, create = true) => {
+  if (!tep.length && !xoa.length) return
+  // Simulate all deletions, including empty parents, before inspecting the new names.
+  const folders = new Map(), removed = new Map(), plan = []
+  const listing = at => {
+    if (!folders.has(at)) {
+      const names = new Map()
+      for (const name of readdirSync(at)) {
+        if (names.has(folded(name))) throw conflict(name)
+        names.set(folded(name), name)
+      }
+      folders.set(at, names)
+    }
+    return folders.get(at)
+  }
+  function parent(path, create) {
     let at = dir
-    for (const part of dirname(path).split('/')) {
-      if (part === '.') continue
+    for (const part of path.split('/').slice(0, -1)) {
+      const names = listing(at), present = names.get(folded(part))
+      if (present && present.normalize('NFC') !== part.normalize('NFC')) {
+        if (!create) return null // replay of a rename
+        throw conflict(path)
+      }
       at = join(at, part)
-      const info = lstatSync(at, { throwIfNoEntry: false })
-      if (!create && info?.isFile()) return null // replay after replacing a folder with a file
-      if (info && !info.isDirectory()) throw new Refused('pack', `Đường dẫn đi qua một liên kết hoặc tệp: ${path.slice(0, 80)}`)
-      if (!info && !create) return null
-      if (!info) mkdirSync(at)
+      if (!present) {
+        if (!create) return null
+        names.set(folded(part), part)
+        folders.set(at, new Map())
+        plan.push({ op: 'mkdir', at })
+      } else if (!folders.has(at)) {
+        const info = lstatSync(at)
+        if (!create && info.isFile()) return null
+        if (!info.isDirectory()) throw new Refused('pack', `Đường dẫn đi qua một liên kết hoặc tệp: ${path.slice(0, 80)}`)
+      }
     }
     return at
   }
-  // First what is gone: on Windows and macOS `demo.ts` and `Demo.ts` are one file, and a new name must not be deleted as the old one.
-  const removed = new Map()
+  const directory = path => new Refused('pack', `Đã có thư mục ở ${path.slice(0, 80)}`)
   for (const path of xoa) {
-    if (!folder(path, false)) continue
-    const info = lstatSync(join(dir, path), { throwIfNoEntry: false })
-    if (!info) continue
+    let at = parent(path, false)
+    if (!at) continue
+    const name = basename(path), key = folded(name), names = listing(at)
+    if (names.get(key)?.normalize('NFC') !== name.normalize('NFC')) continue
+    const full = join(at, name), info = lstatSync(full)
     if (info.isDirectory()) {
-      if (incoming.get(folded(path))) continue // replay of a file replaced by a folder
-      throw new Refused('pack', `Đã có thư mục ở ${path.slice(0, 80)}`)
+      if (incoming.get(folded(path))) continue
+      throw directory(path)
     }
     if (info.isFile()) removed.set(folded(path), runs(info))
-    rmSync(join(dir, path), { force: true })
-    // An empty folder would keep its old name in the same way.
-    for (let at = dirname(path); at.includes('/'); at = dirname(at)) try { rmdirSync(join(dir, at)) } catch { break }
+    plan.push({ op: 'remove', at: full })
+    names.delete(key)
+    while (dirname(at) !== dir && at !== dir && !listing(at).size) {
+      plan.push({ op: 'rmdir', at })
+      listing(dirname(at)).delete(folded(basename(at)))
+      at = dirname(at)
+    }
   }
-  const listed = new Map(), names = at => listed.get(at) ?? listed.set(at, new Map(readdirSync(at).map(name => [folded(name), name]))).get(at)
-  for (const [path, data, canRun] of tep) {
-    const at = folder(path), name = basename(path)
-    const full = join(dir, path), tmp = join(at, randomBytes(12).toString('hex') + '.dang-ghi')
-    const old = lstatSync(full, { throwIfNoEntry: false })
-    if (old?.isDirectory()) throw new Refused('pack', `Đã có thư mục ở ${path.slice(0, 80)}`)
-    const present = names(at).get(folded(name))
+  for (const [path, data, mode] of tep) {
+    const at = parent(path, true), name = basename(path), full = join(at, name)
+    const present = listing(at).get(folded(name))
     if (present && present.normalize('NFC') !== name.normalize('NFC')) throw conflict(path)
-    writeFileSync(tmp, Buffer.from(data, 'base64'), { flag: 'wx' })
-    try {
-      if (canRun ?? (old?.isFile() ? runs(old) : removed.get(folded(path)))) chmodSync(tmp, 0o755)
-      renameSync(tmp, full)
-    } catch (error) { rmSync(tmp, { force: true }); throw error }
-    names(at).set(folded(name), name)
+    const old = present && lstatSync(full)
+    if (old?.isDirectory()) throw directory(path)
+    plan.push({ op: 'write', at: full, data, old, executable: mode ?? (old?.isFile() ? runs(old) : removed.get(folded(path))) })
+  }
+  apply(dir, plan)
+}
+
+// Keep replaced files on the same volume until the last rename succeeds.
+function apply(dir, plan) {
+  if (!plan.length) return
+  const staging = join(dir, randomBytes(12).toString('hex') + '.dang-ghi'), undo = []
+  mkdirSync(staging)
+  let restored = true
+  try {
+    for (const [i, { op, at, data, old, executable }] of plan.entries()) {
+      if (op === 'mkdir') { mkdirSync(at); undo.push(() => rmdirSync(at)); continue }
+      if (op === 'rmdir') { rmdirSync(at); undo.push(() => mkdirSync(at)); continue }
+      const backup = join(staging, i + '.old')
+      if (op === 'remove' || old) {
+        renameSync(at, backup)
+        undo.push(() => renameSync(backup, at))
+      }
+      if (op !== 'write') continue
+      const tmp = join(staging, i + '.new')
+      writeFileSync(tmp, Buffer.from(data, 'base64'), { flag: 'wx' })
+      if (executable) chmodSync(tmp, 0o755)
+      renameSync(tmp, at)
+      undo.push(() => rmSync(at, { force: true }))
+    }
+  } catch (error) {
+    for (const restore of undo.reverse()) {
+      try { restore() } catch { restored = false }
+    }
+    if (!restored) throw new Error('Chưa khôi phục được gói, giữ bản sao tại ' + staging, { cause: error })
+    throw error
+  } finally {
+    if (restored) rmSync(staging, { recursive: true, force: true, maxRetries: 3 })
   }
 }

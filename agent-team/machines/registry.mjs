@@ -25,6 +25,8 @@ const NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N} ._-]{0,38}[\p{L}\p{N}])?$/u
 const hash = text => createHash('sha256').update(text).digest('hex')
 export const newSecret = () => randomBytes(32).toString('base64url')
 const isSecret = value => typeof value === 'string' && /^[\w-]{43}$/.test(value)
+// The existing journal gives each enrolment a distinct identity, even if a key is reused.
+const ENROLMENT = "CASE WHEN khoa IS NOT NULL THEN (SELECT max(n.id) FROM nhat_ky n WHERE n.may = may.ten AND n.viec = 'ghi-ten') END AS lan"
 
 export function openMachines(path) {
   const db = new DatabaseSync(path)
@@ -91,12 +93,14 @@ export function openMachines(path) {
       })
     },
     /** The machine that shows this key, or null: a removed one has none. */
-    byKey: khoa => isSecret(khoa) ? read(one('SELECT * FROM may WHERE khoa = ?', hash(khoa))) ?? null : null,
+    byKey: khoa => isSecret(khoa) ? read(one(`SELECT *, ${ENROLMENT} FROM may WHERE khoa = ?`, hash(khoa))) ?? null : null,
+    registration: ten => one(`SELECT trang_thai, ${ENROLMENT} FROM may WHERE ten = ?`, ten),
 
     /** It is there. A longer silence is written down, so the time a machine was away can be counted. */
-    seen(ten, { kiem, that, tai_khoan } = {}, now = Date.now()) {
+    seen(ten, { kiem, that, tai_khoan } = {}, now = Date.now(), registration) {
       return together(() => {
         const found = row(ten), change = { luc: now, ...(that ? { that } : {}), ...(kiem ? { kiem } : {}), ...(tai_khoan ? { tai_khoan } : {}) }
+        if (registration !== undefined && registration !== machines.registration(ten).lan) throw new Refused('gone', 'Máy đã được thay.')
         if (now - found.luc > SILENT) log(ten, 'noi-lai', String(now - found.luc), now)
         if (kiem && found.kiem_lai) {
           Object.assign(change, { kiem_lai: 0, trang_thai: found.trang_thai === 'cho-duyet' ? 'cho-duyet' : passed(kiem) ? 'dang-thu' : 'thu-loi', thu: null })

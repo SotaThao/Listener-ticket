@@ -312,6 +312,19 @@ test('quick delegation checks every displayed version before granting any ticket
   assert.ok(ask({ op: 'view' }).ticket.every(item => item.toan_bo))
 })
 
+test('Admin creation cannot smuggle a grant, and the bot order stays complete in history', t => {
+  const { dir, team, act, ask } = given(t)
+  mkdirSync(join(dir, 'projects'))
+  for (const ending of ['.json', '.md']) cpSync(new URL('../../projects/microbig' + ending, import.meta.url), join(dir, 'projects', 'demo' + ending))
+  const { id } = act('tao', { du_an: 'demo', so: 8, tieu_de: 'Ảnh', noi_dung: 'Ảnh méo', toan_bo: true })
+  assert.equal(team.get(id).uy_quyen, 0)
+  assert.equal(team.history(id)[0].du_lieu.toan_bo, undefined)
+  const lenh = 'Chỉ dùng bản thử. '.repeat(300) + 'Hết.'
+  team.event('bot-orca', id, 'uy-quyen', { toan_bo: true, lenh })
+  assert.equal(ask({ op: 'ticket', id }).lich_su.at(-1).du_lieu.lenh, lenh)
+  assert.equal(team.create('owner', { du_an: 'demo', so: 9, tieu_de: 'Ảnh', noi_dung: 'Ảnh méo', toan_bo: true }).uy_quyen, 2)
+})
+
 test('Admin only marks a delivered current request as being decided by Bot Orca', t => {
   const f = given(t), { team, id, ask } = f, busy = () => ask({ op: 'view' }).ticket[0].bot
   toApproval(f)

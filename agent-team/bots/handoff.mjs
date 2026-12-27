@@ -1,14 +1,17 @@
 // Only public handoff fields belong here. Never copy a whole event, plan or DEV journal (MM-75).
 import { criterionLines, publicNotes } from '../core/contracts.mjs'
-import { ROLES, STATES } from '../core/flow.mjs'
+import { autonomous, ROLES, STATES } from '../core/flow.mjs'
 
 const role = { ...ROLES, qa: 'QA', giao: 'Giao' }
 const waiting = { 'cho-khach': 'Khách qua Listener', 'cho-duyet': 'Owner', 'cho-owner': 'Owner', 'cho-merge': 'Owner hoặc Giao' }
 const recipient = state => role[STATES[state].lam] || waiting[state]
 const action = {
-  duyet: 'Đã duyệt đề xuất', 'giao-may': 'Đã bố trí máy cho DEV', 'tra-loi': 'Owner đã chọn bước tiếp theo',
+  duyet: 'Đã duyệt đề xuất', 'giao-may': 'Đã bố trí máy cho DEV', 'tra-loi': 'Đã chọn bước tiếp theo',
   'uy-quyen': 'Cho phép tự merge', 'thu-hoi': 'Đã thu hồi quyền tự merge',
 }
+
+/** Who decided. With `lenh` the bot of Orca only passed on what the Owner had said to it. */
+export const decidedBy = event => autonomous(event) ? 'Bot Orca' : 'Owner'
 
 // Only the ledger flattens a whole message. Quote every line of the longer documents separately.
 const plain = value => value.replace(/[\s\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim()
@@ -24,13 +27,15 @@ function section(title, ...values) {
 const notes = (...items) => section('Điều cần lưu ý', items.flatMap(publicNotes))
 const question = data => section('DEV cần làm rõ', data?.ly_do, data?.cau_hoi)
 
-function row(ticket, { id, luc, vai, su_kien, den, du_lieu: d }) {
+function row(ticket, event) {
+  const { id, luc, vai, su_kien, den, du_lieu: d } = event
+  const by = vai === 'bot-orca' && !autonomous(event) ? 'Owner qua Bot Orca' : role[vai]
   const to = su_kien === 'kiem-dat' ? (ticket.nguon === 'owner' ? 'Owner' : 'Listener') : recipient(den)
   const reason = d.cau_hoi?.startsWith(d.ly_do) ? d.cau_hoi : [d.ly_do, d.cau_hoi].filter(Boolean).join(' ')
   const summary = plain(reason || d.tom_tat || d.noi_dung || d.cach_tai_hien || d.nguyen_nhan || d.bang_chung || d.ban_sua
     || d.tieu_chi?.join(' · ') || d.commit || d.main || d.head || (d.pr && 'PR #' + d.pr) || (d.uu_tien && 'Ưu tiên ' + d.uu_tien)
-    || (su_kien === 'tao' ? ticket.tieu_de : action[su_kien] || STATES[den].ten))
-  return `| ${luc} | ${role[vai]} | ${su_kien} · ${id} | ${to || '—'} | ${STATES[den].ten} | ${escape(summary.length > 160 ? summary.slice(0, 159) + '…' : summary)} |`
+    || (su_kien === 'tao' ? ticket.tieu_de : su_kien === 'uy-quyen' && d.toan_bo ? 'Ủy quyền toàn bộ, bot Orca quyết thay' : action[su_kien] || STATES[den].ten))
+  return `| ${luc} | ${by} | ${su_kien} · ${id} | ${to || '—'} | ${STATES[den].ten} | ${escape(summary.length > 160 ? summary.slice(0, 159) + '…' : summary)} |`
 }
 
 /** Rebuild the current documents in queue order. A repeat supersedes everything downstream, even a previous QA verdict. */
@@ -45,17 +50,18 @@ export function handoffDocs(ticket, history, { cho } = {}) {
   let after = 0
   /** The Owner, or the bot of Orca in their place. */
   const same = (by, e) => e.vai === by || by === 'owner' && e.vai === 'bot-orca'
-  function latest(by, ...names) {
+  function latestEvent(by, ...names) {
     const event = history.findLast(e => e.id > after && same(by, e) && names.includes(e.su_kien))
     if (event) after = event.id
-    return event?.du_lieu
+    return event
   }
+  const latest = (...given) => latestEvent(...given)?.du_lieu
   const ba = latest('ba', 'ro-loi', 'ro-viec'), toBA = latest('dev', 'tra-ba')
   const repro = latest('qa', 'tai-hien-duoc', 'khong-tai-hien'), toQA = latest('dev', 'tra-qa')
   // BA may confirm the same criteria after approval. Keep that proposal without reviving an older fix or verdict.
   const approved = ticket.duyet ? history.findLast(e => e.su_kien === 'duyet') : null
   const plan = latest('dev', 'de-xuat') ?? (approved && (history.findLast(e => e.su_kien === 'de-xuat' && e.id < approved.id)?.du_lieu ?? ticket.de_xuat))
-  const decision = latest('owner', 'tra-lai', 'duyet') ?? approved?.du_lieu
+  const decided = latestEvent('owner', 'tra-lai', 'duyet') ?? approved, decision = decided?.du_lieu, who = decided && decidedBy(decided)
   const fix = latest('dev', 'tra-ban-sua'), verdict = latest('qa', 'nghiem-thu-dat', 'khong-dat')
   const returned = latest('giao', 'thieu-bang-chung')
   const pr = latest('giao', 'da-tao-pr'), delivery = latest('giao', 'khong-dat', 'ci-loi', 'da-merge', 'merge-loi')
@@ -71,8 +77,8 @@ export function handoffDocs(ticket, history, { cho } = {}) {
   if (repro || toQA) put('tai-hien', 'Tái hiện', section('Trang', repro?.trang), section('Cách tái hiện', repro?.cach_tai_hien),
     section('Chưa tái hiện được', repro?.ly_do), question(toQA), notes(repro, toQA))
   if (plan) put('de-xuat', 'Đề xuất', section('Phiên bản main', plan.main), section('Nguyên nhân', plan.nguyen_nhan), section('Cách sửa', plan.cach_sua),
-    section('Tệp cần sửa', plan.tep), section('Cách kiểm', plan.ke_hoach?.checks), section('Owner trả lại', decision?.ly_do),
-    section('Ý kiến của Owner', decision?.noi_dung), notes(plan, decision))
+    section('Tệp cần sửa', plan.tep), section('Cách kiểm', plan.ke_hoach?.checks), section(who + ' trả lại', decision?.ly_do),
+    section('Ý kiến của ' + who, decision?.noi_dung), notes(plan, decision))
   if (fix) put('ban-sua', 'Bản sửa', cho === 'qa' ? '**Lời của DEV, chưa kiểm**. QA phải tự kiểm từng tiêu chí.' : 'DEV báo kết quả dưới đây. Xem kết luận riêng của QA khi có.', section('Mã bản sửa', fix.ban_sua),
     section('Thay đổi', fix.thay_doi), section('Các bước kiểm', fix.cac_buoc), section('Kết quả DEV báo', fix.checks), notes(fix))
   if (returned) put('nghiem-thu', 'Nghiệm thu', section('Giao yêu cầu kiểm lại', returned.ly_do), notes(returned))

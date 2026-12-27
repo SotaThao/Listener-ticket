@@ -1,8 +1,9 @@
 // The end of the day and the end of the week for the Owner (MM-37). A program counts and writes it from fixed words (MM-60).
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROLES, STATES } from '../core/flow.mjs'
-import { kpi } from '../core/kpi.mjs'
+import { decider, permission, ROLES, STATES } from '../core/flow.mjs'
+import { kpi, lostMachine } from '../core/kpi.mjs'
+import { oneLine } from '../core/owner-mail.mjs'
 
 const HOUR = 3600000, DAY = 24 * HOUR, ZONE = 7 * HOUR // Vietnam, the whole year
 const LONG = 3500, MANY = 8 // one Telegram message
@@ -27,43 +28,57 @@ function usageOf(home) {
   return readFileSync(file, 'utf8').split('\n').flatMap(line => { try { const value = JSON.parse(line); return value && typeof value === 'object' ? [value] : [] } catch { return [] } })
 }
 const openAt = (team, to) => [...team.statesAt(to)].filter(([, state]) => !STATES[state].het)
-export const numbers = (ctx, from, to) => kpi({ tickets: ctx.team.list(), events: ctx.team.since(from), usage: usageOf(ctx.home), open: openAt(ctx.team, to).length }, from, to)
+export const numbers = (ctx, from, to) => kpi({ tickets: ctx.team.list(), events: ctx.team.since(from), usage: usageOf(ctx.home), held: ctx.team.botHeld(), open: openAt(ctx.team, to).length }, from, to)
 
 /** Words of somebody else: they must not look like lines of the report. */
-export const oneLine = text => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()
+export { oneLine }
 const name = ticket => { const title = oneLine(ticket.tieu_de); return `[${ticket.du_an}] #${ticket.so} ${title.length > 60 ? title.slice(0, 59) + '…' : title}` }
 const list = (title, items) => items.length ? [`${title}: ${items.length}`, ...items.slice(0, MANY).map(item => '- ' + item), ...(items.length > MANY ? [`- và ${items.length - MANY} việc khác trong Admin`] : [])] : []
 const fit = lines => { const text = lines.join('\n'); return text.length > LONG ? text.slice(0, LONG) + '…\nXem đủ trong Admin.' : text }
 
-/** What was done, what was left at `to`, and how the machines are now. Null when there is nothing to say. */
+/** Did this ticket wait for the Owner at `to`? A late report still tells how it was then. */
+function waitedForOwner(history, held, { id, trang_thai }, to) {
+  const permitted = permission()
+  let given = 0
+  for (const event of history) given = permitted(event).given
+  const who = decider(trang_thai, given, history), asked = history.findLast(event => event.den !== event.tu || event.su_kien === 'uy-quyen')
+  // What the bot of Orca is deciding does not wait for the Owner.
+  return who === 'owner' || who === 'bot' && !held.get(id + ' ' + asked.id)?.some(({ tu, den }) => tu <= to && to < den)
+}
+
+/** What was done, what was left and how the machines were at `to`. Null when there is nothing to say. */
 export function dayText({ team }, from, to) {
   const tickets = team.list(), byId = new Map(tickets.map(ticket => [ticket.id, ticket]))
   const today = team.since(from).filter(event => { const at = Date.parse(event.luc); return at >= from && at < to })
   const open = openAt(team, to).map(([id, trang_thai]) => ({ ...byId.get(id), trang_thai }))
-  const groups = team.pendingGroups().length, unclear = team.unclear().length, broken = team.channels().filter(channel => channel.loi).map(channel => channel.ma)
+  const { groups, unclear, broken, machines } = team.dayAt(to)
   if (!(today.length || open.length || groups || unclear || broken.length)) return null
   const those = event => [...new Set(today.filter(e => e.su_kien === event).map(e => e.ticket))].map(id => name(byId.get(id)))
-  // What the bot of Orca is deciding does not wait for the Owner.
-  const mine = open.filter(t => ['cho-duyet', 'cho-owner'].includes(t.trang_thai) && !team.botDecides(t.id) || (t.trang_thai === 'cho-merge' && !t.uy_quyen))
+  const held = team.botHeld(), mine = [], busy = new Map()
+  for (const ticket of open) {
+    const history = team.history(ticket.id).filter(event => Date.parse(event.luc) < to)
+    if (ticket.trang_thai === 'dang-lam') busy.set(history.findLast(event => event.su_kien === 'giao-may')?.du_lieu.may, ticket.so)
+    if (waitedForOwner(history, held, ticket, to)) mine.push(ticket)
+  }
   const customer = open.filter(ticket => ticket.trang_thai === 'cho-khach').length // EC-63
   const unsure = today.filter(e => e.su_kien === 'kiem-khong-dat' && e.du_lieu?.chua_ket_luan)
   const wrong = [['mat-may', 'mất kết nối máy'], ['khong-dat', 'nghiệm thu không đạt'], ['ci-loi', 'CI không đạt'], ['merge-loi', 'merge có vấn đề'], ['kiem-khong-dat', 'trang thật chưa đúng']]
-    .map(([event, text]) => [today.filter(e => e.su_kien === event && !unsure.includes(e)).length, text]).filter(([count]) => count).map(([count, text]) => `${count} lần ${text}`)
-  const machines = team.machines().map(machine => `${machine.ten}: ${!machine.noi ? 'mất kết nối' : machine.nghi ? 'đang nghỉ' : machine.dang_lam ? 'đang làm #' + machine.dang_lam : 'rảnh'}`)
+    .map(([event, text]) => [today.filter(e => e.su_kien === event && !unsure.includes(e) && (event !== 'mat-may' || lostMachine(e))).length, text]).filter(([count]) => count).map(([count, text]) => `${count} lần ${text}`)
+  const status = ({ ten, noi, nghi }) => `${ten}: ${!noi ? 'mất kết nối' : nghi ? 'đang nghỉ' : busy.has(ten) ? 'đang làm #' + busy.get(ten) : 'rảnh'}`
   return fit([
     ...list('Đã xong', those('kiem-dat')), ...list('Đã dừng', those('dung')),
     ...list('Chờ bạn', mine.map(ticket => `${name(ticket)}: ${STATES[ticket.trang_thai].ten}`)),
     `Ticket mới: ${those('tao').length} · Bot đang xử lý: ${open.length - mine.length - customer} · Chờ khách: ${customer}`,
     ...(groups ? [`Tin chưa rõ là việc gì: ${groups} nhóm`] : []), ...(unclear ? [`Tin chưa rõ đã tới khách: ${unclear}`] : []),
     ...(wrong.length ? ['Sự cố: ' + wrong.join(', ')] : []), ...(unsure.length ? [`Chưa kiểm được trang thật: ${unsure.length} lần`] : []), ...(broken.length ? ['Kênh lỗi: ' + broken.join(', ')] : []),
-    ...(machines.length ? ['Máy: ' + machines.join('; ')] : []),
+    ...(machines.length ? ['Máy: ' + machines.map(status).join('; ')] : []),
   ])
 }
 
 const time = ({ n, phut }) => !n ? 'chưa có' : `${phut < 90 ? phut + ' phút' : Math.round(phut / 6) / 10 + ' giờ'} (${n} lần)`
 const share = ({ dat, tong, ty_le }) => tong ? `${dat}/${tong} (${ty_le}%)` : 'chưa có'
 const EVENTS = { 'khong-dat': 'Nghiệm thu không đạt', 'thieu-bang-chung': 'Thiếu ảnh nghiệm thu', 'ci-loi': 'CI không đạt', 'tra-lai': 'Bạn trả lại đề xuất', 'tra-ba': 'DEV hỏi lại BA', 'mat-may': 'Mất kết nối máy', 'merge-loi': 'Merge có vấn đề', 'kiem-khong-dat': 'Trang thật chưa đúng' }
-export const repeatedText = ({ su_kien, vai }) => EVENTS[su_kien] || `${ROLES[vai] || vai} phải hỏi bạn`
+export const repeatedText = ({ su_kien, vai }) => su_kien === 'tra-lai' && vai === 'bot-orca' ? 'Bot Orca trả lại đề xuất' : EVENTS[su_kien] || `${ROLES[vai] || vai} phải hỏi bạn`
 
 export function weekText(ctx, from, to) {
   const k = numbers(ctx, from, to)

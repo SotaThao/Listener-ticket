@@ -79,3 +79,20 @@ test('22 browser locates the same HOME and tools under app and ban without inher
     assert.equal(path, join(f.home, 'browsers'))
   }
 })
+
+test('R7 a rolled-back release stays blocked beyond ten minutes until its id changes', async t => {
+  const f = await station(t)
+  const previous = build('const now = Date.now; Date.now = () => now() + (existsSync(join(process.env.AGENT_TEAM_MAY_HOME, "later")) ? 601000 : 0)')
+  installAt(f.app, previous)
+  f.offer = build('if (process.argv[2] === "lam") process.exit(3)')
+  const child = f.start('chay')
+  await until(() => f.starts.length === 2 && f.beats >= 4, 'rollback')
+  writeFileSync(join(f.home, 'later'), 'later')
+  const after = f.beats + 5
+  await until(() => f.beats >= after, 'after ten minutes')
+  assert.equal(f.downloads, 1)
+  f.offer = build('// corrected')
+  await until(() => f.starts.some(item => item.ban === f.offer.ban), 'new release')
+  assert.equal(f.downloads, 2)
+  await f.stop(child)
+})
