@@ -285,6 +285,12 @@
 
   const time = value => dateTime(value, { timeOnly: true, seconds: true });
   const clock = value => dateTime(value, { timeOnly: true });
+  function shortClockDate(value) {
+    const ms = dateValue(value);
+    if (!Number.isFinite(ms)) return "";
+    const parts = Object.fromEntries(dayFormat.formatToParts(ms).map(p => [p.type, p.value]));
+    return clockFormat.format(ms) + "\u00a0" + parts.day + "/" + parts.month;
+  }
   const stamp = dateTime;
   const secretDate = dateTime;
   const codexStamp = dateTime;
@@ -7592,7 +7598,27 @@
   const ticketSteps = $("ticket-steps");
   const ticketPane = agentBody.closest(".agent-detail");
 
+  function closedStepOverrides(ticket, report, data) {
+    if (report?.state !== "closed" || !report.closure || ticket && ticket.state !== "tracking") return null;
+    const prs = report.closure.prs || [];
+    const hasPr = prs.length > 0;
+    const ranGd2 = Boolean(data?.gd2 || report.plan);
+    const prNote = hasPr ? join(...prs.map(pr => "PR #" + pr.number + " đã merge" + (pr.merged_at ? " " + shortClockDate(pr.merged_at) : ""))) : "";
+    const out = [
+      { state: "done" },
+      { state: ranGd2 ? "done" : "skipped", word: ranGd2 ? "Đã xong" : "Đã bỏ qua" },
+      { state: "skipped", word: "Xử lý ngoài Agent" },
+      { state: "skipped", word: "Xử lý ngoài Agent" },
+      hasPr ? { state: "done", word: "Đã merge", note: prNote, id: "ticket-closure" } : { state: "skipped", word: "Không theo dõi" },
+      { state: "skipped", word: "Không theo dõi", sub: "Không theo dõi" },
+      { state: "skipped", word: "Không theo dõi", sub: "Không theo dõi" }
+    ];
+    return { index: hasPr ? 4 : ranGd2 ? 1 : 0, how: "done", steps: out };
+  }
+
   function ticketStep(ticket, report, data, info) {
+    const closed = closedStepOverrides(ticket, report, data);
+    if (closed) return [closed.index, closed.how, closed.steps];
     const where = ticket?.state || "", state = report?.state || data?.state || "";
     let index = 1;
     if (where === "reply_wait" && (ticket.reason === "agent_checking" || ticket.live?.status === "requested")) index = 5;
@@ -7690,10 +7716,11 @@
     });
   }
 
-  function renderStepper(labels, [current, how], points = [], previous) {
+  function renderStepper(labels, [current, how, overrides], points = [], previous) {
     // The report and progress arrive separately. A result can change a step's target
     // mid-animation, so retain the bar and only replace controls that appeared or disappeared.
-    const same = previous?.index === current && previous.how === how;
+    const overrideKey = overrides ? overrides.map(o => [o.state, o.sub, o.note].join(":")).join("|") : "";
+    const same = previous?.index === current && previous.how === how && (previous.overrideKey || "") === overrideKey;
     const wrap = same ? previous.wrap : element("div", "gd2-visual");
     const stepper = same ? wrap.firstElementChild : element("ol", "gd2-stepper");
     const changed = previous && current > previous.index && previous.how !== "skipped";
@@ -7701,7 +7728,8 @@
     stepper.dataset.current = String(current + 1);
     stepper.setAttribute("aria-label", "Tiến trình");
     labels.forEach((label, index) => {
-      const point = points[index];
+      const ov = overrides?.[index];
+      const point = ov?.id && $(ov.id) ? { id: ov.id, note: ov.note || points[index]?.note } : points[index];
       const existing = stepper.children[index];
       if (existing) {
         const button = existing.querySelector("button");
@@ -7712,17 +7740,20 @@
         }
         if (!button && !point) return;
       }
-      const state = index < current ? "done" : index === current ? how : "pending";
+      const state = ov?.state || (index < current ? "done" : index === current ? how : "pending");
       const item = element("li", "gd2-step");
       item.dataset.state = state;
       const node = element(point ? "button" : "span", "gd2-step-body");
-      const [symbol, word] = stepStates[state];
+      const [symbol, baseWord] = stepStates[state];
+      const word = ov?.word || baseWord;
       if (index === current) node.setAttribute("aria-current", "step");
       if (index) {
         const line = element("span", "gd2-step-line");
         line.setAttribute("aria-hidden", "true");
-        if (index <= current) line.classList.add("filled");
-        if (changed && index === current) line.classList.add("filling");
+        const prevState = overrides?.[index - 1]?.state;
+        const filled = overrides ? state === "done" && prevState === "done" : index <= current;
+        if (filled) line.classList.add("filled");
+        if (changed && index === current && filled) line.classList.add("filling");
         item.append(line);
       }
       const dot = element("span", "gd2-step-dot", symbol || String(index + 1));
@@ -7737,6 +7768,11 @@
         const small = element("span", "gd2-step-short", shortPhases[index]);
         small.setAttribute("aria-hidden", "true");
         node.append(small);
+      }
+      if (ov?.sub) {
+        const sub = element("span", "gd2-step-sub", ov.sub);
+        sub.setAttribute("aria-hidden", "true");
+        node.append(sub);
       }
       const description = label + " · " + word;
       item.append(node);
@@ -7784,16 +7820,95 @@
   });
 
   function paintTicketSteps(ticket, report, data, info) {
-    const [index, how] = ticketStep(ticket, report, data, info);
+    const stepSpec = ticketStep(ticket, report, data, info);
+    const [index, how, overrides] = stepSpec;
     const points = ticketPoints(ticket, report, data, index, info);
     const key = selectedKey(), old = ticketSteps.current;
     const previous = old?.key === key ? old : null;
     const focused = ticketSteps.contains(document.activeElement) && document.activeElement.dataset.key;
-    const wrap = renderStepper(ticketPhases, [index, how], points, previous);
+    const overrideKey = overrides ? overrides.map(o => [o.state, o.sub, o.note].join(":")).join("|") : "";
+    const wrap = renderStepper(ticketPhases, stepSpec, points, previous);
     if (wrap === previous?.wrap) return;
     ticketSteps.replaceChildren(wrap);
-    ticketSteps.current = { key, index, how, wrap };
+    ticketSteps.current = { key, index, how, overrideKey, wrap };
     if (focused) ticketSteps.querySelector('[data-key="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+  }
+
+  function shortPathName(value) {
+    const clean = String(value || "").replace(/^file:\/\//i, "").replace(/["']+$/g, "").replace(/[\\/]+$/, "");
+    const parts = clean.split(/[\\/]/).filter(Boolean);
+    return parts.at(-1) || clean;
+  }
+
+  function cleanPreviewText(raw) {
+    return String(raw || "")
+      .replace(/\[([^\]\n]+)\]\((?:file:\/\/|https?:\/\/)[^)\s]*\)?/gi, "$1")
+      .replace(/file:\/\/[^\s)\]]+/gi, match => shortPathName(match))
+      .replace(/`([^`\n]*)`/g, "$1")
+      .replace(/`+/g, "")
+      .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+      .replace(/__([^_\n]+)__/g, "$1")
+      .replace(/(?:^|\s)#{1,6}\s+/g, " ")
+      .replace(/(?:^|:\s+|\s)[-•*]\s+/g, (m) => m.startsWith(":") ? ": " : " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function parseLooseJson(text) {
+    const raw = String(text || "").trim();
+    if (!raw.startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch { /* truncated summary JSON */ }
+    const out = {};
+    const pair = /"([A-Za-z0-9_]+)"\s*:\s*"((?:\\.|[^"\\])*)(?:"|$)/g;
+    let m;
+    while ((m = pair.exec(raw)) !== null) {
+      out[m[1]] = m[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  function extractToolHint(step) {
+    if (!step) return "";
+    const obj = parseLooseJson(step.args) || parseLooseJson(step.summary);
+    if (obj) {
+      const lower = new Map(Object.entries(obj).map(([k, v]) => [k.toLowerCase(), v]));
+      const pick = keys => {
+        for (const key of keys) {
+          const val = lower.get(key);
+          if (typeof val === "string" && val.trim()) return val.trim();
+        }
+        return "";
+      };
+      const cmdVal = pick(["commandline", "command", "cmd"]);
+      if (cmdVal) return cleanPreviewText(cmdVal);
+      const pathVal = pick(["path", "filepath", "file_path", "absolutepath", "targetfile", "target_file", "directorypath", "searchpath", "filename", "file"]);
+      if (pathVal) return shortPathName(pathVal);
+      const urlVal = pick(["url", "href", "address", "page", "uri"]);
+      if (urlVal) return /^file:\/\//i.test(urlVal) ? shortPathName(urlVal) : cleanPreviewText(urlVal);
+      const queryVal = pick(["query", "pattern", "selector", "element", "ref", "text", "key", "search", "cwd"]);
+      if (queryVal) return /^(?:file:\/\/|\/|[a-zA-Z]:[\\/])/.test(queryVal) ? shortPathName(queryVal) : cleanPreviewText(queryVal);
+      for (const val of lower.values()) {
+        if (typeof val === "string" && val.trim()) {
+          const s = val.trim();
+          return /^(?:file:\/\/|\/|[a-zA-Z]:[\\/])/.test(s) ? shortPathName(s) : cleanPreviewText(s);
+        }
+      }
+      return "";
+    }
+    const raw = String(step.summary || "").trim();
+    if (!raw) return "";
+    if (/^(?:file:\/\/|\/[^\s]*\/)/.test(raw) && !/\s/.test(raw)) return shortPathName(raw);
+    return cleanPreviewText(raw);
+  }
+
+  function roundPreviewText(thinking, conclusions, used) {
+    if (thinking[0]) return cleanPreviewText(thinking[0].summary || thinking[0].text || "");
+    if (conclusions[0]) return cleanPreviewText(conclusions[0].summary || conclusions[0].text || "");
+    if (used[0]) return join(used[0].tool, extractToolHint(used[0]));
+    return "";
   }
 
   function traceStep(step, stage) {
@@ -7813,7 +7928,8 @@
       item.append(node);
     };
     if (tool) {
-      if (step.summary) item.append(element("div", "gd2-step-summary", step.summary));
+      const hint = step.summary && /^\s*\{/.test(step.summary) ? extractToolHint(step) : step.summary;
+      if (hint) item.append(element("div", "gd2-step-summary", hint));
       if (step.args) part("args", step.args, "Tham số", { collapsed: true });
       if (step.result) part("result", step.result, "Kết quả", { collapsed: true });
     } else if (step.text) {
@@ -7833,32 +7949,40 @@
     const tools = steps.filter(step => step.kind === "tool").length;
     const messages = steps.filter(step => step.kind === "message").length;
     const thoughts = steps.length - tools - messages;
+    const kinds = [["tool", "Công cụ", tools], ["thinking", "Suy luận", thoughts], ["message", "Kết luận", messages]]
+      .filter(([, , count]) => count > 0);
     const section = element("div", "gd2-trace");
     const head = element("div", "gd2-trace-head");
-    const filters = element("div", "gd2-trace-filters");
-    head.append(element("strong", "", "Chi tiết các vòng xử lý (" + number(rounds.size) + " vòng · " + number(tools) + " công cụ · "
-      + number(thoughts) + " suy luận · " + number(messages) + " kết luận)"), filters);
+    const filters = kinds.length > 1 ? element("div", "gd2-trace-filters") : null;
+    const headParts = [number(rounds.size) + " vòng", tools ? number(tools) + " công cụ" : "",
+      thoughts ? number(thoughts) + " suy luận" : "", messages ? number(messages) + " kết luận" : ""].filter(Boolean);
+    head.append(element("strong", "", "Chi tiết các vòng xử lý (" + headParts.join(" · ") + ")"));
+    if (filters) head.append(filters);
     section.append(head);
+    const validModes = new Set(filters ? ["all", ...kinds.map(([mode]) => mode)] : ["all"]);
     const apply = (mode, opened) => {
-      panel.filters.set(stage, mode);
-      for (const button of filters.children) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+      const next = validModes.has(mode) ? mode : "all";
+      panel.filters.set(stage, next);
+      if (filters) for (const button of filters.children) button.setAttribute("aria-pressed", String(button.dataset.mode === next));
       for (const round of section.querySelectorAll(".gd2-round")) {
         let shown = 0;
         for (const item of round.querySelectorAll("li[data-kind]")) {
-          item.hidden = mode !== "all" && item.dataset.kind !== mode;
+          item.hidden = next !== "all" && item.dataset.kind !== next;
           if (!item.hidden) shown += 1;
         }
         round.hidden = shown === 0;
-        if (opened && mode !== "all" && shown) round.open = true;
+        if (opened && next !== "all" && shown) round.open = true;
       }
     };
-    for (const [mode, label, count] of [["all", "Tất cả", steps.length], ["tool", "Công cụ", tools], ["thinking", "Suy luận", thoughts], ["message", "Kết luận", messages]]) {
-      const button = element("button", "chip gd2-filter-chip", label + " (" + number(count) + ")");
-      button.type = "button";
-      button.dataset.mode = mode;
-      button.dataset.key = stage + "-filter-" + mode;
-      button.addEventListener("click", () => apply(mode, true));
-      filters.append(button);
+    if (filters) {
+      for (const [mode, label, count] of [["all", "Tất cả", steps.length], ...kinds]) {
+        const button = element("button", "chip gd2-filter-chip", label + " (" + number(count) + ")");
+        button.type = "button";
+        button.dataset.mode = mode;
+        button.dataset.key = stage + "-filter-" + mode;
+        button.addEventListener("click", () => apply(mode, true));
+        filters.append(button);
+      }
     }
     const last = Math.max(...rounds.keys());
     for (const [index, items] of [...rounds].sort((a, b) => a[0] - b[0])) {
@@ -7874,7 +7998,7 @@
         element("span", "gd2-round-meta" + (failed ? " has-error" : ""), join(
           thinking.length ? number(thinking.length) + " suy luận" : "", conclusions.length ? "Kết luận" : "",
           used.length ? number(used.length) + " công cụ" : "", failed ? number(failed) + " lỗi" : "")),
-        element("span", "gd2-round-preview", thinking[0]?.summary || conclusions[0]?.summary || join(used[0]?.tool, used[0]?.summary)));
+        element("span", "gd2-round-preview", roundPreviewText(thinking, conclusions, used)));
       const list = element("ol", "steps gd2-round-steps");
       list.append(...items.map(step => traceStep(step, stage)));
       round.append(summary, list);
@@ -8412,8 +8536,13 @@
   let agentDetailKey = "";
   let agentItem = null;
   let agentWanted = null; // the ticket an address asks for, until it is known in which area it is
+  const agentRefreshBtn = $("agent-refresh");
+  let agentRefreshCount = 0;
   function stopAgentReports() {
     agentItem = ticketProject = null;
+    agentRefreshCount = 0;
+    delete agentRefreshBtn.dataset.loading;
+    agentRefreshBtn.removeAttribute("aria-busy");
     for (const key of ["reportDetail", "shipDetail", "progressDetail", "history"]) sourceErrors.delete(key);
     agentWanted = null;
     clearTimeout(agentTimer);
@@ -8425,12 +8554,23 @@
     agentBody.replaceChildren();
     agentList.replaceChildren();
     agentDetailKey = agentListKey = "";
-    setText($("agent-status"), "");
+    setStatus($("agent-status"), "");
     closeDelivery();
   }
 
   function reportInfo(item) {
     const state = item.state;
+    if (state === "closed") {
+      const c = item.closure;
+      if (c?.reason === "completed") {
+        const pr = c.prs?.[0];
+        return { label: pr ? "Đã xử lý · PR #" + pr.number : "Đã xử lý", tone: "ok" };
+      }
+      if (c?.reason === "not_planned") return { label: "Đã đóng, không làm", tone: "idle" };
+      if (c?.reason === "duplicate") return { label: "Đã đóng, trùng lặp", tone: "idle" };
+      if (c?.prs?.length) return { label: "Đã xử lý · PR #" + c.prs[0].number, tone: "ok" };
+      return { label: "Ticket đã đóng", tone: "idle" };
+    }
     if (state === "waiting-gd2") {
       const status = item.gd2_state;
       if (status === "quota") return sessionInfo({ status: "queued", last_action: "quota" });
@@ -8628,7 +8768,6 @@
     $("stages-off").hidden = outside || !names.length;
     $("stages-off").querySelector("a").href = "#secrets/projects/" + ownerId();
     setText($("stages-off-text"), names.join(" và ") + " đang tắt cho " + reportName() + ", ticket mới chờ đến khi bạn bật lại.");
-    setText($("agent-project"), activeProjectId === "all" ? "Tất cả dự án" : name);
   }
 
   function changeBoardProject() {
@@ -8938,6 +9077,49 @@
   document.addEventListener("focusin", updateDecisionDock);
   document.addEventListener("focusout", () => requestAnimationFrame(updateDecisionDock));
 
+  function closureBanner(report, url) {
+    if (report?.state !== "closed" || !report.closure) return null;
+    const c = report.closure;
+    const p = element("p", "ticket-closure");
+    p.id = "ticket-closure";
+    p.dataset.tone = c.reason === "completed" || c.prs?.length ? "ok" : "idle";
+    const addSep = () => { if (p.childNodes.length) p.append(document.createTextNode(" · ")); };
+    const lead = c.reason === "not_planned" ? "Đã đóng, không làm"
+      : c.reason === "duplicate" ? "Đã đóng, trùng lặp" : "Đã xử lý ngoài Agent";
+    p.append(document.createTextNode(lead));
+    const repo = projectById(report.project_id)?.repo;
+    for (const pr of c.prs || []) {
+      if (!Number.isSafeInteger(pr?.number) || pr.number <= 0) continue;
+      addSep();
+      const match = typeof pr.url === "string" && /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i.exec(pr.url);
+      const prUrl = match && Number(match[2]) === pr.number && (!repo || match[1].toLowerCase() === repo.toLowerCase()) ? pr.url : "";
+      if (prUrl) {
+        const a = element("a", "delivery-link", "PR #" + pr.number);
+        a.href = prUrl;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        if (pr.title) a.title = pr.title;
+        p.append(a);
+      } else {
+        p.append(document.createTextNode("PR #" + pr.number));
+      }
+      p.append(document.createTextNode(" đã merge" + (pr.merged_at ? " " + shortClockDate(pr.merged_at) : "")));
+    }
+    if (c.at > 0) {
+      addSep();
+      if (githubIssue(report.project_id, report.number, url)) {
+        const a = element("a", "delivery-link", "Issue");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        p.append(a, document.createTextNode(" đóng " + shortClockDate(c.at)));
+      } else {
+        p.append(document.createTextNode("Issue đóng " + shortClockDate(c.at)));
+      }
+    }
+    return p;
+  }
+
   function updateTicketProgress() {
     if (agentProgress.dataset.key !== selectedKey() || !$("ticket-state")) return;
     const data = agentProgress.hidden ? null : agentProgress.data;
@@ -8951,10 +9133,13 @@
       if (!task.isConnected) $("ticket-decision").append(task);
     }
     const results = $("ticket-results");
+    const gd2Late = Boolean(agentItem?.state === "closed" && agentItem.closure?.at > 0
+      && data?.gd2?.started_at > agentItem.closure.at);
+    const lateText = "GĐ2 chạy sau khi ticket đã đóng, nên không còn thấy lỗi.";
     const nodes = agentProgress.hidden ? [] : agentProgress.results.filter(node => {
       // The same GĐ2 conclusion can be present in both the proposal and the session.
       const rows = node.querySelectorAll(".gd2-result dd");
-      return !(node.id === "ticket-analysis" && rows.length === 1 && !node.querySelector("details")
+      return !(node.id === "ticket-analysis" && !gd2Late && rows.length === 1 && !node.querySelector("details")
         && rows[0].textContent.trim() === agentItem?.plan?.summary?.trim());
     });
     results.classList.toggle("read-stale", Boolean(!agentProgress.hidden && agentProgress.unreadable));
@@ -8967,6 +9152,17 @@
         if (focused === section.dataset.key) section.querySelector("summary").focus({ preventScroll: true });
       }
     }
+    const analysis = results.querySelector("#ticket-analysis");
+    const lateHost = analysis || results;
+    const existingLate = results.querySelector(".gd2-late-note");
+    if (gd2Late) {
+      if (!existingLate || existingLate.parentElement !== lateHost) {
+        existingLate?.remove();
+        const note = element("p", "agent-note gd2-late-note", lateText);
+        if (analysis?.firstElementChild) analysis.firstElementChild.after(note);
+        else lateHost.prepend(note);
+      }
+    } else existingLate?.remove();
     setStatus($("ticket-planned"), plannedModels(agentItem, data));
     paintTicketSteps(deliveryTicket, agentItem, data, info);
     updateDecisionDock();
@@ -8994,6 +9190,8 @@
     const url = ticket?.issue_url || report?.issue_url || data?.issue_url || data?.gd2?.ticket_url;
     deliveryCard.replaceChildren(ticketHeading(ticketProject, agentNumber, item, url));
     const content = element("div", "ticket-content");
+    const closedLine = closureBanner(report, url);
+    if (closedLine) content.append(closedLine);
     const tech = ticketTechnical(ticket, report);
     const source = { ...ticket?.source, ...(report?.original || ticket?.original || data?.original) };
     const request = requestBlock(source, item, url);
@@ -9168,11 +9366,16 @@
     if (item && !reportPost(item)) reportPosts.delete(selectedKey());
   }
 
-  async function refreshAgentReports() {
+  async function refreshAgentReports({ manual = false } = {}) {
     clearTimeout(agentTimer);
     if (!active || view !== "agents" || document.hidden) return;
     const id = ++agentRequest;
     const fresh = () => active && view === "agents" && id === agentRequest;
+    if (manual) {
+      agentRefreshCount++;
+      agentRefreshBtn.dataset.loading = "true";
+      agentRefreshBtn.setAttribute("aria-busy", "true");
+    }
     try {
       await readTicketSources(fresh, true);
       if (!fresh()) return;
@@ -9190,6 +9393,11 @@
       if (agentNumber && ownerSelected() && (agentItem || deliveryTicket)) void pollProgress();
       else scheduleProgressPoll();
     } finally {
+      if (manual && --agentRefreshCount <= 0) {
+        agentRefreshCount = 0;
+        delete agentRefreshBtn.dataset.loading;
+        agentRefreshBtn.removeAttribute("aria-busy");
+      }
       if (fresh() && !document.hidden) agentTimer = setTimeout(refreshAgentReports, 15000);
     }
   }
@@ -9202,7 +9410,7 @@
       ? deliveryArea : card.area;
     setDeliveryArea(area, card.number, card.project_id);
   });
-  $("agent-refresh").addEventListener("click", refreshAgentReports);
+  agentRefreshBtn.addEventListener("click", () => { void refreshAgentReports({ manual: true }); });
   $("agent-back").addEventListener("click", () => {
     if (history.state?.fromTicketBoard) history.back();
     else setDeliveryArea("overview", null);
@@ -9681,6 +9889,14 @@
     if (ticket?.state === "patch_pending") return "Kiểm tra thay đổi và bằng chứng trước khi cho phép tạo PR.";
     if (ticket && ticket.state !== "tracking") return deliveryNext.get(ticket.state)?.[1] || "Kiểm tra lại trạng thái trước khi tiếp tục.";
     if (ticket?.actions?.includes("execute") && report?.approved_revision) return "Đối chiếu đề xuất đã duyệt trước khi giao việc cho Agent.";
+    if (report?.state === "closed" && report.closure && (!ticket || ticket.state === "tracking")) {
+      const c = report.closure;
+      if (c.reason === "not_planned") return "Issue đã đóng với lý do không làm. Agent không tiếp tục xử lý.";
+      if (c.reason === "duplicate") return "Issue đã đóng vì trùng lặp. Agent không tiếp tục xử lý.";
+      return c.prs?.length
+        ? "PR #" + c.prs[0].number + " đã merge ngoài Agent. Không có biên nhận triển khai hay phản hồi Telegram."
+        : "Issue đã đóng ngoài Agent. Không có biên nhận triển khai hay phản hồi Telegram.";
+    }
     if (report?.gd2_state === "quota") return "GĐ2 tự chạy tiếp khi có hạn mức. Bạn có thể đổi tài khoản hoặc model trong AI & Provider.";
     if (report?.gd2_state === "failed") return "GĐ2 đã dừng và không tự chạy lại.";
     return ({
@@ -11879,7 +12095,7 @@
     renderAgentScope();
     renderDeliveryBar();
     renderReports(cards);
-    setText($("agent-status"), cards.length || sourceErrors.size ? ticketLimits() : "Chưa có ticket trong dự án này.");
+    setStatus($("agent-status"), cards.length || sourceErrors.size ? ticketLimits() : "Chưa có ticket trong dự án này.");
     if (key === deliveryKey && !deliveryFocus && !boardCardLeft) return;
     deliveryKey = key;
     renderDeliveryNotice();

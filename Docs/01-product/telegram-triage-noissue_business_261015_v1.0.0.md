@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.109 · **Updated**: 2026-12-27 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.110 · **Updated**: 2026-12-27 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -5163,13 +5163,13 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "a40de8385882463cb4231ade8a12198317edf62c3caf141ba51aa9ac918a6d91",
-    "listener/src/tg_triage/admin.py": "f06d766797581b806536fb63d28d9dce6e3c78765b433cd6a1bb0ee93a770182",
+    "listener/src/tg_triage/admin.py": "43aaf8271c39a78fc363b48480625465af6e63dbff01de68209827047d9a58d4",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_people.py": "59c5f757dd7d8f6159fe5e6422c8ae2b7d6798efbe9c9e1074590a8bf2dccc6e",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
-    "listener/src/tg_triage/admin_static/app.css": "23ee8022cfbd5480e3d3d5874038e95e64d9d5bc431b63861a70d07c59eb887a",
-    "listener/src/tg_triage/admin_static/app.js": "323976f1d113fdb53b51ef4a89b6ecfd4e7a3eb193863093195e6f96887a0c23",
-    "listener/src/tg_triage/admin_static/index.html": "6dea2cd7487d5bd2b3f56ecc6ba6775a50fac848c7ab311aca861338993e36a3",
+    "listener/src/tg_triage/admin_static/app.css": "f638b4db3a8fcca592d5bb89626432c726ed18784302e1c22999cc8c916aba15",
+    "listener/src/tg_triage/admin_static/app.js": "b9330caac006ac9eb748288add6a4b2008f0da77ea0da6a641b22ef0644017f8",
+    "listener/src/tg_triage/admin_static/index.html": "d365327282ff6da86ace220e628ff6c7624578dd4dbb874321149e309abd7930",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5355,7 +5355,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "b4d55680aa0dbd85ef48632da26d84b217512b77bf3f6131fb0de180e665d1c1",
     "listener/tests/test_admin_service.py": "9ed659e0b09b54604df84288df92a391d0080e098e69f3ee749342c3edddf92e",
-    "listener/tests/test_admin_static.py": "63770ed4de99c5f129c0bc886e1dd89008df4bee5e9d7b8650fcfe49e991d755",
+    "listener/tests/test_admin_static.py": "5b3b081dad85f7e50e1a7412e1603f7e4a1f6346f05cb5693e65238180d39b41",
     "listener/tests/test_assistant_contract.py": "1a720d5f9bb79218d67d3f05714096e30bd2c8bcfe3e8b9b17f5c2ff0caa6c42",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5445,7 +5445,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "e51b22f42a3788e20c1882b7b0340a83cff2a0a74e1dbe330574fc37032d73c4"
+  "runtime_fingerprint": "2b331a6208469e8229b01b8bca3dd73de0e90717967cb6f07b6a855c2fff34eb"
 }
 ```
 
@@ -5488,6 +5488,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.110 | 2026-12-27 14:45 | Gemini / AlexChu | Đồng bộ trạng thái issue Microbig đã đóng sau bước đề xuất (tối đa 5 phút một lần bằng một lượt liệt kê), lưu thông tin đóng cùng các PR đã merge của tài khoản tin cậy, bỏ qua chạy GĐ2 cho issue đã đóng. Trang **Báo cáo Agent** đưa ticket đã đóng vào cột **Xong** với nhãn, dòng tóm tắt đầu trang và tiến trình theo bằng chứng có thật; sửa tràn khung trong **Chi tiết kỹ thuật**, rút gọn dòng xem trước, ẩn bộ lọc 0 mục, bỏ tên dự án lặp ở đầu danh sách và đổi nút **Làm mới** thành nút icon cùng hàng tiêu đề. |
 | v1.18.109 | 2026-12-27 12:05 | Codex / AlexChu | Chủ xem xu hướng chi phí theo giai đoạn và mở ticket tốn nhất trong từng cột. **Chi phí** và **Tổng quan** hiển thị mức thay đổi trên một dòng, chọn để xem giải thích. Bảng ticket nhóm thông tin theo từng ticket, ghi số lượt chưa có giá dưới số tiền tạm tính và cho chọn **Tốn nhất** hoặc **Mới nhất**. |
 | v1.18.108 | 2026-12-27 09:25 | Claude Code / AlexChu | Chủ duyệt, sửa hoặc bỏ qua giá đã tra được ngay trên **Chi phí**; model đã có đề xuất không còn hiện ở mục chưa có giá. Chủ đăng nhập được bằng tên `owner`. Tìm trong **Tin nhắn** không còn chậm dần theo bình phương số lượt. |
 | v1.18.107 | 2026-12-27 07:56 | Codex / AlexChu | TG-32. Chủ xem tin nhắn, kết quả và từng lượt xử lý trên cùng một trang. Có thể tìm theo nội dung, người gửi, số ticket hoặc mã đợt và mở lại bộ lọc bằng liên kết. |

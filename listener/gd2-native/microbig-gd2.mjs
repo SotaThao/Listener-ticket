@@ -28,6 +28,7 @@ export async function originalMessages({ number, token, api = 'https://api.githu
     return response.json()
   }
   const issue = await get('')
+  if (issue?.state === 'closed') throw Object.assign(new Refused('closed', 'issue is closed'), { skipped: true })
   const first = /<summary>[^<]*Tin gốc[^<]*<\/summary>([\s\S]*?)<\/details>/.exec(issue.body || '')?.[1] || ''
   // Only what GĐ1 itself added, not what people discuss on the ticket.
   const later = (await get('/comments?per_page=100')).filter(c => c.user?.id === issue.user?.id
@@ -99,10 +100,10 @@ export function options(env = process.env) {
     },
     async beforeTicket({ ticketDir, task }, signal) {
       if (task.repo !== REPO) throw new Refused('repo')
+      const messages = await originalMessages({ number: task.issueNumber, token: token(), api: env.GD2_GITHUB_API_BASE || undefined, signal })
+      signal?.throwIfAborted()
       // Results of an earlier attempt must not pass for this one.
       for (const name of ['PLAN.json', 'RESULT.md']) rmSync(join(ticketDir, name), { force: true })
-      const messages = await originalMessages({ number: task.issueNumber, token: token(), signal })
-      signal?.throwIfAborted()
       if (messages) writeFileSync(join(ticketDir, 'context', 'messages.md'), messages + '\n', { mode: 0o600 })
       const owner = join(ticketDir, 'context', 'owner.md')
       rmSync(owner, { force: true })

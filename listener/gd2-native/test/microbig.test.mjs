@@ -630,4 +630,50 @@ using('GĐ2 waits only when neither model has quota', async f => {
   assert.deepEqual(await go(new Error('kia_timeout')), [0, 1, undefined, undefined], 'it had its try')
   assert.deepEqual([await go(null, null), asked], [[0, 0, 'codex', late], ['m']])
 })
+
+using('GĐ2 skips an already closed issue without running the agent, retrying, or failing', async f => {
+  writeFileSync(f.cfg.routes, JSON.stringify({ projects: [{ id: 1498903305, mode: 'live', repo: 'PersonalProjectJob/microbig', token: 't' }] }))
+  for (const n of [101, 102, 103]) {
+    place(join(f.cfg.tickets, `bug/ticket-${n}`), { 'TASK.md': `# PersonalProjectJob/microbig · bug · #${n} · v1\n\n<!-- ${'a'.repeat(64)} -->\n` })
+  }
+  const seenHttp = [], ranAgent = []
+  const server = createServer((req, res) => {
+    seenHttp.push(`${req.method} ${req.url}`)
+    if (req.url.includes('/issues/103')) { res.writeHead(500); res.end('err'); return }
+    const is101 = req.url.includes('/issues/101')
+    res.writeHead(200, { 'content-type': 'application/json' })
+    if (req.url.includes('/comments')) { res.end('[]'); return }
+    res.end(JSON.stringify({ state: is101 ? 'closed' : 'open', user: { id: 7 }, body: '### 1. Tóm tắt\nx' }))
+  })
+  await new Promise(r => server.listen(0, '127.0.0.1', r))
+  try {
+    const api = `http://127.0.0.1:${server.address().port}`
+    const stateFile = join(f.root, 'closed-state.json'), progressDir = join(f.root, 'closed-gd2')
+    const base = options({ MICROBIG_DATA: f.cfg.data, MICROBIG_ROUTES: f.cfg.routes, MICROBIG_STATE: f.root, GD2_GITHUB_API_BASE: api })
+    const opts = {
+      ...base,
+      ticketsRoot: f.cfg.tickets, stateFile, usageFile: join(f.root, 'u.jsonl'), progressDir, skipPublish: true,
+      beforeTicket: async ({ ticketDir, task }, signal) => {
+        await originalMessages({ number: task.issueNumber, token: 't', api, signal })
+      },
+      agent: async ({ ticketDir }) => {
+        const m = ticketDir.match(/ticket-(\d+)/)
+        ranAgent.push(Number(m[1]))
+        place(ticketDir, { 'PLAN.json': JSON.stringify(PLAN), 'RESULT.md': RESULT })
+        return { provider: 'codex', model: 'fake' }
+      },
+    }
+    assert.equal(await sweepOnce(opts), 1)
+    assert.deepEqual(ranAgent, [102], 'only open issue runs agent')
+    assert.ok(!seenHttp.some(h => !h.startsWith('GET ')), 'no writes to GitHub')
+    const state = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert.ok('bug/ticket-101' in state.done, 'closed issue marked done so it does not retry')
+    assert.ok(!('bug/ticket-101' in state.failed), 'closed issue is not a failure')
+    assert.ok(!existsSync(join(progressDir, 'ticket-101.json')), 'closed issue has no failed progress')
+    assert.ok('bug/ticket-103' in state.failed && !('bug/ticket-103' in state.done), 'unreadable state is not closed')
+    seenHttp.length = 0
+    assert.equal(await sweepOnce(opts), 0)
+    assert.ok(!seenHttp.some(h => h.includes('/issues/101')), 'closed issue not fetched again')
+  } finally { server.closeAllConnections(); server.close() }
+})
 })

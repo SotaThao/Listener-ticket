@@ -1,5 +1,6 @@
 """Microbig-only review and private patches. The only GitHub write is an Owner-requested issue closure."""
 import base64
+from datetime import datetime
 import hashlib
 from http.client import HTTPException
 import json
@@ -33,6 +34,13 @@ WEB = 'https://github.com/' + REPO
 API = 'https://api.github.com/repos/' + REPO
 HASH = re.compile('[0-9a-f]{40}')
 TYPES = {'task', 'bug', 'feedback', 'feature', 'question'}
+CLOSED_SYNC_SECONDS = 300
+CLOSED_SYNC_LIMIT = 20
+CLOSABLE_STATES = frozenset((
+    'new', 'waiting-gd2', 'retry', 'waiting-model', 'model-blocked',
+    'awaiting-approval', 'gd2-unclear', 'needs-human', 'stale', 'execution-failed',
+))
+CLOSURE_REASONS = frozenset(('completed', 'not_planned', 'duplicate'))
 SQL = """
 SELECT f.issue_number, f.source_message_id, m.type
 FROM followup_roots f
@@ -165,6 +173,112 @@ def init():
 def clean(text):
     from tg_triage.code_redact import redact_text
     return redact_text(re.sub(r'[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]', '', text))
+
+
+def parse_iso(value):
+    if type(value) is not str or not value:
+        return 0
+    try:
+        dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return 0
+    if dt.tzinfo is None:
+        return 0
+    ts = int(dt.timestamp())
+    return ts if 0 < ts <= 9999999999 else 0
+
+
+def closure_prs(number):
+    events = get(f'/issues/{number}/timeline?per_page=100')
+    need(isinstance(events, list))
+    found = {}
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get('event') != 'cross-referenced':
+            continue
+        source = ev.get('source')
+        issue = source.get('issue') if isinstance(source, dict) else None
+        if not isinstance(issue, dict):
+            continue
+        user = issue.get('user')
+        repo = issue.get('repository')
+        pr = issue.get('pull_request')
+        pr_num = issue.get('number')
+        if (not isinstance(user, dict) or type(user.get('id')) is not int or user['id'] != ACTOR
+                or not isinstance(repo, dict) or type(repo.get('id')) is not int or repo['id'] != RID
+                or not isinstance(pr, dict) or type(pr_num) is not int or pr_num <= 0):
+            continue
+        merged_at = parse_iso(pr.get('merged_at'))
+        if not merged_at:
+            continue
+        title = clean(issue['title'][:240]) if type(issue.get('title')) is str else ''
+        found[pr_num] = dict(number=pr_num, title=title, merged_at=merged_at)
+    return sorted(found.values(), key=lambda p: (p['merged_at'], p['number']))[:5]
+
+
+def build_closure(issue):
+    reason = issue.get('state_reason')
+    reason = reason if type(reason) is str and reason in CLOSURE_REASONS else ''
+    return dict(at=parse_iso(issue.get('closed_at')), reason=reason, prs=closure_prs(issue['number']))
+
+
+def record_closed(root, doc, dest, issue):
+    n = root[0]
+    need(check_issue(root, issue) == 'closed')
+    need(issue['id'] == doc.get('issue_id', issue['id']))
+    closure = build_closure(issue)
+    if cancelling(n) or (dest.exists() and decision_for(dest, n)):
+        return None
+    now = int(time.time())
+    doc.update(
+        state='closed',
+        issue_id=issue['id'],
+        title=doc.get('title') or clean(issue['title'][:240]),
+        closure=closure,
+        updated_at=max(doc.get('updated_at', 0), closure['at'], now),
+    )
+    save(dest, doc)
+    return 'closed'
+
+
+def sync_closed(rows, floor):
+    """The followed tickets that are not among GitHub's open issues, newest first. Each is still read before it is closed here.
+
+    Nothing is remembered but the time: a ticket missed in one pass, for any reason, is found again in the next.
+    """
+    wanted = []
+    for n, message, _ in rows:
+        if type(n) is not int or n <= floor or type(message) is not int or message <= 0 or cancelling(n):
+            continue
+        dest = STATE / f'issue-{n}.json'
+        try:
+            doc = load(dest) if dest.exists() else dict(state='new')
+        except (OSError, ValueError, TypeError):
+            continue
+        state = doc.get('state') if isinstance(doc, dict) else None
+        if state in CLOSABLE_STATES or state == 'closed' and 'closure' not in doc:
+            wanted.append(n)
+    if not wanted:
+        return set()
+    now = int(time.time())
+    sync_path = STATE / 'closed-sync.json'
+    try:
+        checked_at = load(sync_path)['checked_at'] if sync_path.exists() else 0
+        if type(checked_at) is int and 0 <= now - checked_at < CLOSED_SYNC_SECONDS:
+            return set()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    # Written first: a GitHub that does not answer is not asked every minute either.
+    save(sync_path, dict(checked_at=now))
+    try:
+        identity()
+        items = get('/issues?state=open&per_page=100')
+        need(isinstance(items, list))
+        opened = {item['number'] for item in items}
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError) as exc:
+        print('closed sync unavailable', type(exc).__name__)
+        return set()
+    return set(sorted((n for n in wanted if n not in opened), reverse=True)[:CLOSED_SYNC_LIMIT])
+
 
 def source_index(head=None):
     """The files the Agent may read at main, or at the commit a reviewed patch was made for."""
@@ -489,6 +603,11 @@ def propose(root, doc, dest):
                models=pair, model=pair['analysis']['model'], effort=pair['analysis']['effort'], tools=[],
                attempts=doc['attempts'] + 1)
     if status != 'open':
+        if status == 'closed':
+            try:
+                doc['closure'] = build_closure(issue)
+            except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
+                pass
         doc['state'] = status
         save(dest, doc)
         return status
@@ -854,20 +973,27 @@ def tick():
     floor = marker['floor']
     need(type(floor) is int and floor >= 33 and (STATE / 'jobs').is_dir())
     # A failing close must neither lose its place nor starve another ticket.
+    rows = sorted(candidates(floor), key=lambda row: not cancelling(row[0]))
+    unlisted = sync_closed(rows, floor)
     closed = False
-    for root in sorted(candidates(floor), key=lambda row: not cancelling(row[0])):
+    synced_closed = False
+    for root in rows:
         try:
-            result = process(root, floor)
+            result = process(root, floor, unlisted)
         except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError) as exc:
             # A damaged receipt must not stall unrelated Microbig tickets.
             print('issue', root[0], 'invalid', type(exc).__name__)
             continue
         if result == 'cancelled':
             closed = True
+        elif result == 'closed':
+            synced_closed = True
         elif result:
             return result
     if closed:
         return 'cancelled'
+    if synced_closed:
+        return 'closed'
     # Never run a probe ahead of an actionable ticket or an Owner decision.
     try:
         # The Agent loops use another CLI than the App Server, so they have to try the model themselves.
@@ -879,7 +1005,7 @@ def tick():
     return 'idle'
 
 
-def process(root, floor):
+def process(root, floor, unlisted=()):
     n, message, _ = root
     need(type(n) is int and n > floor and type(message) is int and message > 0)
     dest = STATE / f'issue-{n}.json'
@@ -887,6 +1013,11 @@ def process(root, floor):
                                                seen=int(time.time()))
     need(doc['number'] == n and doc['message'] == message)
     result = handle_decision(root, floor, doc, dest)
+    if (not result and n in unlisted and not cancelling(n)
+            and (doc['state'] in CLOSABLE_STATES or doc['state'] == 'closed' and 'closure' not in doc)):
+        issue = get('/issues/' + str(n))
+        if issue['state'] == 'closed':
+            result = record_closed(root, doc, dest, issue)
     # The last three are left by the earlier version, which made its own analysis.
     if not result and doc['state'] in ('new','waiting-gd2','retry','running','waiting-model') and not cancelling(n):
         result = propose(root, doc, dest)
