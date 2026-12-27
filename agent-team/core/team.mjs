@@ -285,9 +285,9 @@ export function openTeam(path, { readOnly = false } = {}) {
       const may = change.may ?? ticket.may
       const busy = one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam' AND id <> ?", may, id)
       if (busy && event === 'giao-may') throw new Refused('machine', `${may} đang làm ticket #${busy.so}.`)
-      // The Owner may have let it rest or removed it since somebody chose it.
-      const open = one('SELECT 1 FROM may WHERE ten = ? AND san_sang = 1 AND nghi = 0', may)
-      if (event === 'giao-may' && !open) throw new Refused('machine', `${may} chưa sẵn sàng nhận việc.`)
+      // Since somebody chose it the Owner may have let it rest or removed it, or its connection may have gone (EC-21).
+      const open = team.machines().some(machine => machine.ten === may && machine.on_dinh && machine.san_sang && !machine.nghi)
+      if (event === 'giao-may' && !open) throw new Refused('machine', `${may} chưa sẵn sàng nhận việc hoặc chưa kết nối ổn định.`)
       // During QA or CI the machine may have taken another ticket. Keep the repair and its files in the queue, and where it was.
       if (busy || !open || event !== 'giao-may' && lastMachine(ticket) && !team.places(id).length) change.trang_thai = 'san-sang'
     }
