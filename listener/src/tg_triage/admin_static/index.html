@@ -39,16 +39,14 @@
 
       <nav id="view-nav" class="view-nav" aria-label="Chế độ theo dõi" hidden>
         <div class="nav-group">
-          <span class="nav-label">Giám sát</span>
-          <a id="batch-view-link" href="#batches">
-            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-            <span>Batch tin nhắn</span>
-            <span id="nav-batch-count" class="nav-count" hidden></span>
+          <a id="overview-link" href="#overview">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Tổng quan</span>
           </a>
-          <a id="run-view-link" href="#runs">
-            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg>
-            <span>Nhật ký lượt</span>
-            <span id="nav-run-count" class="nav-count" hidden></span>
+          <span class="nav-label">Giám sát</span>
+          <a id="batch-view-link" href="#messages">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Tin nhắn</span>
           </a>
           <a id="costs-view-link" href="#costs">
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.8 9A2 2 0 0 0 13 8h-2a2 2 0 1 0 0 4h2a2 2 0 1 1 0 4h-2a2 2 0 0 1-1.8-1"/><path d="M12 6v2m0 8v2"/></svg>
@@ -62,10 +60,6 @@
         </div>
         <div class="nav-group">
           <span class="nav-label">Tài nguyên &amp; Cài đặt</span>
-          <a id="secrets-view-link" href="#secrets" data-resource-link="all">
-            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-            <span>Tổng quan</span>
-          </a>
           <a id="res-projects-link" href="#secrets/projects" data-resource-link="projects">
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
             <span>Dự án</span>
@@ -84,7 +78,7 @@
           </a>
           <a id="res-history-link" href="#secrets/history" data-resource-link="history">
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-            <span>Lịch sử thay đổi</span>
+            <span>Lịch sử</span>
           </a>
         </div>
       </nav>
@@ -110,7 +104,7 @@
           <div class="topbar-crumb">
             <span id="topbar-group">Giám sát</span>
             <span class="crumb-sep" aria-hidden="true">/</span>
-            <strong id="topbar-title">Batch tin nhắn</strong>
+            <strong id="topbar-title">Tin nhắn</strong>
             <span id="project-scope-pill" class="scope-pill" hidden><span id="project-scope-name"></span><button id="project-scope-clear" type="button" aria-label="Bỏ lọc dự án">×</button></span>
           </div>
         </div>
@@ -136,18 +130,10 @@
 
       <aside id="expiry-banner" class="expiry-banner" aria-label="Hạn dùng key" hidden>
         <span id="expiry-message" role="status"></span>
-        <a href="#secrets">Xem Key &amp; cấu hình</a>
+        <a href="#secrets/keys">Xem Key &amp; Secrets</a>
       </aside>
 
-      <nav id="filters" class="filters" aria-label="Lọc lượt" hidden>
-        <button type="button" class="chip" data-filter="" aria-pressed="true">Tất cả</button>
-        <button type="button" class="chip" data-filter="READY" aria-pressed="false">Sẵn sàng tạo ticket</button>
-        <button type="button" class="chip" data-filter="NEED_INFO" aria-pressed="false">Cần thêm thông tin</button>
-        <button type="button" class="chip" data-filter="hold-errors" aria-pressed="false">Tạm giữ hoặc lỗi</button>
-        <button id="model-filter" type="button" class="chip" aria-haspopup="dialog" aria-pressed="false">Model ▾</button>
-        <button id="chat-filter" type="button" class="chip" aria-haspopup="dialog" aria-pressed="false">Nhóm ▾</button>
-        <button id="follow-button" type="button" class="chip" aria-pressed="true">Theo lượt mới nhất</button>
-      </nav>
+      <p id="messages-problem" class="status-text" role="status" hidden></p>
 
       <p id="startup-status" class="status-text" role="status">Đang kiểm tra phiên đăng nhập…</p>
       <section id="login-view" class="login-view card" aria-labelledby="login-title" hidden>
@@ -166,7 +152,7 @@
         <div class="c">
           <h2 id="login-title">Đăng nhập</h2>
           <form id="login-form" method="post" action="/api/login">
-            <label for="login-name">Tên đăng nhập <span class="agent-note">· Chủ để trống</span></label>
+            <label for="login-name">Tên đăng nhập <span class="agent-note">· Chủ nhập owner hoặc để trống</span></label>
             <input id="login-name" class="field" type="text" autocomplete="username" maxlength="60">
             <label for="password">Mật khẩu</label>
             <input id="password" class="field" type="password" autocomplete="current-password" aria-describedby="login-error" required>
@@ -184,6 +170,19 @@
           </form>
         </div>
       </section>
+
+  <main id="overview-dashboard" aria-labelledby="overview-title" hidden>
+    <div class="costs-content">
+      <div class="costs-heading">
+        <h2 id="overview-title" tabindex="-1">Tổng quan</h2>
+        <button id="overview-refresh" type="button" class="action-btn">Làm mới</button>
+      </div>
+      <div id="overview-status" role="status" class="batch-note">Đang đọc…</div>
+      <section class="card costs-card" id="overview-tasks" aria-labelledby="overview-queue" hidden></section>
+      <div id="overview-summary" hidden></div>
+      <section class="card costs-card" id="overview-projects" aria-labelledby="overview-project-list" hidden></section>
+    </div>
+  </main>
 
   <main id="people-dashboard" aria-labelledby="people-title" hidden>
     <div class="people-heading">
@@ -301,27 +300,53 @@
 
   <main id="batch-dashboard" hidden>
     <aside class="batch-sidebar" aria-labelledby="batches-title">
-      <h2 id="batches-title" tabindex="-1">Danh sách batch</h2>
-      <p id="batches-status" class="batch-note" role="status">Đang tải danh sách batch…</p>
-      <div id="batch-tools" class="batch-tools" hidden>
-        <input id="batch-search" class="field" type="search" placeholder="Tìm nội dung, nhóm, #ticket" aria-label="Tìm trong danh sách batch" autocomplete="off">
-        <div class="batch-filters" role="group" aria-label="Lọc batch">
-          <button type="button" class="chip" data-batch-filter="" aria-pressed="true">Tất cả</button>
-          <button type="button" class="chip" data-batch-filter="look" aria-pressed="false">Cần xem</button>
-          <button type="button" class="chip" data-batch-filter="ticket" aria-pressed="false">Có ticket</button>
+      <div class="batch-item-head">
+        <h2 id="batches-title" tabindex="-1">Danh sách tin nhắn <span id="message-count" class="nav-count" hidden></span></h2>
+        <button id="message-new" class="text-button" type="button" hidden>Tải mới</button>
+      </div>
+      <div id="batch-tools" class="batch-tools">
+        <input id="batch-search" class="field" type="search" maxlength="128" placeholder="Tìm nội dung, người gửi, #ticket, mã đợt" aria-label="Tìm tin nhắn, người gửi, số ticket hoặc mã đợt" autocomplete="off">
+        <div class="batch-filters">
+          <label><span class="control">
+            <select id="message-result" class="field" aria-label="Kết quả">
+              <option value="">Mọi kết quả</option>
+              <option value="issue">Đã tạo ticket</option>
+              <option value="followup">Đã gộp</option>
+              <option value="reply">Trả lời</option>
+              <option value="skip">Bỏ qua</option>
+              <option value="processing">Đang xử lý</option>
+              <option value="error">Lỗi</option>
+              <option value="look">Cần xem</option>
+              <option value="ticket">Có ticket</option>
+              <option value="READY">Sẵn sàng tạo ticket</option>
+              <option value="NEED_INFO">Cần thêm thông tin</option>
+              <option value="hold-errors">Tạm giữ hoặc lỗi</option>
+            </select>
+          </span></label>
+          <label><span class="control">
+            <select id="message-days" class="field" aria-label="Thời gian">
+              <option value="">Mọi thời điểm</option>
+              <option value="1">24 giờ qua</option>
+              <option value="7">7 ngày qua</option>
+              <option value="30">30 ngày qua</option>
+            </select>
+          </span></label>
+          <label><span class="control">
+            <select id="message-chat" class="field" aria-label="Nhóm">
+              <option value="">Mọi nhóm</option>
+            </select>
+          </span></label>
+          <input id="message-model" class="field" type="search" placeholder="Model" aria-label="Lọc theo model" maxlength="128" autocomplete="off">
         </div>
       </div>
-      <p id="batches-none" class="batch-note" role="status" hidden></p>
+      <p id="batches-status" class="batch-note" role="status">Đang tải tin nhắn…</p>
       <ol id="batches-list" class="batch-list"></ol>
+      <button id="load-more" class="action-btn load-more" type="button" hidden>Tải thêm</button>
     </aside>
     <section id="batch-detail" class="batch-detail" aria-labelledby="batch-title">
-      <button id="choose-batch" class="back" type="button">‹ Danh sách batch</button>
+      <button id="choose-batch" class="back" type="button">‹ Danh sách tin nhắn</button>
       <p id="batch-detail-status" class="batch-note" role="status" tabindex="-1" hidden></p>
-      <div id="batch-empty" hidden>
-        <h2>Chưa có batch nào được ghi lại</h2>
-        <p class="batch-note">Batch xuất hiện khi trình gom tin trong chế độ live nhận tin nhắn. Các lượt đã ghi trước đó vẫn có trong nhật ký.</p>
-        <a href="#runs" class="batch-history-link">Mở nhật ký lượt →</a>
-      </div>
+      <div id="batch-empty" hidden><p class="batch-note">Chọn tin nhắn để xem chi tiết.</p></div>
       <div id="batch-content" hidden>
         <p id="batch-crumb" class="batch-note"></p>
         <div class="batch-heading">
@@ -329,77 +354,59 @@
           <span id="batch-badge" class="batch-pill"></span>
         </div>
         <p id="batch-meta" class="batch-note"></p>
-        <button id="batch-trace-jump" class="text-button" type="button">Xem chi tiết xử lý batch ↓</button>
         <section aria-labelledby="batch-messages-title">
           <h3 id="batch-messages-title" class="batch-section-title"></h3>
-          <div class="batch-message-grid batch-columns" aria-hidden="true">
-            <span>Giờ nhận</span><span>Người gửi và nội dung</span><span>Xử lý</span>
-          </div>
           <ol id="batch-messages" class="batch-list"></ol>
         </section>
-        <section id="batch-trace" aria-labelledby="batch-trace-title">
-          <div id="batch-kpis" class="costs-kpis batch-kpis" aria-label="KPI chi phí batch" hidden></div>
-          <h3 id="batch-trace-title" class="batch-section-title" tabindex="-1"></h3>
-          <div class="batch-scope">
-            <label for="batch-scope">Phạm vi</label>
-            <span class="batch-scope-control control">
-              <select id="batch-scope" class="field"></select>
-            </span>
-          </div>
-          <p id="batch-trace-status" class="batch-note" role="status"></p>
-          <p id="batch-trace-shared" class="batch-note" hidden></p>
-          <ol id="batch-receipts" class="batch-receipts"></ol>
-          <div id="batch-rounds"></div>
-        </section>
-      </div>
-    </section>
-  </main>
-
-  <main id="dashboard" hidden>
-    <section id="list-pane" class="list" aria-label="Danh sách lượt">
-      <ol id="runs-list" aria-label="Lượt phân loại, mới nhất trước"></ol>
-      <p id="list-status" class="status-text" role="status" hidden></p>
-      <button id="load-more" class="action-btn load-more" type="button" hidden>Tải thêm</button>
-    </section>
-    <section id="detail-pane" class="detail" aria-labelledby="run-title">
-      <button id="back-button" class="back" type="button">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
-        Danh sách
-      </button>
-      <div class="head">
-        <h2 id="run-title" tabindex="-1">Chi tiết lượt</h2>
-        <div id="run-badge"></div>
-      </div>
-      <p id="detail-status" class="sub" role="status"></p>
-      <div id="run-detail" hidden>
-        <ul id="run-meta" class="meta"></ul>
-        <section id="run-round" class="round">
-        <h3 class="round-title"></h3>
-        <article class="card">
-          <h3><span class="num" aria-hidden="true">0</span>Code lọc trước</h3>
-          <div id="run-precheck" class="c"></div>
-        </article>
-        <article class="card">
-          <h3><span class="num" aria-hidden="true">1</span>Đầu vào</h3>
-          <div id="run-inputs" class="c"></div>
-        </article>
-        <article class="card">
-          <h3><span class="num" aria-hidden="true">2</span>Thinking &amp; công cụ</h3>
-          <div id="run-steps" class="c"></div>
-        </article>
-        <article class="card">
-          <h3><span class="num" aria-hidden="true">3</span>Đầu ra của trợ lý</h3>
-          <div id="run-proposal" class="c"></div>
-        </article>
-        <article class="card">
-          <h3><span class="num" aria-hidden="true">4</span>Code quyết định</h3>
-          <div id="run-decision" class="c"></div>
-        </article>
-        <article class="card gd2-progress-card" hidden>
-          <h3><span class="num" aria-hidden="true">5</span>Tiến trình ticket</h3>
-          <div id="run-gd2" class="c"></div>
-        </article>
-        </section>
+        <section id="message-story" aria-label="Cách xử lý"></section>
+        <details id="message-tech" class="batch-intermediate">
+          <summary>Chi tiết kỹ thuật</summary>
+          <section id="batch-trace" aria-labelledby="batch-trace-title">
+            <h3 id="batch-trace-title" class="batch-section-title" tabindex="-1"></h3>
+            <p id="message-raw" class="batch-note"></p>
+            <div id="batch-kpis" class="costs-kpis batch-kpis" aria-label="KPI chi phí batch" hidden></div>
+            <div class="batch-scope">
+              <label for="batch-scope">Phạm vi</label>
+              <span class="batch-scope-control control">
+                <select id="batch-scope" class="field"></select>
+              </span>
+            </div>
+            <p id="batch-trace-status" class="batch-note" role="status"></p>
+            <p id="batch-trace-shared" class="batch-note" hidden></p>
+            <ol id="batch-receipts" class="batch-receipts"></ol>
+            <div id="batch-rounds"></div>
+            <div id="run-detail" hidden>
+              <ul id="run-meta" class="meta"></ul>
+              <section id="run-round" class="round">
+              <h3 class="round-title"></h3>
+              <article class="card">
+                <h3><span class="num" aria-hidden="true">0</span>Code lọc trước</h3>
+                <div id="run-precheck" class="c"></div>
+              </article>
+              <article class="card">
+                <h3><span class="num" aria-hidden="true">1</span>Đầu vào</h3>
+                <div id="run-inputs" class="c"></div>
+              </article>
+              <article class="card">
+                <h3><span class="num" aria-hidden="true">2</span>Thinking &amp; công cụ</h3>
+                <div id="run-steps" class="c"></div>
+              </article>
+              <article class="card">
+                <h3><span class="num" aria-hidden="true">3</span>Đầu ra của trợ lý</h3>
+                <div id="run-proposal" class="c"></div>
+              </article>
+              <article class="card">
+                <h3><span class="num" aria-hidden="true">4</span>Code quyết định</h3>
+                <div id="run-decision" class="c"></div>
+              </article>
+              <article class="card gd2-progress-card" hidden>
+                <h3><span class="num" aria-hidden="true">5</span>Tiến trình ticket</h3>
+                <div id="run-gd2" class="c"></div>
+              </article>
+              </section>
+            </div>
+          </section>
+        </details>
       </div>
     </section>
   </main>
@@ -408,12 +415,12 @@
     <div class="costs-content">
       <div class="costs-heading">
         <div>
-          <h2 id="costs-title" tabindex="-1">Ước tính chi phí token</h2>
+          <h2 id="costs-title" tabindex="-1">Chi phí</h2>
           <p id="costs-status" class="batch-note" role="status">Đang tính chi phí…</p>
         </div>
         <button id="costs-refresh" type="button" class="action-btn">Làm mới</button>
       </div>
-      <div id="costs-prices" class="price-area" hidden></div>
+      <div id="costs-prices" class="price-area" hidden><div id="costs-offers"></div><div id="costs-missing"></div></div>
       <div class="costs-toolbar" aria-label="Bộ lọc thống kê chi phí">
         <div class="costs-filter-group" role="group" aria-label="Khoảng thời gian">
           <button type="button" class="chip" data-cost-days="1" aria-pressed="false">24 giờ</button>
@@ -558,8 +565,8 @@
       <p id="secrets-status" class="batch-note" role="status">Đang đọc trạng thái key…</p>
       <p id="copy-status" class="sr" role="status"></p>
       <div id="secret-resume" class="secret-result" role="status" hidden></div>
-      <nav class="secrets-section" data-resource-group="overview" aria-labelledby="secrets-overview-title">
-        <h3 id="secrets-overview-title">Tổng quan</h3>
+      <nav class="secrets-section" data-resource-group="keys" aria-labelledby="secrets-overview-title">
+        <h3 id="secrets-overview-title">Truy cập nhanh</h3>
         <div id="secrets-overview" class="secrets-overview"></div>
       </nav>
       <section id="project-panel" class="profiles secrets-section" data-resource-group="projects" aria-labelledby="project-title">
@@ -788,11 +795,11 @@
               <button id="prices-new" disabled type="button" class="action-btn secret-primary">Thêm model</button>
             </div>
           </div>
-          <p class="batch-note">USD cho 1 triệu token · Giờ Việt Nam. Chỉ áp dụng khi bạn lưu.</p>
+          <p class="batch-note">USD cho 1 triệu token · Giờ Việt Nam. Giá được tra tự động mỗi ngày từ LiteLLM và models.dev, chỉ áp dụng khi bạn duyệt.</p>
           <p id="prices-checked" class="batch-note"></p>
           <p id="prices-status" class="batch-note" role="status" tabindex="-1"></p>
-          <div id="prices-missing"></div>
           <div id="prices-proposals"></div>
+          <div id="prices-missing"></div>
           <div id="prices-table"></div>
         </section>
         <section id="price-plans" class="secrets-section price-area" aria-labelledby="plans-title">
@@ -868,8 +875,7 @@
         <div id="secret-recovery-command"></div>
       </section>
       <section class="card secret-history" data-resource-group="history" aria-labelledby="secret-history-title">
-        <h3 id="secret-history-title" tabindex="-1">Lịch sử thay đổi</h3>
-        <p class="batch-note">Chỉ gồm key, tài khoản Codex và model GĐ1. Thay đổi model GĐ2, GĐ3 và công tắc từng dự án không được ghi ở đây.</p>
+        <h3 id="secret-history-title" class="sr" tabindex="-1">Lịch sử</h3>
         <p id="secret-history-status" class="batch-note" role="status">Đang đọc lịch sử…</p>
         <table id="secret-history-table" hidden>
           <thead><tr>
@@ -1006,16 +1012,5 @@
     </form>
   </dialog>
 
-  <dialog id="filter-dialog" class="filter-dialog" aria-labelledby="filter-label">
-    <form id="filter-form">
-      <label id="filter-label" for="filter-value"></label>
-      <input id="filter-value" class="field" type="text" autocomplete="off">
-      <div class="filter-actions">
-        <button id="clear-filter" class="action-btn" type="button">Bỏ lọc</button>
-        <button id="cancel-filter" class="action-btn" type="button">Hủy</button>
-        <button class="action-btn" type="submit">Áp dụng</button>
-      </div>
-    </form>
-  </dialog>
 </body>
 </html>

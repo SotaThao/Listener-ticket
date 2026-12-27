@@ -251,7 +251,7 @@ class WorkerPacingTests(unittest.IsolatedAsyncioTestCase):
 
         def summaries():
             with store._lock:
-                return admin._batches(store.connection)["batches"]
+                return [dict(row) for row in store.connection.execute(admin._BATCH_SUMMARY)]
 
         def has_status(chat, status):
             return any(row["chat_id"] == chat and row["status"] == status for row in summaries())
@@ -317,10 +317,10 @@ class WorkerPacingTests(unittest.IsolatedAsyncioTestCase):
 
         def summaries():
             with self.store._lock:
-                return admin._batches(self.store.connection)["batches"]
+                return [dict(row) for row in self.store.connection.execute(admin._BATCH_SUMMARY)]
 
         await spin_until(lambda: any(row["status"] == "collecting" and row["message_count"] == 2 for row in summaries()))
-        active, interrupted = summaries()
+        active, interrupted = sorted(summaries(), key=lambda row: row["status"])
         self.assertEqual(("collecting", "interrupted"), (active["status"], interrupted["status"]))
         self.assertNotEqual(active["batch_id"], interrupted["batch_id"])
         await self.advance(29.99)

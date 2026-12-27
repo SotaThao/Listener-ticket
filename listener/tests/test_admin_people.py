@@ -46,7 +46,7 @@ class Matrix(unittest.TestCase):
         routes = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
                   and n.value.startswith("/api/")}
         known = {"/api/" + suffix for suffix in (
-            "login logout invitation password people me stream projects costs quota runs batches secrets secrets/ "
+            "login logout invitation password people me stream projects overview costs quota messages secrets secrets/ "
             "delivery delivery/ delivery/history delivery/commands agent-reports agent-reports/ agent-reports/order "
             "agent-reports/models agent-reports/stages agent-reports/vendors "
             "prices prices/preview prices/check gd2/progress gd2/progress/ gd2/progress?board=1").split()}
@@ -84,11 +84,11 @@ class Matrix(unittest.TestCase):
         settings = ["people", "agent-reports/models", "agent-reports/vendors", "agent-reports/stages"]
         matrix = {
             "GET": {
-                "self": ["me", "projects"],
+                "self": ["me", "projects", "overview"],
                 "read": ["agent-reports", "agent-reports/7", "delivery", "delivery/history", "delivery/tickets/7",
                          "gd2/progress", "gd2/progress/7"] + ["agent-reports/7/" + name for name in
                          ("preview.png", "before.png", "after.png", "live.png", "changes.patch", "progress")],
-                "owner": settings + ["runs", "runs/7", "rounds/7", "batches", "batches/k", "costs", "prices", "stream",
+                "owner": settings + ["messages", "runs/7", "rounds/7", "batches/k", "costs", "prices", "stream",
                                      "secrets", "secrets/history", "secrets/jobs/id", "secrets/codex-auth/device/id"],
             },
             "POST": {
@@ -186,7 +186,7 @@ class Accounts(unittest.TestCase):
         row = create(self.store, role="viewer")
         cookie = self.personal()
         self.assertEqual(self.get("/api/me", cookie)["role"], "viewer")
-        for path in ("secrets", "costs", "batches", "runs", "stream", "people", "secrets/history",
+        for path in ("secrets", "costs", "messages?limit=1", "batches/k", "runs/1", "rounds/1", "stream", "people", "secrets/history",
                      "agent-reports/stages", "agent-reports/vendors", "agent-reports/models", "future"):
             self.get("/api/" + path, cookie, 403)
         for path in ("agent-reports/12/decision", "agent-reports/order", "delivery/commands", "people", "quota"):
@@ -197,6 +197,8 @@ class Accounts(unittest.TestCase):
             self.assertEqual(self.get("/api/" + path + "?project=" + MICROBIG, cookie, 404), {"error":"not_found"})
         row = change(self.store, "edit", row, **fields(projects=[MICROBIG]))
         self.assertEqual(self.get("/api/me", cookie)["role"], "reviewer")
+        for path in ("messages?project=" + MICROBIG, "batches/k", "runs/1", "rounds/1", "stream"):
+            self.get("/api/" + path, cookie, 403)
         self.assertEqual(self.get("/api/gd2/progress?board=1", cookie)["total"], 0)
         self.assertEqual(self.get("/api/projects", cookie)["projects"], [])
         self.post("/api/agent-reports/12/decision", cookie, 404, project=NEXORA, action="approve")
@@ -233,6 +235,15 @@ class Accounts(unittest.TestCase):
         self.store.path.unlink()
         self.get("/api/me", self.cookie())
         self.post("/api/login", name="Mai", password=PASSWORD, status=401)
+
+    def test_owner_may_type_the_reserved_name(self):
+        for name in ("owner", " Owner "):
+            self.post("/api/login", name=name, password=PASSWORD, status=401)
+            self.post("/api/login", name=name, password=http.PASSWORD, status=204)
+        sid = self.server.sessions.login(http.PASSWORD.encode(), "x", "OWNER")[0]
+        self.assertEqual(self.server.sessions.person(sid)["actor"], people.OWNER)
+        with self.assertRaises(ValueError):
+            create(self.store, name="Owner")
 
     def test_wrong_and_unknown_share_cost_and_lock_but_owner_is_independent(self):
         create(self.store)
@@ -303,6 +314,45 @@ class Projects(unittest.TestCase):
         self.assertEqual(code, 204)
         self.headers = {"Origin": self.owner["Origin"], "Cookie": headers["Set-Cookie"].split(";")[0]}
         self.headers["X-CSRF-Token"] = self.get("/api/me")["csrf_token"]
+
+    def test_overview_scopes_readers_and_filters_each_ticket_before_returning_it(self):
+        path = "/api/overview"
+        self.assertEqual(self.request(path)[0], 401)
+        self.overview["tickets"][0].update(state="merge_wait", actions=["merge"], message="PRIVATE")
+        self.ticket["prs"][0].update(message="PRIVATE", proofs={"run": {"id": 15, "token": "PRIVATE"}})
+        self.ticket["live"] = {"master": {"verdict": "failed", "note": "PRIVATE"}}
+        self.publish()
+        with patch.object(admin._Handler, "_call_secret_helper", side_effect=AssertionError("owner only")), \
+                patch.object(admin, "_overview_usage", side_effect=AssertionError("owner only")):
+            for role in ("reviewer", "viewer"):
+                if role == "viewer":
+                    self.row = change(self.store, "edit", self.row, **fields(role=role))
+                data = self.get(path)
+                self.assertEqual(set(data), {"server_time", "projects", "missing"})
+                self.assertEqual([r["project_id"] for r in data["projects"]], [NEXORA])
+                self.assertNotIn("PRIVATE", str(data))
+                self.assertNotIn("Other project", str(data))
+                self.assertNotIn(MICROBIG, str(data))
+                project = data["projects"][0]
+                self.assertEqual(project["reports"][0]["number"], 101)
+                ticket = project["delivery"]["overview"]["tickets"][0]
+                self.assertEqual(ticket["actions"], [])
+                self.assertEqual(ticket["live"], {"master": {"verdict": "failed"}})
+                self.assertEqual(ticket["prs"][0]["proofs"]["run"], {"id": 15})
+                self.assertNotIn("merge", ticket["prs"][0]["actions"])
+                if role == "viewer":
+                    self.assertFalse(project["reports"][0].get("actions"))
+                for suffix in ("?project="+MICROBIG, "?project=unlisted", "?project=legacy&project=legacy", "?role=owner"):
+                    self.get(path + suffix, 404)
+        self.headers = self.owner
+        with patch.object(admin, "_overview_progress", side_effect=OSError("PRIVATE")):
+            data = self.get(path + "?project=legacy")
+        self.assertIn("progress:legacy", data["missing"])
+        self.assertIsNone(data["projects"][0]["progress"])
+        self.assertEqual(data["projects"][0]["reports"][0]["number"], 101)
+        self.assertNotIn("PRIVATE", str(data))
+        self.assertNotIn("csrf_token", str(data))
+        self.assertIn("costs", data)
 
     def test_colliding_issue_numbers_foreign_urls_board_counts_and_order(self):
         self.assertEqual(self.get(self.detail + "?project=legacy")["title"], "Bộ lọc")

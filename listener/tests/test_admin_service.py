@@ -82,6 +82,31 @@ def _hash_file(path):
     path.chmod(0o600)
 
 
+class MessageSearchCost(unittest.TestCase):
+    def test_search_work_grows_with_the_rows_and_not_with_their_square(self):
+        def steps(count):
+            with tempfile.TemporaryDirectory() as folder:
+                store = Store(Path(folder) / "triage.db")
+                db = store.connection
+                with db:
+                    classification_log.init_store(db)
+                    collection_log.init_store(db, recover_pending=False)
+                    db.executemany("""INSERT INTO messages(chat_id,message_id,received_at,sender_name,text,tier,decision)
+                        VALUES(-1,?,'2026-12-27T00:00:00+00:00','A','Hóa đơn','t','noise')""", ((i,) for i in range(1, count + 1)))
+                    db.executemany("""INSERT INTO classification_runs(run_id,created_at,turn_key,phase,batch_fingerprint,
+                        chat_id,message_ids,id_space,rules_fingerprint,final_state,log_thread_id)
+                        VALUES(?1,?1,'k','extract','f',-1,'['||?1||']','message','r','CHAT',?1)""", ((i,) for i in range(1, count + 1)))
+                    db.executemany("INSERT INTO classification_run_sources VALUES(?1,0,?1,-1,?1)", ((i,) for i in range(1, count + 1)))
+                work = [0]
+                db.set_progress_handler(lambda: work.__setitem__(0, work[0] + 1), 1000)
+                page = admin._message_page([admin.MAIN], [(admin.MAIN, db)], "q=hoa+don", 10**6)
+                db.set_progress_handler(None, 0)
+                store.close()
+                self.assertEqual(len(page["items"]), 50)
+                return work[0]
+        self.assertLess(steps(1600), 3 * steps(800))
+
+
 class AdminServiceTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -150,8 +175,86 @@ class AdminServiceTests(unittest.TestCase):
         for name, value in admin.SECURITY_HEADERS.items():
             self.assertEqual(headers[name], value)
 
+    def test_overview_cost_windows_and_local_health(self):
+        cookie = self.cookie()
+        week = 7 * 86400
+        for age in (0, week, week + 1, 2 * week, 2 * week + 1):
+            self.add_run(created_at=self.now - age, provider="codex", model="gpt-6.3-astra", tokens_in=1000000, model_calls=1)
+        self.add_run(created_at=self.now - week - 1, provider="other", model="unpriced", tokens_in=7, model_calls=1)
+        self.add_run(created_at=self.now - 3 * week, provider="other", model="historic", tokens_in=4, model_calls=1)
+        self.add_run(created_at=self.now, provider="other", model="zero-model")
+        self.enterContext(patch.object(admin, "GD2_USAGE_PATH", None))
+        settings = admin.price_settings.Settings()
+        def helper(op, args):
+            if op == "prices":
+                return dict(events=[], revision=settings.revision)
+            if op == "price_models":
+                return dict(choices=[dict(model="unused")])
+            if op == "status":
+                return dict(bot=dict(state="running", pid=23, instance=None), previous={}, model=None,
+                            active_job=None, write_ready=True)
+            raise AssertionError(op)
+
+        self.server.secret_client = helper
+        feed = dict(checked=self.now, sources={"LiteLLM": {"gpt-6.3-astra": ["openai", 1, 2, 3]}})
+        self.enterContext(patch.object(admin.model_prices, "read", return_value=feed))
+        self.enterContext(patch.object(admin.vendor_quota, "view", return_value={
+            "abc": dict(state="ok", windows=[dict(used=35, resets=100), dict(used=95, resets=200)]),
+            "def": dict(state="login", windows=[])}))
+        self.enterContext(patch.object(admin.vendor_quota, "ask", side_effect=AssertionError("network")))
+        self.enterContext(patch.object(admin.codex_quota, "ask", side_effect=AssertionError("network")))
+        code, headers, raw = self.request("/api/overview", cookie=cookie)
+        self.assertEqual(code, 200)
+        data = json.loads(raw)
+        self.assert_headers(headers)
+        self.assertEqual(data["bot"], "running")
+        self.assertEqual(data["last_message"], 1735689600)
+        self.assertNotIn(SCRIPT, str(data))
+        self.assertIn("keys", data["missing"])
+        self.assertIsNone(data["keys"])
+        self.assertEqual(data["quota"]["lowest"], dict(name="abc", kind="vendor", left=5, resets=200))
+        self.assertEqual(data["quota"]["failed"], [dict(name="def", kind="vendor")])
+        self.assertEqual(data["costs"]["current"], dict(turns=3, total=16, unknown=0))
+        self.assertEqual(data["costs"]["previous"], dict(turns=3, total=None, unknown=1))
+        self.assertEqual(set(data["prices"]["unpriced"]), {"unpriced", "historic"})
+        self.assertEqual(data["prices"]["proposals"], ["gpt-6.3-astra"])
+        self.add_run(provider="other", model="unpriced", tokens_out=5, model_calls=1)
+        again = json.loads(self.request("/api/overview", cookie=cookie)[2])
+        self.assertIsNone(again["costs"]["current"]["total"])
+        self.assertEqual(again["costs"]["current"]["unknown"], 1)
+
+    def test_overview_bad_quota_is_isolated_from_bot_and_failed_checks(self):
+        cookie = self.cookie()
+        self.server.secret_client = lambda op, args: {"bot": {"state": "stopped"}, "codex_accounts": {"bad": SCRIPT}}
+        self.server.vendor_client = Mock(return_value=dict(job=dict(phase="failed", vendor="abc", account=SCRIPT)))
+        self.enterContext(patch.object(admin, "_models_enabled", return_value=True))
+        self.enterContext(patch.object(admin.vendor_connect, "SOCKET", self.db_path))
+        self.enterContext(patch.object(admin.microbig_models, "view", return_value={
+            "check": {"state": "failed", "model": "example", "at": 42, "selected": SCRIPT}}))
+        code, _, raw = self.request("/api/overview", cookie=cookie)
+        self.assertEqual(code, 200)
+        data = json.loads(raw)
+        self.assertIsNone(data["quota"])
+        self.assertIn("quota", data["missing"])
+        self.assertEqual(data["bot"], "stopped")
+        self.assertEqual(data["checks"], [{"name": "example", "at": 42}])
+        self.assertEqual(data["vendors"], ["abc"])
+        self.server.vendor_client.assert_called_once_with("status", {})
+        self.assertNotIn(SCRIPT, str(data))
+
+    def test_overview_expiration_cutoff_and_no_credentials(self):
+        store = Mock()
+        stamp = datetime(2026, 12, 1, 12).timestamp()
+        store.status.return_value = [
+            dict(name=str(day), description="key", state="ok", expires_at=day, value=SECRET_SENTINEL)
+            for day in ("2026-11-30", "2026-12-01", "2026-12-15", "2026-12-16", None)]
+        rows = admin._overview_keys(SimpleNamespace(secret_store=store, required_secrets=()), stamp)
+        self.assertEqual([row["days"] for row in rows], [-1, 0, 14])
+        self.assertNotIn(SECRET_SENTINEL, str(rows))
+        self.assertTrue(store.status.call_args.kwargs["metadata_only"])
+
     def test_auth_login_logout_expiry_and_security_headers(self):
-        for path in ("/api/me", "/api/runs", "/api/runs/1", "/api/stream", "/api/unknown"):
+        for path in ("/api/me", "/api/messages", "/api/runs/1", "/api/stream", "/api/unknown"):
             status, headers, body = self.request(path)
             self.assertEqual((status, json.loads(body)), (401, {"error": "unauthorized"}))
             self.assert_headers(headers)
@@ -174,10 +277,10 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(self.request("/api/me", cookie=cookie)[0], 401)
 
     def test_batch_endpoints_are_authenticated_and_resolve_exact_sources(self):
-        for path in ("/api/batches", "/api/batches/old", "/api/rounds/1"):
+        for path in ("/api/messages", "/api/batches/old", "/api/rounds/1"):
             self.assertEqual(401, self.request(path)[0])
         cookie = self.cookie()
-        self.assertEqual({"batches": []}, json.loads(self.request("/api/batches", cookie=cookie)[2]))
+        self.assertEqual({"items": [], "next_before": None}, json.loads(self.request("/api/messages", cookie=cookie)[2]))
         self.assertEqual(404, self.request("/api/batches/old", cookie=cookie)[0])
 
         collection_log.init_store(self.db, recover_pending=False)
@@ -191,10 +294,10 @@ class AdminServiceTests(unittest.TestCase):
             (?, 2, '2025-01-01T00:00:00+00:00', 'Other', 'No run', 'queued', NULL, NULL)""", (CHAT,))
         self.db.execute("INSERT INTO collection_batch_messages VALUES ('a/b', 2, 1)")
         before = self.db.total_changes
-        listing = json.loads(self.request("/api/batches", cookie=cookie)[2])
-        self.assertEqual(["a/b", "newer"], [row["batch_id"] for row in listing["batches"]])
-        self.assertEqual(2, listing["batches"][0]["message_count"])
-        first_row, second_row = listing["batches"]
+        listing = json.loads(self.request("/api/messages", cookie=cookie)[2])
+        self.assertEqual(["newer", "a/b"], [row["batch_id"] for row in listing["items"]])
+        self.assertEqual(2, listing["items"][1]["message_count"])
+        second_row, first_row = listing["items"]
         self.assertEqual(("Sender", "<script>alert('hello')</script>", {"created": 1, "queued": 1}, [42]), tuple(first_row[key] for key in ("sender", "preview", "results", "tickets")))
         self.assertEqual((None, "", {}, []), tuple(second_row[key] for key in ("sender", "preview", "results", "tickets")))
         detail = json.loads(self.request("/api/batches/a%2Fb", cookie=cookie)[2])
@@ -231,18 +334,109 @@ class AdminServiceTests(unittest.TestCase):
                          for k in ("chat_id", "message_id", "input_ref", "issue_url")))
         self.assertEqual(after_writes, self.db_path.stat().st_mtime_ns)
 
-    def test_batch_listing_keeps_all_active_and_caps_recent_history(self):
+    def test_messages_join_exact_sources_and_search_every_member_before_paging(self):
+        cookie = self.cookie()
+        collection_log.init_store(self.db, recover_pending=False)
+        classification_log.init_store(self.db)
+        self.db.execute("INSERT INTO collection_batches VALUES ('a/b', ?, 'Nhóm A', ?, 'finished')", (CHAT, NOW - 30))
+        self.db.executemany("INSERT INTO collection_batch_messages VALUES ('a/b',?,?)", [(1, 0), (2, 1)])
+        self.db.execute("INSERT INTO messages VALUES (?,2,'2026-12-01','Đặng Tú',?,'issue',?,NULL)",
+                        (CHAT, "x" * 400 + " Thiếu hóa đơn %", URL.replace("42", "92")))
+        linked = self.add_run(id_space="topic_ref", message_ids="[90]", model="sample", error_class=None)
+        self.db.execute("INSERT INTO classification_run_sources VALUES (?,0,90,?,2)", (linked, CHAT))
+        orphan = self.add_run(chat_id=-15, message_ids="[2]", final_state="CHAT", error_class=None)
+        self.db.execute("INSERT INTO classification_run_sources VALUES (?,0,2,-15,2)", (orphan,))
+        self.add_run(created_at=NOW-90000, message_ids="[]", final_state="FUTURE", error_class=None)
+        def page(query=""):
+            status, _, body = self.request("/api/messages?" + query, cookie=cookie)
+            self.assertEqual(status, 200, body)
+            return json.loads(body)
+        result = page("limit=1&groups=1")
+        self.assertEqual(result["items"][0]["run_id"], orphan)
+        self.assertEqual({g["chat_id"] for g in result["groups"]}, {CHAT, -15})
+        self.assertEqual(page("before=" + result["next_before"])["items"][0]["batch_id"], "a/b")
+        self.assertEqual(len(page()["items"]), 3)
+        self.assertEqual(page()["items"][2]["outcome"], "FUTURE")
+        self.assertEqual(len(page("days=1")["items"]), 2)
+        for query in ("q=dang+tu", "q=thieu+hoa+don", "q=%2392", "q=%25", "q=a%2Fb", "result=issue",
+                      "model=SAM&chat=" + str(CHAT), "q=nhom+a&days=1"):
+            with self.subTest(query=query):
+                item, = page(query)["items"]
+                self.assertEqual(item["batch_id"], "a/b")
+                self.assertNotIn("Thiếu", item["preview"])
+        self.assertEqual(page("q=dang&chat=-15")["items"], [])
+        self.assertEqual(json.loads(self.request(f"/api/runs/{linked}", cookie=cookie)[2])["batch_id"], "a/b")
+        for query in ("before=@@", "before=A", "q=" + "a" * 129, "limit=0", "chat=x", "days=-1", "project=1&project=2"):
+            self.assertEqual(self.request("/api/messages?" + query, cookie=cookie)[0], 400, query)
+
+    def test_reply_requires_a_sent_receipt_even_when_a_draft_is_saved(self):
+        cookie = self.cookie()
+        self.db.execute("CREATE TABLE group_notices(chat_id,message_id,status,notice_message_id)")
+        self.db.execute("INSERT INTO group_notices VALUES (?,1,'reserved',NULL)", (CHAT,))
+        self.db.execute("UPDATE messages SET decision='chat', issue_url=NULL")
+        run = self.add_run(final_state="STATUS", error_class=None)
+        def replies():
+            return json.loads(self.request("/api/messages?result=reply", cookie=cookie)[2])["items"]
+        self.assertEqual(replies(), [])
+        self.db.execute("UPDATE group_notices SET status='sent',notice_message_id=88")
+        self.assertEqual(replies()[0]["run_id"], run)
+        self.assertEqual(json.loads(self.request(f"/api/runs/{run}", cookie=cookie)[2])["inputs"][0]["reply_id"], 88)
+
+    def test_search_matches_earlier_inputs_of_a_standalone_thread_without_duplicate_rows(self):
+        cookie = self.cookie()
+        classification_log.init_store(self.db)
+        self.db.execute("INSERT INTO messages VALUES (?,2,'2026-12-01','B','Second','chat',NULL,NULL)", (CHAT,))
+        first = self.add_run(error_class=None)
+        last = self.add_run(log_thread_id=first, message_ids="[2]", error_class=None)
+        for query in ("q=sender", "q=second"):
+            response = self.request("/api/messages?" + query, cookie=cookie)
+            self.assertEqual(response[0], 200)
+            row, = json.loads(response[2])["items"]
+            self.assertEqual((row["run_id"], row["latest_run_id"]), (first, last))
+
+    def test_reply_text_needs_the_saved_body_and_an_unambiguous_sent_receipt(self):
+        cookie = self.cookie()
+        self.db.executescript("""
+            CREATE TABLE rules_sources(topic_id,ref,chat_id,message_id);
+            CREATE TABLE rules_notices(topic_id,sequence,status,notice_id);
+            CREATE TABLE rules_readonly_notices(chat_id,message_id,body,body_hash);
+            INSERT INTO rules_notices VALUES ('topic',1,'reserved',NULL);
+            UPDATE messages SET issue_url=NULL,decision='chat';
+        """)
+        body = "Đã tiếp nhận yêu cầu."
+        self.db.execute("INSERT INTO rules_sources VALUES ('topic',1,?,1)", (CHAT,))
+        self.db.execute("INSERT INTO rules_readonly_notices VALUES (?,1,?,?)",
+                        (CHAT, body, hashlib.sha256(body.encode()).hexdigest()))
+        run = self.add_run(final_state="STATUS", error_class=None)
+        def message():
+            return json.loads(self.request(f"/api/runs/{run}", cookie=cookie)[2])["inputs"][0]
+        self.assertNotIn("reply_text", message())
+        self.db.execute("UPDATE rules_notices SET status='sent',notice_id=91")
+        self.assertEqual(message()["reply_text"], body)
+        self.db.execute("UPDATE rules_readonly_notices SET body='another draft'")
+        self.assertNotIn("reply_text", message())
+        self.db.execute("UPDATE rules_readonly_notices SET body=?", (body,))
+        self.db.execute("INSERT INTO rules_notices VALUES ('topic',2,'sent',92)")
+        self.assertNotIn("reply_text", message())
+
+    def test_message_pages_include_open_and_finished_in_time_order(self):
         cookie = self.cookie()
         collection_log.init_store(self.db, recover_pending=False)
         self.db.executemany("INSERT INTO collection_batches VALUES (?, ?, NULL, ?, ?)", [
             (f"{status}-{index}", CHAT, NOW + index, status)
             for status in ("collecting", "finished") for index in range(admin.PAGE_SIZE + 2)
         ])
-        rows = json.loads(self.request("/api/batches", cookie=cookie)[2])["batches"]
-        self.assertEqual([
-            *(f"collecting-{i}" for i in range(admin.PAGE_SIZE + 1, -1, -1)),
-            *(f"finished-{i}" for i in range(admin.PAGE_SIZE + 1, 1, -1)),
-        ], [row["batch_id"] for row in rows])
+        seen, cursor = [], ""
+        while True:
+            page = json.loads(self.request("/api/messages?before=" + cursor, cookie=cookie)[2])
+            self.assertLessEqual(len(page["items"]), admin.PAGE_SIZE)
+            seen.extend(row["batch_id"] for row in page["items"])
+            cursor = page["next_before"]
+            if not cursor:
+                break
+            self.assertLess(len(seen), 105)
+        self.assertEqual(seen, [f"{status}-{i}" for i in range(admin.PAGE_SIZE + 1, -1, -1)
+                                for status in ("finished", "collecting")])
 
     def test_lockout_is_per_ip_and_expires_after_ten_minutes(self):
         for _ in range(4):
@@ -506,7 +700,7 @@ class AdminServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
                 db.execute("DELETE FROM classification_runs")
         cookie = self.cookie()
-        self.assertEqual(self.request("/api/runs", cookie=cookie)[0], 200)
+        self.assertEqual(self.request("/api/messages", cookie=cookie)[0], 200)
         self.assertEqual(self.request(f"/api/runs/{run_id}", cookie=cookie)[0], 200)
         self.assertEqual(before, self.db_path.stat().st_mtime_ns)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM classification_runs").fetchone()[0], 1)
@@ -516,7 +710,7 @@ class AdminServiceTests(unittest.TestCase):
         cookie = self.cookie()
         self.db.execute("BEGIN EXCLUSIVE")
         try:
-            for path in ("/api/runs", "/api/runs/1", "/api/stream"):
+            for path in ("/api/messages", "/api/runs/1", "/api/stream"):
                 with self.subTest(path=path):
                     start = time.monotonic()
                     status, headers, body = self.request(path, cookie=cookie)
@@ -563,7 +757,7 @@ class AdminServiceTests(unittest.TestCase):
             try:
                 self.assertTrue(polled_during_writes.wait(2), "SSE did not poll during writes")
                 for _ in range(20):
-                    for path in ("/api/runs", f"/api/runs/{run_id}"):
+                    for path in ("/api/messages", f"/api/runs/{run_id}"):
                         self.assertIn(self.request(path, cookie=cookie)[0], (200, 503))
             finally:
                 response.close()
@@ -583,17 +777,17 @@ class AdminServiceTests(unittest.TestCase):
         cookie = self.cookie()
 
         def results(query):
-            status, _, body = self.request("/api/runs?" + query, cookie=cookie)
+            status, _, body = self.request("/api/messages?" + query, cookie=cookie)
             self.assertEqual(status, 200)
             return json.loads(body)
 
         page = results("limit=2")
-        self.assertEqual([row["run_id"] for row in page["runs"]], [fourth, third])
-        self.assertEqual(page["next_before"], third)
-        page = results(f"limit=2&before={third}")
-        self.assertEqual([row["run_id"] for row in page["runs"]], [second, first])
+        self.assertEqual([row["run_id"] for row in page["items"]], [fourth, third])
+        self.assertTrue(page["next_before"])
+        page = results("limit=2&before=" + page["next_before"])
+        self.assertEqual([row["run_id"] for row in page["items"]], [second, first])
         self.assertIsNone(page["next_before"])
-        self.assertTrue(page["runs"][1]["in_progress"])
+        self.assertTrue(page["items"][1]["in_progress"])
         for query, expected in (
             ("state=READY", [fourth, third, second]),
             ("model=gPt", [fourth, third]),
@@ -603,7 +797,7 @@ class AdminServiceTests(unittest.TestCase):
             ("model=%25", []),
         ):
             with self.subTest(query=query):
-                self.assertEqual([row["run_id"] for row in results(query)["runs"]], expected)
+                self.assertEqual([row["run_id"] for row in results(query)["items"]], expected)
 
     def test_detail_old_schema_and_plain_json_message_text(self):
         run_id = self.add_run(proposal_json='[{"intent":"bug"}]', outcomes_json='[{"final_state":"READY"}]')
@@ -793,9 +987,9 @@ class AdminCodeReproTraceTests(unittest.TestCase):
         return opened
 
     def listed(self):
-        status, _, body = self.request("/api/runs", cookie=self.cookie())
+        status, _, body = self.request("/api/messages", cookie=self.cookie())
         self.assertEqual(status, 200)
-        return json.loads(body)["runs"]
+        return json.loads(body)["items"]
 
     def test_job_attempts_list_as_one_own_thread_that_is_never_joined_to_intake(self):
         with self.store.connection:

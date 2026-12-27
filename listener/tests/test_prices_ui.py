@@ -13,6 +13,7 @@ def mock():
     apply(settings, plan())
     usage = [turn(model="gpt-6.1-sol", tokens_in=73600000), turn(model="gemini-3.8-flash")]
     usage.extend([turn(model="gemini-4-neon", provider="antigravity")] * 12)
+    usage.extend([turn(model="gemini-xenon", provider="antigravity")] * 12)
     data = prices.summarize(settings, usage, set(), "2026-12", NOW, feed_data())
     data.update(writable=True, now=NOW, csrf_token="a" * 64)
     return (ui.CODEX_HTTP + ui.CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;"
@@ -20,13 +21,13 @@ def mock():
             + "const priceData = " + json.dumps(data) + ";" + PRICE_HTTP)
 
 
-def cost_mock():
+def cost_mock(proposals=()):
     """Use the same project overview as the costs page, with a missing price in this period."""
     reports = ui.OVERVIEW_HTTP.replace("return { missing, summary: { ...total, stage,",
         'return { missing, missing_prices: {"gemini-4-neon":12}, can_manage_prices:true, summary: { ...total, stage,')
     reports = reports.replace("unknown_model_turns: 0, avg_cost_per_model_turn", "unknown_model_turns: 12, avg_cost_per_model_turn")
     return (ui.ANSWER_HTTP + ui.BOARD_HTTP + reports + "const priceData = " +
-            json.dumps({"writable": True, "table": [], "plans": [], "totals": [], "proposals": [], "failed": [],
+            json.dumps({"writable": True, "csrf_token": "a" * 64, "table": [], "plans": [], "totals": [], "proposals": list(proposals), "failed": [],
                         "month": "2026-12", "missing": {"gemini-4-neon": 12}}) + ";" + PRICE_HTTP)
 
 
@@ -67,7 +68,8 @@ FLOW = r"""
     await wait(() => el("prices-proposals").children.length);
     el("prices-jump").click();
     check(document.querySelectorAll(".price-offer").length === 2, "offers");
-    check(el("prices-missing").textContent.includes("12 lượt"), "missing");
+    check(el("prices-missing").textContent.includes("gemini-xenon12 lượt") && !el("prices-missing").textContent.includes("gemini-4-neon"), "missing");
+    check([...document.querySelectorAll(".price-offer")].some(row => row.textContent.includes("gemini-4-neon") && row.textContent.includes("12 lượt")), "one place");
     check(el("plans-summary").textContent.includes("$124"), "plans");
     fit();
     const sources = document.querySelector(".price-sources");
@@ -95,8 +97,8 @@ FLOW = r"""
         && head.top - grid.closest("#secrets-dashboard").getBoundingClientRect().top < 2 && head.bottom <= history.getBoundingClientRect().top
         && document.elementFromPoint(head.left + 30, head.top + 10)?.closest(".price-head"), "visible sticky headings " + head.top);
     }
-    click("Nhập giá · gemini-4-neon");
-    check(el("price-model").value === "gemini-4-neon" && el("price-fill").checked, "manual form");
+    click("Nhập giá · gemini-xenon");
+    check(el("price-model").value === "gemini-xenon" && el("price-fill").checked, "manual form");
     [3,.15,15].forEach((v, i) => el("price-rate-" + i).value = v);
     await new Promise(r => setTimeout(r, 500));
     fit();
@@ -153,16 +155,32 @@ class PriceUiTests(unittest.TestCase):
   try {
     await wait(() => el("costs-prices").querySelector("button"));
     if (!el("costs-status").textContent.includes("Tạm tính") || !el("costs-prices").innerText.includes("12 lượt")) throw new Error("missing");
-    el("costs-prices").querySelector("button").click();
+    if (priceData.proposals.length) {
+      await wait(() => el("costs-offers").querySelector(".price-offer"));
+      if (!el("costs-offers").textContent.includes("12 lượt") || !el("costs-missing").hidden) throw new Error("one place");
+      if (document.documentElement.scrollWidth > innerWidth) throw new Error("overflow");
+      el("costs-offers").querySelector('[aria-label="Duyệt · gemini-4-neon"]').click();
+      await wait(() => !el("price-review").hidden);
+      if (!el("price-summary").textContent.includes("3 / 0.15 / 15")) throw new Error("summary");
+      el("price-confirm").click();
+      el("price-password").value = "ok";
+      el("price-submit").click();
+      await wait(() => sentPrices.length === 1 && !el("price-dialog").open);
+      if (sentPrices[0].change.prices.join() !== "3,0.15,15" || !sentPrices[0].change.fill) throw new Error("approval");
+      document.title = "COST_PRICE_PASS";
+      return;
+    }
+    el("costs-missing").querySelector("button").click();
     await wait(() => el("price-dialog").open);
     if (el("price-model").value !== "gemini-4-neon" || !el("price-fill").checked) throw new Error("form");
     document.title = "COST_PRICE_PASS";
   } catch (e) { document.title = "COST_FAIL " + e.message + " " + priceErrors.join(); }
 })();
 """
-        for width in (360, 390, 1366, 1920):
+        offer = prices.proposal(prices.Settings(), prices.Settings().catalog(), "gemini-4-neon", feed_data(), NOW)
+        for width, offers in ((360, [offer]), (390, []), (1366, [offer]), (1920, [])):
             with self.subTest(width=width):
-                self.assertEqual(ui.AdminStaticTests().headless_title(width, cost_mock(), flow, "costs"), "COST_PRICE_PASS")
+                self.assertEqual(ui.AdminStaticTests().headless_title(width, cost_mock(offers), flow, "costs"), "COST_PRICE_PASS")
 
     def test_price_page(self):
         for width in (360, 390, 1366, 1920):

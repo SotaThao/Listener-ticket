@@ -14,6 +14,9 @@ class AdminDecideTests(unittest.TestCase):
         self.db.row_factory = sqlite3.Row
         self.db.executescript(fixtures.BASE_SCHEMA)
 
+    def page(self, query, now):
+        return admin._message_page([admin.MAIN], [(admin.MAIN, self.db)], query, now)
+
     def add_columns(self):
         self.db.execute("ALTER TABLE classification_runs ADD COLUMN code_precheck_json TEXT")
         self.db.execute("ALTER TABLE classification_runs ADD COLUMN log_thread_id INTEGER")
@@ -43,14 +46,14 @@ class AdminDecideTests(unittest.TestCase):
                               phase=PHASE_DECIDE, decision_rule="R7", code_precheck_json=json.dumps(handoff),
                               outcomes_json=json.dumps([dict(rule="R7", rule_text=assistant_text)]))
 
-        runs = admin._runs(self.db, "", fixtures.NOW + 60)["runs"]
+        runs = self.page("", fixtures.NOW + 60)["items"]
         self.assertEqual(len(runs), 1)
         run, = runs
         self.assertEqual((run["run_id"], run["latest_run_id"], run["round_count"], run["message_count"]),
                          (first, second, 2, 2))
         self.assertEqual((run["updated_at"], run["ticket_ref"], run["decided_by"]),
                          (fixtures.NOW + 60, "#42", "Trợ lý"))
-        self.assertEqual(admin._runs(self.db, f"before={second}", fixtures.NOW + 60)["runs"], [])
+        self.assertIsNone(self.page("limit=1", fixtures.NOW + 60)["next_before"])
 
         result = admin._format_detail(admin._detail(self.db, first, fixtures.NOW + 60))
         a, b = [round["run"] for round in result["rounds"]]
@@ -74,7 +77,7 @@ class AdminDecideTests(unittest.TestCase):
             for index in range(2, 61)
         ]
         now = fixtures.NOW + 60
-        summary, = admin._runs(self.db, "", now)["runs"]
+        summary, = self.page("", now)["items"]
         self.assertEqual((summary["round_count"], summary["message_count"], summary["updated_at"],
                           summary["ticket_ref"]), (60, 60, now, "#42"))
         detail = admin._format_detail(admin._detail(self.db, first, now))
@@ -82,11 +85,11 @@ class AdminDecideTests(unittest.TestCase):
         self.assertEqual([item["run"]["run_id"] for item in detail["rounds"]], rounds[-50:])
         self.assertEqual(detail["run"]["run_id"], rounds[-1])
         for _ in range(admin.PAGE_SIZE):
-            self.add_run()
-        page = admin._runs(self.db, "limit=200", now)
-        self.assertEqual(len(page["runs"]), admin.PAGE_SIZE)
-        self.assertEqual([run["run_id"] for run in admin._runs(
-            self.db, f"before={page['next_before']}", now)["runs"]], [first])
+            self.add_run(created_at=now + 1)
+        page = self.page("limit=200", now)
+        self.assertEqual(len(page["items"]), admin.PAGE_SIZE)
+        self.assertEqual([run["run_id"] for run in self.page(
+            f"before={page['next_before']}", now)["items"]], [first])
 
     def test_unthreaded_live_retries_share_a_timeline_without_rewriting_history(self):
         self.add_columns()
@@ -99,10 +102,10 @@ class AdminDecideTests(unittest.TestCase):
         changes = self.db.total_changes
         event, = admin._Handler._poll(None, self.db, 84, known, fixtures.NOW)[0]
         self.assertEqual((event[0], event[1]["run_id"], event[2]), ("run.updated", first, last))
-        row, = admin._runs(self.db, "", fixtures.NOW)["runs"]
+        row, = self.page("", fixtures.NOW)["items"]
         self.assertEqual((row["run_id"], row["latest_run_id"], row["message_count"], row["round_count"]),
                          (first, last, 1, 85))
-        self.assertEqual(admin._runs(self.db, f"before={last}", fixtures.NOW)["runs"], [])
+        self.assertIsNone(self.page("limit=1", fixtures.NOW)["next_before"])
         detail = admin._format_detail(admin._detail(self.db, first, fixtures.NOW))
         self.assertTrue(detail["truncated"])
         self.assertEqual([r["round_index"] for r in detail["rounds"]], list(range(36, 86)))
@@ -120,14 +123,14 @@ class AdminDecideTests(unittest.TestCase):
             dict(batch_fingerprint=""), dict(batch_fingerprint=""))]
         self.add_run(**dict(values, log_thread_id=other[-1]))
         self.add_run(**dict(values, phase="assistant_live"))
-        rows = admin._runs(self.db, "", fixtures.NOW)["runs"]
+        rows = self.page("", fixtures.NOW)["items"]
         self.assertEqual({row["run_id"] for row in rows}, {first, *other})
         self.assertEqual(rows[0]["round_count"], 2)
 
     def test_old_database_uses_one_round_per_thread(self):
         code = self.add_run(decision_rule="F3")
         assistant = self.add_run(phase="assistant_shadow")
-        latest, previous = admin._runs(self.db, "", fixtures.NOW)["runs"]
+        latest, previous = self.page("", fixtures.NOW)["items"]
         self.assertEqual((latest["run_id"], latest["round_count"], latest["decided_by"]), (assistant, 1, "Trợ lý"))
         self.assertEqual((previous["run_id"], previous["round_count"], previous["decided_by"]), (code, 1, "Code"))
         result = admin._format_detail(admin._detail(self.db, code, fixtures.NOW))
@@ -146,7 +149,7 @@ class AdminDecideTests(unittest.TestCase):
         self.assertEqual((event, summary["run_id"], cursor), ("run.updated", first, follow_up))
         self.assertEqual(summary["round_count"], 2)
         self.assertEqual(admin._Handler._poll(None, self.db, cursor, known, fixtures.NOW)[0], [])
-        self.assertEqual([row["run_id"] for row in admin._runs(self.db, "", fixtures.NOW)["runs"]],
+        self.assertEqual([row["run_id"] for row in self.page("", fixtures.NOW)["items"]],
                          [first, unrelated])
 
 
