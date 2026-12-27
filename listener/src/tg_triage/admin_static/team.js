@@ -5,7 +5,7 @@ window.agentTeam = parts => {
   const { $, element, setText, setStatus, reconcileRows, request, renderStepper, renderTrace, deliveryButton, deliveryTag, deliveryCardBlock,
     pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active, onlyAgentTeam = () => false } = parts;
   const POLL = 5000;
-  const main = $("team-dashboard"), body = $("team-body");
+  const main = $("team-dashboard"), body = $("team-body"), stepBox = $("team-step");
   const labels = ["Làm rõ", "Tái hiện", "Đề xuất", "Duyệt", "Sửa", "Kiểm", "Merge", "Kiểm trang", "Xong"];
   const at = { "dang-lam-ro": 0, "cho-khach": 0, "dang-tai-hien": 1, "dang-de-xuat": 2, "cho-duyet": 3, "san-sang": 4, "dang-lam": 4, "dang-chuyen": 4,
     "dang-kiem": 5, "dang-giao": 5, "cho-merge": 6, "da-trien-khai": 7, "hoan-thanh": 9 };
@@ -24,7 +24,7 @@ window.agentTeam = parts => {
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
   let data = null, ticket = null, numbers = null, install = null, guide = null, ghNotice = null, tgNotice = null, reportLink = null, projNotice = null, sysNotice = null;
   let pendingReqs = new Map(); // id -> action label for requests that exceeded 15s
-  let listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
+  let listKey = "", bodyKey = "", stepKey = "", drawn = null, timer = 0, asked = 0, shown = false;
 
   const chosen = () => Number(/^#agent-team\/([1-9]\d{0,9})$/.exec(location.hash)?.[1]) || null;
   const when = iso => new Date(iso).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
@@ -46,7 +46,7 @@ window.agentTeam = parts => {
           sysNotice = reply.result.thong_bao || "Đang làm, kết quả sẽ hiện trên trang.";
         }
         spec.done?.(reply);
-        void load();
+        void load().then(() => { if (spec.show && shown) jumpTo(spec.show); });
         return "";
       },
       send: async password => {
@@ -334,6 +334,7 @@ window.agentTeam = parts => {
       action: "bao-cao-chon",
       title: "Chọn nơi nhận báo cáo",
       ok: "Tạo liên kết",
+      show: "team-card-telegram", // where the link is
       body: [
         line("Máy chủ tạo một liên kết dùng một lần (hết hạn sau 15 phút). Mở liên kết trên điện thoại và bấm Start để xác nhận."),
         conns.length > 1 ? dialogField("Gửi qua kết nối", select) : conns.length === 1 ? line("Bot gửi báo cáo: " + conns[0].ten + " (@" + conns[0].ten_bot + ").") : line("Cần kiểm tra kết nối Telegram trước khi chọn nơi nhận báo cáo."),
@@ -935,7 +936,7 @@ window.agentTeam = parts => {
     over.append(box, " Thay máy cũ cùng tên (máy đã cài lại)");
     queueMicrotask(() => wrapControl(system));
     let wanted;
-    decide({ id: null, action: "may-them", title: "Thêm máy", ok: "Tạo lệnh cài", body: [line("Lệnh cài dùng một lần, trong 15 phút, cho một máy. Máy mới chưa nhận việc cho đến khi bạn duyệt."), dialogField("Tên máy", name), dialogField("Hệ điều hành", system), over],
+    decide({ id: null, action: "may-them", title: "Thêm máy", ok: "Tạo lệnh cài", show: "team-card-machines", body: [line("Lệnh cài dùng một lần, trong 15 phút, cho một máy. Máy mới chưa nhận việc cho đến khi bạn duyệt."), dialogField("Tên máy", name), dialogField("Hệ điều hành", system), over],
       payload: () => (wanted = { ten: fieldValue("name").trim(), he: fieldValue("system"), thay: box.checked }),
       done: reply => { install = { ten: wanted.ten, lenh: reply.install.lenh, old: data }; void openGuide(wanted.he, wanted.ten); } });
   }
@@ -1036,11 +1037,46 @@ window.agentTeam = parts => {
   // --- github -------------------------------------------------------------------
   const GH_CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 
+  const signingIn = () => ["khoi-tao", "cho"].includes(data?.github?.dang_nhap?.trang_thai);
+  const stopGitHub = () => decide({ id: null, action: "gh-huy", title: "Hủy kết nối GitHub", ok: "Hủy kết nối", body: [line("Dừng phiên đăng nhập GitHub đang chờ xác nhận.")], done: () => { ghNotice = null; } });
+
+  /** The sign-in as it is now: the same words on the card and in the box that follows it. */
+  function loginSteps(login) {
+    if (login?.trang_thai === "khoi-tao") return ["Đang tạo mã đăng nhập GitHub…"];
+    if (login?.trang_thai === "cho" && GH_CODE.test(login.ma || "")) {
+      const left = login.het_han ? Math.max(1, Math.ceil((login.het_han - Date.now()) / 60000)) : 15, openLine = element("p", "");
+      openLine.append("Mở ", externalLink(data.github.trang_ma), " và nhập mã trên (còn khoảng " + left + " phút). Trang sẽ tự cập nhật khi xong.");
+      return ["Mã đăng nhập GitHub (dùng một lần)", secretCommand(login.ma), openLine];
+    }
+    if (login?.trang_thai === "xong" && login.ten) return ["Kết nối GitHub gần nhất", line("Đã kết nối @" + login.ten + "." + (login.du_an_ghi?.length ? " Có quyền ghi: " + login.du_an_ghi.map(projectName).join(", ") + "." : ""))];
+    if (login?.trang_thai === "loi" || login?.trang_thai === "huy") return ["Kết nối GitHub gần nhất", line(login.loi || "Đã hủy kết nối GitHub.")];
+    return null;
+  }
+
+  /** The code must be in front of the Owner: the button is also in the setup list, far above the card that has it. */
+  function paintStep() {
+    if (!stepBox.open) return;
+    const login = data?.github?.dang_nhap, key = JSON.stringify([login, login?.het_han && Math.ceil((login.het_han - Date.now()) / 60000)]);
+    if (key === stepKey) return;
+    stepKey = key;
+    $("team-step-body").replaceChildren(part(...(loginSteps(login) || ["Đang chờ máy chủ trả lời…"])));
+    $("team-step-cancel").hidden = !signingIn();
+  }
+  function openStep() {
+    stepKey = "";
+    setText($("team-step-title"), "Đăng nhập GitHub");
+    if (!stepBox.open) stepBox.showModal();
+    paintStep();
+    $("team-step-title").focus({ preventScroll: true });
+  }
+
   function connectGitHub() {
+    if (signingIn()) return openStep(); // the code that waits, not a second one
     const tokenInput = textInput("gh-token", "", false);
     tokenInput.type = "password";
     tokenInput.autocomplete = "off";
     tokenInput.maxLength = 400;
+    let wantsCode = false;
     const alt = element("details");
     alt.append(element("summary", "agent-note", "Hoặc dán khóa giới hạn quyền (fine-grained token)"),
       line("Chỉ dùng khi bạn muốn cấp quyền hẹp cho vài kho mã. Nếu bỏ trống, hệ thống sẽ tạo mã đăng nhập qua trình duyệt."),
@@ -1055,15 +1091,18 @@ window.agentTeam = parts => {
         line("Một tài khoản dùng được cho mọi dự án mà tài khoản đó có quyền ghi. Thêm tài khoản mới không thay tài khoản cũ."),
         alt,
       ],
-      payload: () => { const khoa = fieldValue("gh-token").trim(); return khoa ? { khoa } : {}; },
+      payload: () => { const khoa = fieldValue("gh-token").trim(); wantsCode = !khoa; return khoa ? { khoa } : {}; },
       clearSecret: () => { tokenInput.value = ""; },
       done: reply => {
         const res = reply?.result;
         if (res?.loai === "pat" && res.ten) {
           ghNotice = { text: "Đã lưu khóa của @" + res.ten + (res.du_an_ghi?.length ? ". Có quyền ghi: " + res.du_an_ghi.map(projectName).join(", ") + "." : ".") + (res.ghi_chu ? " " + res.ghi_chu : "") };
-        } else if (!res?.dang_lam) {
-          ghNotice = null;
+          return;
         }
+        if (!wantsCode) return;
+        ghNotice = null;
+        data.github.dang_nhap = res?.trang_thai ? res : { trang_thai: "khoi-tao" }; // until the next answer of the server
+        openStep();
       },
     });
   }
@@ -1073,22 +1112,7 @@ window.agentTeam = parts => {
     const login = gh.dang_nhap;
     const actions = element("div", "delivery-actions team-choices");
     actions.append(deliveryButton("Kết nối GitHub", "", connectGitHub, "team-gh-connect"));
-    const cancel = () => decide({ id: null, action: "gh-huy", title: "Hủy kết nối GitHub", ok: "Hủy kết nối", body: [line("Dừng phiên đăng nhập GitHub đang chờ xác nhận.")], done: () => { ghNotice = null; } });
-
-    let loginPanel = null;
-    if (login?.trang_thai === "khoi-tao") {
-      loginPanel = part("Đang tạo mã đăng nhập GitHub…", deliveryButton("Hủy", "", cancel, "team-gh-huy"));
-    } else if (login?.trang_thai === "cho" && GH_CODE.test(login.ma || "")) {
-      const left = login.het_han ? Math.max(1, Math.ceil((login.het_han - Date.now()) / 60000)) : 15;
-      const openLine = element("p", "");
-      openLine.append("Mở ", externalLink(gh.trang_ma), " và nhập mã trên (còn khoảng " + left + " phút). Trang sẽ tự cập nhật khi xong.");
-      loginPanel = part("Mã đăng nhập GitHub (dùng một lần)", secretCommand(login.ma), openLine, deliveryButton("Hủy", "", cancel, "team-gh-huy"));
-    } else if (login?.trang_thai === "xong" && login.ten) {
-      const where = login.du_an_ghi?.length ? " Có quyền ghi: " + login.du_an_ghi.map(projectName).join(", ") + "." : "";
-      loginPanel = part("Kết nối GitHub gần nhất", line("Đã kết nối @" + login.ten + "." + where));
-    } else if (login?.trang_thai === "loi" || login?.trang_thai === "huy") {
-      loginPanel = part("Kết nối GitHub gần nhất", line(login.loi || "Đã hủy kết nối GitHub."));
-    }
+    const steps = loginSteps(login), loginPanel = steps && part(...steps, signingIn() && deliveryButton("Hủy", "", stopGitHub, "team-gh-huy"));
 
     let noticeNode = null;
     if (ghNotice) {
@@ -1263,19 +1287,22 @@ window.agentTeam = parts => {
       ticket = one;
       if (shown) setConfirm(data.confirm_seconds);
       draw();
+      paintStep();
     } catch {
       if (turn === asked && shown) setStatus($("team-status"), "Chưa đọc được Agent system. Đang thử lại.");
     }
-    const fast = shown && (["khoi-tao", "cho"].includes(data?.github?.dang_nhap?.trang_thai) || Boolean(data?.cai_dat?.bao_cao_dang_cho) || pendingReqs.size > 0);
+    const fast = shown && (signingIn() || Boolean(data?.cai_dat?.bao_cao_dang_cho) || pendingReqs.size > 0);
     if (turn === asked && active()) timer = setTimeout(load, fast ? 2000 : shown ? POLL : POLL * 12);
   }
 
+  $("team-step-close").addEventListener("click", () => stepBox.close());
+  $("team-step-cancel").addEventListener("click", () => { stepBox.close(); stopGitHub(); });
   $("team-overview").addEventListener("click", () => { main.dataset.overview = "1"; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
   $("team-back").addEventListener("click", () => { main.dataset.overview = ""; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
   return {
     look: load,
     show() { main.hidden = false; shown = true; void load(); },
-    hide() { main.hidden = true; shown = false; },
-    close() { asked++; clearTimeout(timer); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; pendingReqs = new Map(); listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
+    hide() { main.hidden = true; shown = false; stepBox.close(); },
+    close() { asked++; clearTimeout(timer); stepBox.close(); $("team-step-body").replaceChildren(); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; pendingReqs = new Map(); listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
   };
 };

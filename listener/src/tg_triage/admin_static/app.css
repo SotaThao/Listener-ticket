@@ -3165,14 +3165,14 @@ main {
   overflow-wrap: anywhere;
 }
 
-:is(#secrets-dashboard, #team-body) .secret-command {
+:is(#secrets-dashboard, #team-body, #team-step) .secret-command {
   display: flex;
   gap: var(--sp-2);
   align-items: center;
   flex-wrap: wrap;
 }
 
-:is(#secrets-dashboard, #team-body) .secret-command code {
+:is(#secrets-dashboard, #team-body, #team-step) .secret-command code {
   flex: 1 1 220px;
   min-width: 0;
   padding: 8px 10px;
@@ -3184,11 +3184,11 @@ main {
   border-radius: var(--r-xs);
 }
 
-:is(#secrets-dashboard, #team-body) .secret-command button {
+:is(#secrets-dashboard, #team-body, #team-step) .secret-command button {
   min-height: 44px;
 }
 
-:is(#secrets-dashboard, #team-body) .secret-copy-buffer {
+:is(#secrets-dashboard, #team-body, #team-step) .secret-copy-buffer {
   position: fixed;
   inset: 0 auto auto 0;
   opacity: 0;
@@ -6378,9 +6378,11 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
   border-radius: var(--r-xl);
   padding: var(--sp-5);
 }
-.delivery-confirm form, #delivery-confirm-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); min-width: 0; overflow-wrap: anywhere; }
+.delivery-confirm form, #delivery-confirm-body, #team-step[open], #team-step-body section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); min-width: 0; overflow-wrap: anywhere; }
 .delivery-confirm h2 { margin: 0; font-size: var(--t-lg); }
 .delivery-confirm p { margin: 0; }
+#team-step h2:focus { outline: none; }
+#team-step .secret-command code { font-size: var(--t-lg); text-align: center; }
 .delivery-confirm .delivery-actions { justify-content: flex-end; margin-top: 0; }
 .delivery-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
 .delivery-confirm .field { border-color: var(--control-border); }
