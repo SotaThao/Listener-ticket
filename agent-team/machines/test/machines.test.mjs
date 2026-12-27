@@ -365,8 +365,8 @@ test('a DEV that dies is started again after a pause, and its job is not left be
 
 test('the real process of the gate starts DEV for a ready machine and ends it again', async t => {
   const s = await setup(t), home = s.ctx.home, machines = openMachines(join(home, 'machines.sqlite')), khoa = ready(machines), port = 20000 + Math.floor(Math.random() * 20000), said = []
-  writeFileSync(join(home, 'cai-dat.json'), JSON.stringify({ home, models: join(home, 'models.json'), routes: s.ctx.cfg.routes, cong_may: { dia_chi: '127.0.0.1', cong: port } }))
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../../bots/run.mjs', import.meta.url)), join(home, 'cai-dat.json'), 'cong-may'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  writeFileSync(join(home, 'may-chu.json'), JSON.stringify({ home, models: join(home, 'models.json'), routes: s.ctx.cfg.routes, cong_may: { dia_chi: '127.0.0.1', cong: port } }))
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../../bots/run.mjs', import.meta.url)), join(home, 'may-chu.json'), 'cong-may'], { stdio: ['ignore', 'pipe', 'pipe'] })
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => said.push(String(data)))
   const ended = new Promise(done => child.on('close', done)), link = { url: `http://127.0.0.1:${port}`, khoa }
   try {

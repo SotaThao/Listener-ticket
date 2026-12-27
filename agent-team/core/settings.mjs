@@ -2,7 +2,7 @@
 // and the Owner file (<home>/cai-dat.json, written atomically by Admin with mode 0600).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Refused } from '../step-journal/note.mjs'
 import { assertSafePath, scrubSecret, writeJsonAtomic } from './github-auth.mjs'
@@ -226,6 +226,9 @@ export function readServerSettings(file) {
   }
   if (!isPlainObject(parsed) || !said(parsed.home)) {
     throw new Refused('settings', 'Tệp cài đặt máy chủ thiếu đường dẫn home hợp lệ.')
+  }
+  if (resolve(file) === resolve(ownerSettingsFile(parsed.home))) {
+    throw new Refused('settings', 'Tệp cài đặt máy chủ không được là cai-dat.json trong home: tên đó dành cho cài đặt của Owner. Hãy đặt tên khác.')
   }
   return parsed
 }

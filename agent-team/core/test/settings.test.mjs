@@ -77,6 +77,10 @@ test('cai-dat.json refuses host-only keys, unknown keys, and paths escaping home
     assert.throws(() => writeOwnerSettings(home, bad), { code: 'settings' })
   }
   assert.equal(existsSync(join(home, 'cai-dat.json')), false)
+
+  // The host file under the name of the Owner file: say so, not that "home" is not allowed.
+  writeFileSync(join(home, 'cai-dat.json'), JSON.stringify({ home }))
+  assert.throws(() => settingsOf(join(home, 'cai-dat.json')), { code: 'settings', message: /đặt tên khác/ })
 })
 
 test('corrupt cai-dat.json reports a clear error in Admin and is never overwritten', t => {
