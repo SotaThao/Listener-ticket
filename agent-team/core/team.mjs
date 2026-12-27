@@ -299,9 +299,10 @@ export function openTeam(path, { readOnly = false } = {}) {
     // A machine the bot leaves although it is there has not failed.
     if (event === 'mat-may' && by === 'bot-orca' && team.machines().some(machine => machine.ten === ticket.may && machine.noi)) data = { ...data, con_noi: true }
     if (event === 'mat-may' && den === 'cho-owner') data = { ...data, het_luot: true, cau_hoi: `${data.ly_do} Ticket đã chuyển máy ${MOVES} lần. Cho làm tiếp thì ticket được chọn máy khác.` }
-    // Close the old request even if the desk never polls again. A new grant gets its own number.
-    if (ticket.uy_quyen === FULL && (change.trang_thai || event === 'uy-quyen' || change.uy_quyen === 0)) takeBack('ticket = ?', id)
     const at = log(ticket, by, event, ticket.trang_thai, den, data)
+    // Close the old request even if the desk never polls again. A new grant gets its own number. Not before the event is written:
+    // a millisecond between them would count as a wait for the Owner.
+    if (ticket.uy_quyen === FULL && (change.trang_thai || event === 'uy-quyen' || change.uy_quyen === 0)) takeBack('ticket = ?', id)
     if (event === 'bo-sung') change.bo_sung = at
     if (change.trang_thai) Object.assign(change, { vao: at, nguoi_giu: null, khoa: null })
     set(id, change)
