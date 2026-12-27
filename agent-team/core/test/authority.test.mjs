@@ -329,6 +329,21 @@ for (const [what, tell] of [['more text of the customer', team => id => team.eve
   })
 }
 
+test('a decision of the bot is no wait for the Owner when the clock moves on while it is written', async t => {
+  const { ctx, id, grant, propose, desk } = setup(t)
+  t.mock.timers.reset()
+  const real = Date
+  let now = START
+  globalThis.Date = class extends real { constructor(...given) { given.length ? super(...given) : super(++now) } static now() { return ++now } }
+  try {
+    grant(); propose()
+    await desk().tell()
+    now += MIN
+    ctx.team.event('bot-orca', id, 'duyet')
+    assert.deepEqual(numbers(ctx, 0, now + 1).owner.duyet, { n: 0, phut: null })
+  } finally { globalThis.Date = real }
+})
+
 test('a multi-part Owner order retries just the unconfirmed part after restart', async t => {
   const { ctx, id, step, again } = setup(t), order = 'Giữ nguyên. '.repeat(800) + 'Chỉ trong bản thử.'
   step('ba', 'hoi-owner', { cau_hoi: 'Đổi khung?' })

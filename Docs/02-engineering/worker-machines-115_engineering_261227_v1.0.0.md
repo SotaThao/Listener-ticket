@@ -271,6 +271,8 @@ Phiên Gemini thứ hai đọc phần sửa của v1.4.0 và kết luận không
 | Lượt sửa sau QA hoặc CI vẫn về máy đã mất kết nối hay vừa nối lại chưa đủ 10 phút | Về hàng chờ để máy đang ổn định nhận; lệnh giao cho máy đó bị từ chối |
 | Khách bổ sung hoặc đổi mức ưu tiên lúc bot Orca đang giữ việc thì vài giây bị tính là chờ Owner | Thời gian của bot tính liền một mạch, không cắt theo từng sự kiện |
 
+Phiên thứ ba đọc lại hai bản sửa này: không còn lỗi chặn merge. Một lỗi nhỏ còn lại cũng đã sửa: đồng hồ nhảy một mili giây lúc bot Orca quyết thì việc đó bị đếm là chờ Owner.
+
 ## Changelog
 
 | Version | Ngày | Thay đổi |
