@@ -43,7 +43,7 @@ export async function turn(ctx, by, name, { may, failures = new Map(), work = WO
     console.error(`[${name}] ${ticket.du_an}#${ticket.so} ${ticket.trang_thai}: ${error.message}`)
     if (error.quota) {
       if (team.holds(claim)) team.release(claim)
-      team.notice(ticket.id, 'het-quota', 'Việc dừng lại ở bước gần nhất và tự làm tiếp khi có hạn mức mới.') // EC-13
+      team.notice(ticket.id, 'het-quota', [error.reason, 'Việc dừng lại ở bước gần nhất và tự làm tiếp khi có hạn mức mới.'].filter(Boolean).join(' ')) // EC-13
       return LATER
     }
     if (error.again) {

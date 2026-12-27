@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { FULL } from '../../core/flow.mjs'
@@ -12,6 +13,7 @@ import { openMachines } from '../../machines/registry.mjs'
 import { report } from '../coordinator.mjs'
 import { botDesk, command } from '../orca-bot.mjs'
 import { turn } from '../run.mjs'
+import { dayText } from '../summary.mjs'
 import { CLEAR } from './support.mjs'
 
 const plan = path => ({ main: 'a'.repeat(40), ke_hoach: { checks: ['TC-1: Ảnh đúng tỷ lệ'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: [path] })
@@ -144,4 +146,142 @@ test('the commands run as a program, with a plain answer and a plain refusal', t
   assert.equal(JSON.parse(go('duyet', 'demo#1', '--xem', String(shown.da_xem)).stdout).xong, true)
   assert.equal(team.list('san-sang').length, 1)
   assert.ok(team.botSeen())
+})
+
+test('viewing another ticket or the list cannot extend an expired request', async t => {
+  const f = given(t), { team, proposed, say, run } = f, desk = f.desk(), first = proposed(), second = proposed()
+  say('duyet', 'demo#1')
+  const start = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now: start })
+  team.beat('A')
+  await desk.tell()
+  assert.equal(f.mail.length, 2)
+  assert.equal(desk.leave(team.get(first)), true)
+  assert.equal(team.botDecides(second), true)
+  assert.doesNotMatch(dayText(f.ctx, start - 60000, start + 1), /Chờ bạn/)
+  for (let i = 0; i < 62; i++) { t.mock.timers.tick(10000); team.beat('A') }
+  assert.equal(desk.leave(team.get(first)), false)
+  assert.equal(team.botDecides(second), false)
+  assert.match(dayText(f.ctx, start - 60000, Date.now() + 1), /Chờ bạn/)
+  run('xem'); run('xem', 'demo#2')
+  assert.equal(team.botDecides(second), true)
+  assert.equal(team.botBusy(first), false)
+  assert.equal(desk.leave(team.get(first)), false)
+  await turn(f.ctx, 'dieu-phoi', 'dp', { leave: desk.leave })
+  assert.equal(team.get(first).may, 'A')
+  assert.equal(f.told().filter(kind => kind === 'bot-im').length, 1)
+})
+
+test('a failed delivery neither releases other tickets nor hides the missed one from the Owner', async t => {
+  const f = given(t), { team, proposed, say } = f, first = proposed(), second = proposed(), third = proposed()
+  say('duyet', 'demo#1'); say('duyet', 'demo#2'); team.beat('A')
+  const desk = f.desk({ send: async args => {
+    if (!args[args.indexOf('--subject') + 1].startsWith('demo#2:')) throw new Error('Không gửi được')
+  } })
+  assert.equal(await desk.tell(), false)
+  assert.equal(desk.leave(team.get(first)), false)
+  assert.equal(desk.leave(team.get(second)), true)
+  assert.equal(team.botDecides(third), false)
+  assert.match(dayText(f.ctx, Date.now() - 60000, Date.now() + 1), /#3/)
+  assert.equal(f.told().filter(kind => kind === 'bot-im').length, 2)
+})
+
+test('a restart retries an unfinished delivery and a lost receipt with the same request number', async t => {
+  const f = given(t), { team, proposed, say } = f, id = proposed()
+  say('duyet', 'demo#1'); team.beat('A')
+  const number = team.botAsk(id)
+  assert.equal(f.desk().leave(team.get(id)), true)
+  assert.equal(team.botAsked(id).toi, 0)
+  const attempted = []
+  const desk = f.desk({ send: async args => {
+    attempted.push(readFileSync(args.at(-1), 'utf8'))
+    throw new Error('Mất phản hồi')
+  } })
+  assert.equal(await desk.tell(), false)
+  assert.equal(team.botAsked(id).toi, 0)
+  assert.equal(team.botBusy(id), false)
+  await f.desk().tell(); await f.desk().tell()
+  assert.deepEqual(f.mail.map(m => m.body), attempted)
+  assert.ok(attempted[0].includes('Yêu cầu số ' + number + '.') && attempted[0].includes('bản lặp'))
+  assert.equal(team.botAsked(id).toi, 1)
+  assert.equal(team.botBusy(id), true)
+})
+
+test('a fresh grant at the same step gets new mail even if the old receipt arrives late', async t => {
+  const f = given(t), { team, proposed } = f, id = proposed(), initial = team.botAsk(id)
+  const again = () => {
+    team.event('owner', id, 'thu-hoi')
+    team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  }
+  await f.desk().tell()
+  again()
+  assert.equal(team.botDecides(id), false)
+  const second = team.botAsk(id)
+  assert.ok(second > initial)
+  await f.desk({ send: async () => again() }).tell()
+  assert.equal(team.botDecides(id), false)
+  assert.ok(team.botAsk(id) > second)
+  await f.desk().tell()
+  assert.equal(team.botDecides(id), true)
+  assert.equal(f.mail.length, 2)
+  assert.notEqual(f.mail[0].body, f.mail[1].body)
+})
+
+test('a queue that used to mark mail before sending retries it after upgrade', async t => {
+  const f = given(t), id = f.proposed(), path = join(f.home, 'team.sqlite'), db = new DatabaseSync(path)
+  db.exec('DROP TABLE bot_viec; CREATE TABLE bot_viec(ticket INTEGER, vao INTEGER, luc INTEGER, PRIMARY KEY(ticket, vao)) STRICT')
+  db.prepare('INSERT INTO bot_viec VALUES (?, ?, ?)').run(id, f.team.get(id).vao, Date.now())
+  db.close()
+  const team = openTeam(path)
+  try {
+    assert.equal(team.botDecides(id), false)
+    await f.desk().tell()
+    assert.equal(f.mail.length, 1)
+    assert.equal(team.botDecides(id), true)
+  } finally { team.close() }
+})
+
+test('the Owner receives each autonomous decision including one notice for a complete move', async t => {
+  const f = given(t), { team, proposed, say } = f
+  proposed()
+  team.beat('A'); team.beat('B')
+  say('duyet', 'demo#1')
+  say('giao', 'demo#1', '--may', 'A')
+  say('chuyen', 'demo#1', '--may', 'B', '--ly-do', 'Máy A chậm')
+  say('uu-tien', 'demo#1', '--muc', '1')
+  say('thu-hoi', 'demo#1')
+  const sent = []
+  while (await report(f.ctx, 'dp', async text => { sent.push(text); return 'x' })) {}
+  assert.equal(sent.length, 6)
+  for (const [i, expected] of [/Đã duyệt đề xuất/, /Đã giao máy\nA/, /Đã chuyển máy từ A sang B\nMáy A chậm/, /Đã đổi ưu tiên\nMức 1/, /Đã thu hồi ủy quyền/].entries()) {
+    assert.match(sent[i + 1], /Bot Orca đã quyết/)
+    assert.match(sent[i + 1], expected)
+  }
+})
+
+test('the quota reason and next reset reach the Owner once through the queue', async t => {
+  const f = given(t), id = f.proposed()
+  f.say('duyet', 'demo#1'); f.team.beat('A'); f.say('giao', 'demo#1')
+  f.told()
+  const reason = 'Tất cả tài khoản đã hết hạn mức. Làm mới lúc 17:30 ngày 29/12.'
+  const work = { 'dang-lam': async () => { throw Object.assign(new Error('rate_limited'), { quota: true, reason }) } }
+  for (let i = 0; i < 2; i++) assert.equal(await turn(f.ctx, 'dev', 'dev-A', { may: 'A', work }), 60000)
+  assert.equal(f.team.get(id).nguoi_giu, null)
+  const sent = []
+  while (await report(f.ctx, 'dp', async text => { sent.push(text); return 'x' })) {}
+  assert.equal(sent.length, 1)
+  assert.ok(sent[0].includes(reason))
+  assert.match(sent[0], /Hết hạn mức AI:[\s\S]*tự làm tiếp/)
+})
+
+test('even a desk stopped before its first send cannot hold a machine indefinitely', async t => {
+  const f = given(t), { team, proposed, say } = f, id = proposed(), desk = f.desk()
+  say('duyet', 'demo#1'); team.beat('A')
+  const start = Date.now()
+  assert.equal(desk.leave(team.get(id), start), true)
+  assert.equal(team.botDecides(id), false)
+  assert.equal(desk.leave(team.get(id), start + 599999), true)
+  await turn(f.ctx, 'dieu-phoi', 'dp', { leave: ticket => desk.leave(ticket, start + 600000) })
+  assert.equal(team.get(id).may, 'A')
+  assert.equal(f.told().filter(kind => kind === 'bot-im').length, 1)
 })

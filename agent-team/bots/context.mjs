@@ -59,8 +59,7 @@ export function left(dir, name, limit = 200000) {
 }
 export function answerOf(dir, name) {
   let value
-  try { value = JSON.parse(left(dir, name).toString('utf8').replace(/^\uFEFF/, '')) } // Windows PowerShell puts the mark there
-  catch { /* the same as none */ }
+  try { value = JSON.parse(left(dir, name)) } catch { /* the same as none */ }
   if (!value || typeof value !== 'object') throw new Refused('result', `Agent không để lại ${name} đọc được.`)
   validateNotes(value.luu_y)
   if (holdsSecret(JSON.stringify(value))) throw new Refused('secret', `${name} có khóa hoặc token.`)

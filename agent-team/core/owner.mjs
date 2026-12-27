@@ -16,8 +16,8 @@ import { EVERYTHING, openTeam } from './team.mjs'
 const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
 /** Work is only taken for a project we know: the bots could do nothing with the rest. */
 const known = ma => readProject(dirname(file), String(ma ?? ''))
-const brief = team => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen > 0, toan_bo: uy_quyen === FULL, khach: nguon !== 'owner',
-  bot: uy_quyen === FULL && team.botBusy(id) && team.botTurn(id, true) !== null }) // the bot of Orca is deciding this now
+const brief = ({ da_xem, bot, id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen > 0, toan_bo: uy_quyen === FULL, khach: nguon !== 'owner',
+  da_xem, bot }) // `bot`: the bot of Orca is deciding this now
 
 /** The history on the page is for looking back. Long texts in it must not keep the whole ticket from being shown. */
 const clipped = value => typeof value === 'string' ? value.length > 2000 ? value.slice(0, 2000) + '…' : value
@@ -50,13 +50,13 @@ const MACHINE = {
 
 const ASKS = {
   view(team) {
-    const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
+    const all = team.overview(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
     const groups = team.reviewGroups(10, 320)
     const nhom_cho = groups.map(({ du_an, du_an_cu, kenh, nhom, chi_tiet }) => ({ du_an, du_an_cu, kenh, nhom, chi_tiet,
       tin: chi_tiet.map(m => m.ma), anh: chi_tiet.reduce((sum, m) => sum + m.anh, 0), noi_dung: chi_tiet.find(m => m.noi_dung.trim())?.noi_dung || '' }))
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
       bot_orca: { tam_dung: team.stopped('bot-orca'), luc: team.botSeen() },
-      ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief(team)),
+      ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
       may: team.machines(), may_tram: machinesOf(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
   },
   ticket(team, { id }) {
@@ -87,10 +87,16 @@ const ASKS = {
       refreshHandoff({ home: dirname(file), team }, ticket)
     } else if (action === 'uy-quyen-nhanh') {
       // Several at once with one password. All of them or none, and none that is already over.
-      const ids = Array.isArray(data.ds) ? [...new Set(data.ds)] : []
-      if (!ids.length || ids.length > 50 || !ids.every(Number.isInteger)) throw new Refused('data', 'Chọn 1 đến 50 ticket.')
-      team.events(ids.map(one => ['owner', one, 'uy-quyen', { toan_bo: true, nguoi: String(actor || '') }]))
-      for (const one of ids) refreshHandoff({ home: dirname(file), team }, team.get(one))
+      // Each with the version that was on the page: the Owner gives it for what they have seen.
+      const list = Array.isArray(data.ds) ? data.ds : []
+      if (!list.length || list.length > 50 || !list.every(item => Number.isInteger(item?.id) && Number.isInteger(item.da_xem)) || new Set(list.map(item => item.id)).size < list.length) throw new Refused('data', 'Chọn 1 đến 50 ticket.')
+      try {
+        team.events(list.map(item => ['owner', item.id, 'uy-quyen', { toan_bo: true, nguoi: String(actor || '') }, undefined, item.da_xem]))
+      } catch (error) {
+        if (error.code === 'behind') throw new Refused('behind', 'Có ticket vừa thay đổi. Chưa cấp quyền cho ticket nào. Đóng hộp thoại, xem lại danh sách rồi chọn lại.')
+        throw error
+      }
+      for (const { id: one } of list) refreshHandoff({ home: dirname(file), team }, team.get(one))
     } else if (action === 'tam-dung' || action === 'chay-lai') team.setStopped('owner', data.bot, action === 'tam-dung')
     else if (action === 'kenh') { if (data.bat !== false) known(data.du_an); team.setChannel('owner', data) }
     else if (action === 'may-nghi') team.restMachine('owner', data.may, data.nghi)

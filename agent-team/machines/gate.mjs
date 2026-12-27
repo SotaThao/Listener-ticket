@@ -2,14 +2,13 @@
 // process of its own: Listener and the other bots go on when it stands still. No GitHub key, no queue and no journal is
 // ever sent to a machine (MM-52); it gets the folder of one job and gives back the files the Agent left in it.
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { Refused } from '../step-journal/note.mjs'
-import { decode, encode, file, look, put } from './pack.mjs'
+import { decode, encode, file, look, put, versionOf } from './pack.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // What a machine needs to work. All of it is in the public repository.
@@ -21,7 +20,7 @@ const GIT = process.env.MICROBIG_GIT || 'git'
 
 export function program() {
   const tep = PROGRAM.map(path => file(ROOT, path))
-  return { ban: createHash('sha256').update(JSON.stringify(tep)).digest('hex').slice(0, 16), tep }
+  return { ban: versionOf(tep), tep }
 }
 export const installer = () => readFileSync(join(ROOT, 'agent-team/machines/install.mjs'))
 
@@ -37,16 +36,29 @@ const gives = bo_qua => {
   return path => !path.startsWith('logs') && !/\.dang-ghi$/.test(path) && !(path.startsWith('repo/') && skip.test(path.slice(5)))
 }
 
-/** The version the changes in the copy are compared with. Our own .git, which no machine can write to. */
-async function originals(repo) {
+/** The version the changes in the copy are compared with: [path, base64, runs] of every file that was changed or deleted, and
+ *  [path, null] of one of `given` that is new. Our own .git, which no machine can write to. */
+async function originals(repo, tep, allowed, chay) {
   if (!existsSync(join(repo, '.git'))) return []
   const git = async args => (await promisify(execFile)(GIT, ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args], { cwd: repo, encoding: 'buffer', maxBuffer: 64 << 20 })).stdout
-  const list = []
-  for (const line of (await git(['diff', '--name-status', '--no-renames', '-z', 'HEAD'])).toString('utf8').split('\0').filter(Boolean).reduce((rows, item, i) => { if (i % 2) rows.at(-1).push(item); else rows.push([item]); return rows }, [])) {
-    if (line[0] !== 'A') list.push([line[1], (await git(['show', 'HEAD:' + line[1]])).toString('base64')])
+  const lines = async args => (await git(args)).toString('utf8').split('\0').filter(Boolean)
+  const known = new Map((await lines(['ls-tree', '-r', '-z', 'HEAD'])).map(line => [line.slice(line.indexOf('\t') + 1), line.slice(0, 6)]))
+  const list = [], mode = path => Number(chay ? chay.has(path) : known.get(path) === '100755')
+  for (const item of tep) {
+    if (!item[0].startsWith('repo/')) continue
+    const path = item[0].slice(5)
+    if (!known.has(path)) list.push([path, null])
+    else if (item[2] === null) item[2] = mode(path)
+  }
+  for (const path of await lines(['diff', '--name-only', '--no-renames', '-z', 'HEAD'])) {
+    if (allowed('repo/' + path) && ['100644', '100755'].includes(known.get(path))) list.push([path, (await git(['show', 'HEAD:' + path])).toString('base64'), mode(path)])
   }
   return list
 }
+
+/** Windows PowerShell puts a mark at the start of a file it writes (EF BB BF, in base64 always the first four signs). The reader of
+ *  the result refuses it, although nothing is wrong with the answer. */
+const plain = item => Array.isArray(item) && item[0] === 'RESULT.json' && String(item[1]).startsWith('77u/') ? [item[0], item[1].slice(4), item[2]] : item
 
 /** The jobs that machines work on now. Only in memory: after a restart the ticket starts again from its last saved step. */
 export function desk({ machines, log = () => {} }) {
@@ -62,9 +74,10 @@ export function desk({ machines, log = () => {} }) {
     /** `job`: { id, ten, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua }. `events` and `answer` tell the one who gave it. */
     give(ten, job, { events, answer }) {
       if (jobs.has(ten)) return answer({ loi: { message: 'machine_busy' } })
-      jobs.set(ten, { ...job, events, answer, handed: 0, marks: new Map(), saved: 0, told: 0, allowed: returns(job.bo_qua) })
+      jobs.set(ten, { ...job, chay: job.chay && new Set(job.chay), events, answer, handed: 0, marks: new Set(), saved: 0, told: 0, allowed: returns(job.bo_qua) })
     },
-    drop(ten, id) { const job = jobs.get(ten); if (job && (id === undefined || job.id === id)) { jobs.delete(ten); try { machines.working(ten, null) } catch (error) { log(error.message) } } },
+    /** Nobody wants it any more. The one who gave it hears that too: it may still wait for an answer. */
+    drop(ten, id) { const job = jobs.get(ten); if (job && (id === undefined || job.id === id)) end(ten, job.id, { huy: true }) },
     has: ten => jobs.has(ten),
     of: ten => { const job = jobs.get(ten); return job ? { id: job.id, saved: job.saved } : null },
 
@@ -73,16 +86,25 @@ export function desk({ machines, log = () => {} }) {
       const job = jobs.get(ten)
       if (job?.id !== id) throw new Refused('gone', 'Việc này không còn.')
       if (++job.handed > HANDED) { end(ten, id, { loi: { message: 'machine_failed', reason: `Máy ${ten} dừng giữa chừng ${HANDED} lần ở cùng một việc.` } }); throw new Refused('gone', 'Việc này không còn.') }
-      const wanted = gives(job.bo_qua), tep = [...look(job.dir, wanted).keys()].map(path => file(job.dir, path))
+      const luot = job.handed, wanted = gives(job.bo_qua), tep = [...look(job.dir, wanted, undefined, { last: true }).keys()].map(path => file(job.dir, path))
       const { ten: name, model, effort, prompt, cai_dat, chuan_bi, bo_qua, dir } = job
-      return { id, ten: name, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua, tep, goc: await originals(join(dir, 'repo')) }
+      // `luot`: which start of this job it is. Two programs on one machine, or an old one that comes back, must not mix their files.
+      const goc = await originals(join(dir, 'repo'), tep, job.allowed, job.chay)
+      if (jobs.get(ten) !== job || job.handed !== luot) throw new Refused('gone', 'Việc này không còn.')
+      return { id, luot, ten: name, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua, tep, goc }
     },
 
     /** What the Agent has done since. The code arrives before the note about it, so a step is saved with its own code. */
-    take(ten, id, { su_kien = [], tep = [], xoa = [], xong }) {
+    take(ten, id, { luot, dau = [], su_kien = [], tep = [], xoa = [], xong }) {
       const job = jobs.get(ten)
-      if (job?.id !== id) throw new Refused('gone', 'Việc này không còn.')
-      const note = path => path.startsWith('journal/'), sorted = { tep: [...tep].sort((a, b) => note(a[0]) - note(b[0])), xoa }
+      if (job?.id !== id || !job.handed || luot !== job.handed) throw new Refused('gone', 'Việc này không còn.')
+      if (!Array.isArray(tep) || !tep.every(item => Array.isArray(item) && typeof item[0] === 'string') ||
+          !Array.isArray(dau) || !dau.every(item => Array.isArray(item) && item.length === 2)) throw new Refused('pack', 'Gói dữ liệu sai dạng.')
+      // On Windows a later inspection of the files cannot detect a chmod from another machine.
+      if (process.platform === 'win32' && job.chay) for (const [path, , runs] of tep) {
+        if (path.startsWith('repo/') && runs != null && Boolean(runs) !== job.chay.has(path.slice(5))) throw new Refused('pack', 'Bản sửa không thể đổi quyền chạy của ' + path.slice(5, 85))
+      }
+      const note = path => path.startsWith('journal/'), sorted = { tep: tep.map(plain).sort((a, b) => note(a[0]) - note(b[0])), xoa }
       put(job.dir, sorted, job.allowed)
       const events = Array.isArray(su_kien) ? su_kien.filter(event => event && typeof event === 'object').slice(0, 500) : []
       if (events.length) {
@@ -95,18 +117,17 @@ export function desk({ machines, log = () => {} }) {
         end(ten, id, loi ? { loi: { message: text(loi.message) || 'machine_error', reason: text(loi.reason), quota: loi.quota === true, resetAt: Number(loi.resetAt) || null } } : { ket_qua: { usage } })
         return { tep: [] }
       }
-      return { tep: this.answers(job) }
+      return { tep: this.answers(job, new Map(dau)) }
     },
-    /** What our journal wrote next to a note: saved, or what has to be corrected. */
-    answers(job) {
+    /** What our journal wrote next to a note: saved, or what has to be corrected. `there`: what the machine says it has. An
+     *  answer that got lost is given again, because the Agent waits for it. */
+    answers(job, there) {
       const folder = join(job.dir, 'journal'), found = []
       for (const name of existsSync(folder) ? readdirSync(folder) : []) {
         if (!/^buoc-\d{1,3}\.(?:ok|sua)$/.test(name)) continue
-        const one = file(folder, name)
-        if (job.marks.get(name) === one[1]) continue
-        if (name.endsWith('.ok')) job.saved++
-        job.marks.set(name, one[1])
-        found.push(['journal/' + name, one[1], 0])
+        const [, data] = file(folder, name)
+        if (name.endsWith('.ok') && !job.marks.has(name + data)) { job.marks.add(name + data); job.saved++ }
+        if (there.get('journal/' + name) !== data) found.push(['journal/' + name, data, 0])
       }
       return found
     },
@@ -176,12 +197,12 @@ export function gateAddress({ dia_chi, cong, url } = {}) {
 }
 
 /** One look at all machines: who may get work, who is leaving, who has to try the sample. Started again and again. `waits` is its own memory. */
-export function tend({ team, machines, desk, children, sample, waits, log = console.error }, now = Date.now()) {
+export function tend({ team, machines, desk, children, sample, cancelSample, waits }, now = Date.now()) {
   const busy = new Map(team.list('dang-lam').map(ticket => [ticket.may, ticket]))
-  for (const { ten, trang_thai, noi, kiem_lai } of machines.list(now)) {
+  for (const { ten, trang_thai, noi, kiem_lai, luc } of machines.list(now)) {
     if (['cho-cai', 'cho-duyet', 'da-go'].includes(trang_thai)) continue
     const ticket = busy.get(ten), ready = trang_thai === 'san-sang' && !kiem_lai
-    if (noi && (ready || ticket)) team.beat(ten, now, ready)
+    if (noi && (ready || ticket)) team.beat(ten, luc, ready) // when it was really there, or it would count as connected for twice as long
     else team.machineReady(ten, ready)
     if (trang_thai === 'dang-go') {
       const job = desk.of(ten)
@@ -189,10 +210,11 @@ export function tend({ team, machines, desk, children, sample, waits, log = cons
         if (!waits.has(ten)) waits.set(ten, job?.saved ?? 0)
         // EC-56: until the next step is saved, or at once when there is nothing to wait for.
         const atOnce = machines.leaving().find(item => item.ten === ten)?.go_ngay
-        if (noi && !atOnce && children.has(ten) && !(job && job.saved > waits.get(ten))) continue
+        if (noi && !atOnce && children.has(ten) && job && job.saved <= waits.get(ten)) continue
         try { team.event('dieu-phoi', ticket.id, 'mat-may', { ly_do: `Owner gỡ máy ${ten}.` }, undefined, undefined, [], ticket.vao) } catch (error) { if (error instanceof Refused) continue; throw error }
       }
       children.stop(ten)
+      cancelSample?.(ten)
       desk.drop(ten)
       waits.delete(ten)
       machines.removed(ten)

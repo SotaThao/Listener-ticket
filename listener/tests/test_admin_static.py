@@ -90,8 +90,8 @@ const place = more => ({ he: "linux", trang_thai: "san-sang", ten_trang_thai: "S
   that: { ten_may: "<b>pc</b>", he: "linux", he_dieu_hanh: "Linux 6", tai_khoan: "agent", dia_con: 50, orca: "1.4", ai: "Codex" }, ...more });
 const tram = { cong: { dia_chi: "http://x", chay: true }, ds: [place({ ten: "Bàn 1", viec: { chi_tiet: "chạy test" }, tat: ["codex/b2"], tai_khoan: [{ hang: "codex", id: "a1", ten: "<i>ab</i>***@gm***", goi: "Team", dung: 96.4, moi: 1, chon: true }, { hang: "codex", id: "b2", ten: "cd***@gm***", goi: "Plus", dung: null, moi: null, chon: false }] }), place({ ten: "Bàn 2", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", that: { ...place({}).that, he: "windows" } }),
   place({ ten: "Bàn 3", trang_thai: "thu-loi", ten_trang_thai: "Chưa đạt", du_dieu_kien: false, kiem: [{ ma: "dia", ten: "Ổ đĩa", dat: false, bat_buoc: true, ghi_chu: "Còn 2 GB" }] }), place({ ten: "Bàn cũ", trang_thai: "da-go", ten_trang_thai: "Đã gỡ" })] };
-const one = { id: 1, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
-const other = { ...one, id: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "cho-khach", ten_trang_thai: "Chờ khách" };
+const one = { id: 1, da_xem: 3, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
+const other = { ...one, id: 2, da_xem: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "cho-khach", ten_trang_thai: "Chờ khách" };
 const delegated = { ...one, id: 3, so: 5, tieu_de: "Việc giao bot", uy_quyen: true, toan_bo: true, bot: true };
 const event = (id, vai, su_kien, tu, den, du_lieu = {}) => ({ id, luc: stamp, vai, ten_vai: vai, su_kien, tu, den, luot: 1, du_lieu });
 const past = [event(1, "listener", "tao", null, "dang-lam-ro"), event(2, "ba", "ro-viec", "dang-lam-ro", "dang-de-xuat"), event(3, "dev", "de-xuat", "dang-de-xuat", "cho-duyet")];
@@ -114,6 +114,11 @@ window.fetch = async (path, options = {}) => {
     lap_lai: [{ ten: "CI không đạt", ticket: [{ id: 1, du_an: "demo", so: 7 }, { id: 2, du_an: "demo", so: 6 }, { id: 3, du_an: "demo", so: 5 }] }], chua_do: ["Tin bị Listener bỏ sót"] } });
   if (path === "/api/agent-team/commands") {
     const command = JSON.parse(options.body);
+    if (command.action === "uy-quyen-nhanh" && other.da_xem === 2) {
+      placed.push(command);
+      Object.assign(other, { da_xem: 8, uu_tien: 1 });
+      return reply(409, { error: "refused", message: "Có ticket vừa thay đổi. Chưa cấp quyền cho ticket nào." });
+    }
     if (["nhom", "tin", "uy-quyen-nhanh"].includes(command.action)) { placed.push(command); return reply(202, { accepted: true }); }
     if (command.action.startsWith("may-")) {
       placed.push(command);
@@ -175,12 +180,20 @@ TEAM_FLOW = r"""
     expect(body().includes("Codex · <i>ab</i>***@gm*** · Team · đã dùng 96%") && body().includes("chưa rõ hạn mức") && !document.querySelector(".team-accounts i"), "accounts are text");
     await command("team-may-Bàn 1-tk-codex/a1", () => {}, ["may-tai-khoan", { may: "Bàn 1", tai_khoan: "codex/a1", tat: true }], "an account off");
     await command("team-may-Bàn 1-tk-codex/b2", () => {}, ["may-tai-khoan", { may: "Bàn 1", tai_khoan: "codex/b2", tat: false }], "an account on");
+    press("team-uy-quyen-nhanh");
+    for (const box of $("delivery-confirm-body").querySelectorAll("input[type=checkbox]")) box.click();
+    await confirm();
+    await until(() => $("delivery-confirm-error").textContent.includes("Chưa cấp quyền cho ticket nào"), "stale batch refusal");
+    expect(JSON.stringify(placed.shift().data.ds) === JSON.stringify([{ id: 2, da_xem: 2 }, { id: 1, da_xem: 3 }]), "displayed versions");
+    await until(() => $("team-list").textContent.includes("Ưu tiên 1"), "list reloaded after conflict");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
     await command("team-uy-quyen-nhanh", () => {
       const boxes = [...$("delivery-confirm-body").querySelectorAll("input[type=checkbox]")];
       expect(boxes.map(box => box.value).join() === "2,1" && !boxes[0].checkValidity(), "only the open ones without it, and none is chosen");
       expect($("delivery-confirm-body").textContent.includes("duyệt đề xuất, chọn máy") && $("delivery-confirm").scrollWidth <= $("delivery-confirm").clientWidth, "what it means, and it fits");
-      boxes[1].click();
-    }, ["uy-quyen-nhanh", { ds: [1] }], "the quick way");
+      boxes[0].click();
+    }, ["uy-quyen-nhanh", { ds: [{ id: 2, da_xem: 8 }] }], "the quick way");
     press("team-guide");
     await until(() => body().includes("Tắt chế độ ngủ"), "guide");
     press("team-guide-linux");

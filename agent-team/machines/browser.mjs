@@ -7,9 +7,9 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
-// Installed as <home>/app/agent-team/machines/browser.mjs, next to <home>/tools and <home>/browsers.
+// Installed as <home>/app/agent-team/machines/browser.mjs, a newer one as <home>/ban/<version>/…, next to <home>/tools and <home>/browsers.
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const home = process.env.AGENT_TEAM_MAY_HOME || (basename(app) === 'app' ? dirname(app) : join(homedir(), '.agent-team'))
+const home = process.env.AGENT_TEAM_MAY_HOME || (basename(app) === 'app' ? dirname(app) : basename(dirname(app)) === 'ban' ? dirname(dirname(app)) : join(homedir(), '.agent-team'))
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= join(home, 'browsers')
 export const { chromium } = createRequire(join(home, 'tools', 'package.json'))('playwright')
 

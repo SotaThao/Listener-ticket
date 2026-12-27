@@ -33,14 +33,18 @@ window.agentTeam = parts => {
     const id = spec.id ?? null, seen = id === null ? null : ticket.da_xem;
     openDeliveryDialog({ payload: () => ({}), ...spec, done: undefined, ticket: alwaysAsk.includes(spec.action) ? null : id ?? 0, revision: null, // null always asks for the password
       accepted: reply => { spec.done?.(reply); void load(); return ""; },
-      send: password => request("/api/agent-team/commands", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": data.csrf_token },
-          body: JSON.stringify({ action: spec.action, id, seen, data: spec.payload?.() ?? {}, confirm_password: password }) }) });
+      send: async password => {
+        const response = await request("/api/agent-team/commands", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": data.csrf_token },
+          body: JSON.stringify({ action: spec.action, id, seen, data: spec.payload?.() ?? {}, confirm_password: password }) });
+        if (response?.status === 409) void load();
+        return response;
+      } });
   }
   const line = text => element("p", "", text);
 
   /** What the full authority is, in the same words wherever it is given. */
   const fullMeans = () => [bullets(["Bot Orca quyết thay bạn: duyệt đề xuất, chọn máy, trả lời câu hỏi của các bot.", "Hệ thống tự merge và triển khai khi QA và CI đều đạt.", "Ticket vẫn về lại bạn khi hết lượt sửa, hết lượt chuyển máy, hoặc merge có vấn đề."]),
-    line("Quyền tự hết khi người gửi bổ sung sau lúc duyệt. Bạn thu hồi được bất cứ lúc nào.")];
+    line("Quyền hết khi dừng ticket, khi merge xong hoặc gặp sự cố, hay khi tiêu chí đổi hoặc người gửi bổ sung sau lúc duyệt. Bạn thu hồi được bất cứ lúc nào.")];
 
   function actions(t) {
     const list = [], id = t.id, name = "#" + t.so, add = (action, label, style, spec) => list.push(deliveryButton(label, style, () => decide({ id, action, title: label + " · " + name, ok: label, ...spec() }), "team-" + action + (label === "Ủy quyền toàn bộ" ? "-toan-bo" : "")));
@@ -178,7 +182,7 @@ window.agentTeam = parts => {
       choices.append(label);
       return box;
     });
-    const selected = () => boxes.filter(box => box.checked).map(box => Number(box.value)), check = () => boxes[0].setCustomValidity(selected().length ? "" : "Chọn ít nhất một ticket.");
+    const selected = () => open.filter((item, i) => boxes[i].checked).map(item => ({ id: item.id, da_xem: item.da_xem })), check = () => boxes[0].setCustomValidity(selected().length ? "" : "Chọn ít nhất một ticket.");
     choices.addEventListener("change", check);
     check();
     return { action: "uy-quyen-nhanh", title: "Ủy quyền toàn bộ", ok: "Ủy quyền", body: [choices, ...fullMeans()], payload: () => ({ ds: selected() }) };

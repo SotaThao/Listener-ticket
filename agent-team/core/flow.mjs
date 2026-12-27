@@ -36,37 +36,42 @@ export const REPAIRS = 1, MOVES = 2 // MM-26, MM-24
 
 const on = (contract, go) => ({ [contract.event]: { ...contract, go } })
 const to = trang_thai => () => ({ trang_thai })
-const ask = by => ({ by, need: { cau_hoi: text }, go: to('cho-owner') })
+// A foreign commit or a problem at merge is outside the approved delivery.
+export const mergeProblem = (state, data = {}) => state === 'cho-merge' || Boolean(data.la)
+const ask = by => ({ by, need: { cau_hoi: text }, go: (t, d) => ({ trang_thai: 'cho-owner', ...(mergeProblem(t.trang_thai, d) ? { uy_quyen: 0 } : {}) }) })
 // More from the customer may change what was approved. Before an approval there is nothing yet that could change.
 const kept = t => t.uy_quyen === FULL && !t.duyet ? FULL : 0
 // The Owner decides the priority. What BA says counts only until then.
 // Other criteria are another scope: what the Owner approved, and the permission to merge it, are gone (MM-119, EC-80).
+export const changedCriteria = (before, after) => JSON.stringify(before) !== JSON.stringify(after)
 const clear = trang_thai => (t, d) => ({ trang_thai, tieu_chi: d.tieu_chi, do_kho: d.do_kho, ...(t.uu_tien_owner ? {} : { uu_tien: d.uu_tien }),
-  ...(t.duyet && JSON.stringify(t.tieu_chi) !== JSON.stringify(d.tieu_chi) ? { duyet: 0, uy_quyen: 0 } : {}) })
+  ...(t.duyet && changedCriteria(t.tieu_chi, d.tieu_chi) ? { duyet: 0, uy_quyen: 0 } : {}) })
 // The last BA classification and the Owner's answer live in the queue, never in the Agent's reply.
 const askPeer = (contract, destination) => on(contract, (ticket, data, history) => {
   if (ticket.duyet) return { trang_thai: 'cho-owner' }
   if (contract === C.toQA && history.findLast(e => [C.bug.event, C.work.event].includes(e.su_kien))?.su_kien !== C.bug.event) {
     throw new Refused('not_bug', 'Chỉ ticket lỗi mới được trả QA để tái hiện.')
   }
-  const last = history.findLast(e => e.su_kien === contract.event || (e.vai === 'owner' && e.su_kien === 'tra-loi' && text.valid(e.du_lieu?.noi_dung)))
+  const last = history.findLast(e => e.su_kien === contract.event || (['owner', 'bot-orca'].includes(e.vai) && e.su_kien === 'tra-loi' && text.valid(e.du_lieu?.noi_dung)))
   return { trang_thai: last?.su_kien === contract.event ? 'cho-owner' : destination }
 })
 /** One repair for each ticket, shared by the acceptance and CI (MM-105). */
 const repair = t => t.vong_sua < REPAIRS ? { trang_thai: 'dang-lam', vong_sua: t.vong_sua + 1 } : { trang_thai: 'cho-owner' }
-/** Merged, but not the way it should be: the deployment failed, or a newer fix was still on its way. */
-const badMerge = { by: 'giao', need: { commit: text, ly_do: text }, go: (t, d) => ({ trang_thai: 'cho-owner', commit_merge: d.commit }) }
+/** Merged, but not the way it should be: the deployment failed, or a newer fix was still on its way. A merge uses up the
+ *  permission: what comes after it needs a new one, and one that the Owner gives after it counts. */
+const badMerge = { by: 'giao', need: { commit: text, ly_do: text }, go: (t, d) => ({ trang_thai: 'cho-owner', commit_merge: d.commit, uy_quyen: 0 }) }
 // After a merge, both a fresh approval and another try on the old plan need a PR of their own.
-const ready = t => ({ trang_thai: 'san-sang', duyet: 1, vong_sua: 0, chuyen: 0, ...(t.commit_merge ? { pr: null, commit_merge: null, uy_quyen: 0 } : {}) })
+// The Owner opens the repair and the moves again by letting it go on. The bot by itself does not: those limits hold for it too.
+const ready = (t, d, history, autonomous) => ({ trang_thai: 'san-sang', duyet: 1, ...(autonomous ? {} : { vong_sua: 0, chuyen: 0 }), ...(t.commit_merge ? { pr: null, commit_merge: null } : {}) })
 const BACK = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat', 'san-sang']
-const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d, history) {
+const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d, history, autonomous) {
   // An empty answer would only start the same question again (MM-118).
   const asked = history.findLast(e => e.su_kien === 'hoi-owner' || e.su_kien === 'tra-loi')
   if (asked?.su_kien === 'hoi-owner' && isPeerReturn(asked.du_lieu?.tra) && !text.valid(d.noi_dung)) throw new Refused('data', 'Cần trả lời câu hỏi của DEV trước khi chuyển việc.')
   if (['dang-tai-hien', 'dang-de-xuat'].includes(d.den) && !t.tieu_chi?.length) throw new Refused('data', 'Cần BA làm rõ tiêu chí nghiệm thu trước khi chuyển QA hoặc DEV.')
   if (d.den !== 'san-sang') return { trang_thai: d.den }
   if (!t.duyet) throw new Refused('not_approved', 'Chưa có đề xuất được duyệt nên chưa thể giao làm.')
-  return ready(t)
+  return ready(t, d, history, autonomous)
 } }
 
 const EVENTS = {
@@ -113,7 +118,7 @@ const EVENTS = {
       return {}
     } },
     // Merged and live. This has happened on GitHub, whoever did it, so nothing here may refuse it.
-    ...on(C.merged, (t, d) => ({ trang_thai: 'da-trien-khai', commit_merge: d.commit })),
+    ...on(C.merged, (t, d) => ({ trang_thai: 'da-trien-khai', commit_merge: d.commit, uy_quyen: 0 })),
     'merge-loi': badMerge },
   'da-trien-khai': { ...on(C.live, to('hoan-thanh')), ...on(C.liveFailed, to('cho-owner')) },
   'cho-owner': { 'tra-loi': { ...back, bot: true } },
@@ -132,7 +137,8 @@ const ALWAYS = {
     return { uy_quyen: MERGE }
   } },
   'thu-hoi': { by: 'owner', bot: true, go: () => ({ uy_quyen: 0 }) },
-  dung: { by: 'owner', bot: 'lenh', need: { ly_do: text }, go: to('da-dung') },
+  // Whoever opens it again decides anew what it may do by itself.
+  dung: { by: 'owner', bot: 'lenh', need: { ly_do: text }, go: () => ({ trang_thai: 'da-dung', uy_quyen: 0 }) },
 }
 
 const RETURNS = 2 // proposals the bot may send back by itself before it has to approve one or leave it to the Owner
@@ -146,7 +152,8 @@ function botMay(ticket, event, { lenh }, rule, history) {
   if (event === 'tra-lai' && since.filter(e => own(e) && e.su_kien === event).length >= RETURNS) throw new Refused('limit', `Bot đã trả lại đề xuất ${RETURNS} lần. Duyệt, hoặc để Owner quyết.`)
   if (event !== 'tra-loi') return
   const cause = history.findLast(e => e.den === 'cho-owner' && e.tu !== e.den)
-  if (cause?.su_kien !== 'hoi-owner') throw new Refused('limit', 'Ticket đã hết lượt sửa, hoặc merge hay trang thật có vấn đề. Owner phải quyết.')
+  // `la`: somebody else changed the pull request. What to do with that content is not in what was approved.
+  if (cause?.su_kien !== 'hoi-owner' || mergeProblem(cause.tu, cause.du_lieu)) throw new Refused('limit', 'Ticket đã hết lượt sửa, hoặc merge hay trang thật có vấn đề. Owner phải quyết.')
   const asker = e => history.findLast(other => other.id < e.id && other.den === 'cho-owner' && other.tu !== other.den)?.vai
   if (since.some(e => own(e) && e.su_kien === event && asker(e) === cause.vai)) throw new Refused('limit', `Bot đã trả lời ${ROLES[cause.vai]} một lần. Câu này để Owner quyết.`)
 }
@@ -163,7 +170,7 @@ export function next(ticket, by, event, data = {}, history = []) {
   if (by === 'bot-orca' && rule.bot) botMay(ticket, event, data, rule, history)
   else if (rule.by !== by) throw new Refused('role', `${ROLES[by] || by} không được làm "${event}".`)
   validate(rule.need, event, data, ticket)
-  return { change: rule.go(ticket, data, history), claimed: Boolean(own) && state.lam === by }
+  return { change: rule.go(ticket, data, history, by === 'bot-orca' && !text.valid(data.lenh)), claimed: Boolean(own) && state.lam === by }
 }
 
 const plain = path => path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').normalize('NFC').toLowerCase()

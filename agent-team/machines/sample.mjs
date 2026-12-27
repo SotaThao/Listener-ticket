@@ -16,8 +16,8 @@ const ORDER = `# Việc mẫu để thử máy
 2. Mở tệp \`repo/trang.html\` bằng trình duyệt của máy (xem mục "Trình duyệt trên máy này"). Chụp ảnh trang, lưu vào \`evidence/thu.png\`.
 3. Ghi \`RESULT.json\`: \`{ "ma": "<mã>" }\`.`
 
-/** Gives the sample to one machine and says how it went: { dat, ly_do }. */
-export function trySample({ home, desk, ten, model, effort }) {
+/** Gives the sample to one machine and says how it went: { dat, ly_do }, or { huy } when the machine was taken out meanwhile. */
+export async function trySample({ home, desk, ten, model, effort, signal }) {
   if (!agentOf(model)) return Promise.resolve({ dat: false, ly_do: `Máy trạm không chạy được model ${model} qua Orca. Đổi model của bước sửa trong Admin rồi kiểm lại.` })
   const root = join(home, 'may-tram')
   mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -34,8 +34,13 @@ export function trySample({ home, desk, ten, model, effort }) {
     try { if (!readablePng(pngSize(join(dir, 'evidence', 'thu.png')).data)) return 'Ảnh chụp không đọc được.' } catch { return 'Agent không chụp được ảnh bằng trình duyệt.' }
     return ''
   }
-  return commitBaseline(join(dir, 'repo')).then(() => new Promise(done => desk.give(ten, { id: ma, ten: 'viec-mau', dir, model, effort, cai_dat: null, chuan_bi: [], bo_qua: '^(?!)', prompt: `${ORDER}\n\nThư mục làm việc: \`${dir}\`` }, {
-    events: () => {},
-    answer: ({ loi }) => { const wrong = loi ? loi.reason || (loi.quota ? 'Tài khoản AI trên máy đã hết hạn mức.' : loi.message) : judge(); done({ dat: !wrong, ly_do: wrong }) },
-  }))).finally(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+  try {
+    await commitBaseline(join(dir, 'repo'))
+    if (signal?.aborted) return { huy: true } // removed while preparing the sample
+    const job = { id: ma, ten: 'viec-mau', dir, model, effort, cai_dat: null, chuan_bi: [], bo_qua: '^(?!)', prompt: `${ORDER}\n\nThư mục làm việc: \`${dir}\`` }
+    const { huy, loi } = await new Promise(answer => desk.give(ten, job, { events() {}, answer }))
+    if (huy || signal?.aborted) return { huy: true }
+    const wrong = loi ? loi.reason || (loi.quota ? 'Tài khoản AI trên máy đã hết hạn mức.' : loi.message) : judge()
+    return { dat: !wrong, ly_do: wrong }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 }

@@ -46,7 +46,7 @@ const JSON_FIELDS = ['tieu_chi', 'de_xuat']
 const SENDER = { khach: 'listener', owner: 'dieu-phoi' }
 const RESULT = 'Phản ánh của bạn đã được xử lý xong và đã cập nhật trên trang. Cảm ơn bạn đã báo. Nếu vẫn thấy chưa đúng, bạn trả lời ngay tin này giúp mình nhé.'
 // Earlier queues left the reply empty until Listener sent it, including results forwarded to the Owner.
-const BOT_SAID = { duyet: 'Đã duyệt đề xuất', 'tra-lai': 'Đã trả lại đề xuất', 'tra-loi': 'Đã trả lời và cho làm tiếp', 'giao-may': 'Đã giao máy', 'mat-may': 'Đã chuyển máy', 'uu-tien': 'Đã đổi ưu tiên', 'uy-quyen': 'Đã ghi nhận ủy quyền', 'thu-hoi': 'Đã thu hồi ủy quyền', dung: 'Đã dừng ticket' }
+const BOT_SAID = { duyet: 'Đã duyệt đề xuất', 'tra-lai': 'Đã trả lại đề xuất', 'tra-loi': 'Đã trả lời và cho làm tiếp', 'giao-may': 'Đã giao máy', 'mat-may': 'Đã lấy lại việc từ máy', 'uu-tien': 'Đã đổi ưu tiên', 'uy-quyen': 'Đã ghi nhận ủy quyền', 'thu-hoi': 'Đã thu hồi ủy quyền', dung: 'Đã dừng ticket' }
 const messageText = ({ loai, noi_dung }) => !noi_dung && ['ket-qua', 'chuyen-khach'].includes(loai) ? RESULT : noi_dung
 export const EVERYTHING = 'tat-ca'
 const LOST = 60000, STEADY = 600000 // MM-19: silent for this long is disconnected; EC-21: back for this long before it gets work again
@@ -104,8 +104,13 @@ export function openTeam(path, { readOnly = false } = {}) {
     if (!one("SELECT 1 FROM pragma_table_info('may') WHERE name = 'san_sang'")) db.exec('ALTER TABLE may ADD COLUMN san_sang INTEGER NOT NULL DEFAULT 1')
     // Up to when each summary for the Owner has looked, also when there was nothing to say.
     db.exec('CREATE TABLE IF NOT EXISTS da_tong_hop (loai TEXT PRIMARY KEY, luc INTEGER NOT NULL) STRICT')
-    // What the bot of Orca was told, and as ticket 0 when it was last there.
-    db.exec('CREATE TABLE IF NOT EXISTS bot_viec (ticket INTEGER NOT NULL, vao INTEGER NOT NULL, luc INTEGER NOT NULL, PRIMARY KEY (ticket, vao)) STRICT')
+    // What the bot of Orca was asked (`yeu_cau`, see botAsk): when, whether it arrived, and when it last looked at that ticket.
+    // As ticket 0 when it was last there at all.
+    db.exec('CREATE TABLE IF NOT EXISTS bot_viec (ticket INTEGER NOT NULL, yeu_cau INTEGER NOT NULL, luc INTEGER NOT NULL, toi INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ticket, yeu_cau)) STRICT')
+    // Old rows recorded an attempt before sending. Retry them with the same number, never assume delivery.
+    if (one("SELECT 1 FROM pragma_table_info('bot_viec') WHERE name = 'vao'")) db.exec(`
+      ALTER TABLE bot_viec RENAME COLUMN vao TO yeu_cau;
+      ALTER TABLE bot_viec ADD COLUMN toi INTEGER NOT NULL DEFAULT 0;`)
     // The project a channel left, each time. Going away and coming back leaves no other trace.
     db.exec('CREATE TABLE IF NOT EXISTS doi_kenh (id INTEGER PRIMARY KEY AUTOINCREMENT, kenh TEXT NOT NULL, du_an TEXT NOT NULL) STRICT')
   })
@@ -126,6 +131,9 @@ export function openTeam(path, { readOnly = false } = {}) {
   const log = (ticket, vai, event, from, to, data) => Number(run('INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ticket.id, new Date().toISOString(), vai, event, from, to, ticket.luot, JSON.stringify(data ?? {})).lastInsertRowid)
   const tell = (id, den, loai, noi_dung = '', nguon = null, hoi = null) => run('INSERT INTO tin (ticket, den, loai, noi_dung, nguon, hoi) VALUES (?, ?, ?, ?, ?, ?)', id, den, loai, noi_dung, nguon, hoi)
+  const notice = (id, kind, text, at) => {
+    if (!one("SELECT 1 FROM tin WHERE ticket = ? AND den = 'owner' AND loai = ? AND noi_dung = ? AND hoi = ?", id, kind, text, at)) tell(id, 'owner', kind, text, null, at)
+  }
   const channelOf = ticket => ticket.nguon.slice(0, Math.max(0, ticket.nguon.lastIndexOf('/')))
   const projectOf = kenh => one('SELECT du_an FROM kenh WHERE ma = ?', kenh)?.du_an
   const wrongProject = () => new Refused('project', 'Kênh và ticket không cùng dự án.')
@@ -141,8 +149,10 @@ export function openTeam(path, { readOnly = false } = {}) {
 
   /** The files of a ticket that is being worked on, when they are also files of this one. */
   function blockedBy(ticket) {
+    // Only a repair queued directly by QA or CI still holds files. A bot resuming after a question must wait its turn.
     for (const other of all(`SELECT id, so, de_xuat FROM ticket WHERE du_an = ? AND id <> ? AND de_xuat IS NOT NULL
-      AND (trang_thai IN (${HOLDS_FILES.map(() => '?').join()}) OR (trang_thai = 'san-sang' AND vong_sua > 0))`,
+      AND (trang_thai IN (${HOLDS_FILES.map(() => '?').join()}) OR (trang_thai = 'san-sang' AND vong_sua > 0
+        AND EXISTS (SELECT 1 FROM su_kien WHERE id = ticket.vao AND su_kien IN ('khong-dat', 'ci-loi'))))`,
       ticket.du_an, ticket.id, ...HOLDS_FILES)) {
       const path = sharedFile(ticket.de_xuat.tep, JSON.parse(other.de_xuat).tep)
       if (path) return { so: other.so, tep: path }
@@ -184,7 +194,7 @@ export function openTeam(path, { readOnly = false } = {}) {
   function event(by, id, event, data = {}, key, seen, taken = [], vao) {
     const ticket = row(id)
     if (vao !== undefined && vao !== ticket.vao) throw new Refused('stale', 'Ticket vừa chuyển bước. Xem lại rồi mới ghi.')
-    if (seen !== undefined && seen !== one('SELECT max(id) id FROM su_kien WHERE ticket = ?', id).id) throw new Refused('behind', 'Ticket vừa thay đổi. Tải lại và xem bản mới rồi mới quyết định.')
+    if (seen !== undefined && seen !== team.version(id)) throw new Refused('behind', 'Ticket vừa thay đổi. Tải lại và xem bản mới rồi mới quyết định.')
     if (key !== undefined) holding({ id, key }) // an old key is "stale", also when the state has moved on
     const { change, claimed } = next(ticket, by, event, data, isPeerReturn(event) || event === 'tra-loi' || by === 'bot-orca' ? team.history(id) : [])
     if (by === 'bot-orca' && stopped(by)) throw new Refused('stopped', 'Owner đã tạm dừng. Bot Orca không quyết định.')
@@ -224,10 +234,15 @@ export function openTeam(path, { readOnly = false } = {}) {
         id, kenh, ma, trang_thai, nhom).changes) throw new Refused('state', 'Tin đã được xử lý.')
     }
     const after = row(id)
-    if (change.trang_thai) announce(after, data)
-    // What the bot decided reaches the Owner at once, with the words it says it was told. Handing out work is in the history.
-    if (by === 'bot-orca' && (said(data.lenh) || ['duyet', 'tra-lai', 'tra-loi'].includes(event))) {
-      tell(id, 'owner', 'bot-quyet', [BOT_SAID[event] + (event === 'uy-quyen' && data.toan_bo ? ' toàn bộ' : ''), data.may, data.ly_do || data.noi_dung, said(data.lenh) && `Theo lệnh của bạn: “${data.lenh}”`].filter(Boolean).join('\n'))
+    // Taking a machine away is half of a move. The other half follows in the same moment and tells of both.
+    const half = by === 'bot-orca' && change.trang_thai === 'dang-chuyen'
+    if (change.trang_thai && !half) announce(after, data)
+    // Everything the bot decided reaches the Owner at once, with the words it says it was told.
+    if (by === 'bot-orca' && !half) {
+      const moved = ticket.trang_thai === 'dang-chuyen' && event === 'giao-may'
+      const action = moved ? `Đã chuyển máy từ ${ticket.may} sang ${data.may}` : BOT_SAID[event] + (event === 'uy-quyen' && data.toan_bo ? ' toàn bộ' : '')
+      tell(id, 'owner', 'bot-quyet', [action, !moved && data.may, data.uu_tien && `Mức ${data.uu_tien}`, data.ly_do || data.noi_dung,
+        said(data.lenh) && `Theo lệnh của bạn: “${data.lenh}”`].filter(Boolean).join('\n'))
     }
     if (ticket.duyet && ['bo-sung', 'khach-tra-loi'].includes(event)) tell(id, 'owner', 'khach-bo-sung', data.noi_dung)
     return shown(after)
@@ -311,12 +326,7 @@ export function openTeam(path, { readOnly = false } = {}) {
 
     /** Something the Owner should hear that changes nothing on the ticket. Said once for each time the ticket enters a state:
      *  the bots look again every minute, and `hoi` keeps which time it was. */
-    notice(id, loai, noi_dung) {
-      together(() => {
-        const { vao } = row(id)
-        if (!one("SELECT 1 FROM tin WHERE ticket = ? AND den = 'owner' AND loai = ? AND noi_dung = ? AND hoi = ?", id, loai, noi_dung, vao)) tell(id, 'owner', loai, noi_dung, null, vao)
-      })
-    },
+    notice: (id, loai, noi_dung) => together(() => notice(id, loai, noi_dung, row(id).vao)),
 
     /** A summary for the Owner that belongs to no ticket, and up to when (ms) it has looked. Both together, so no time is
      *  said twice or left out. Without `text` there was nothing to say. */
@@ -351,9 +361,16 @@ export function openTeam(path, { readOnly = false } = {}) {
     },
 
     /** Something happened, see `event` above. */
-    event: (...given) => together(() => event(...given)),
+    event: (...given) => team.events([given]),
     /** Several at once, or none of them: nobody sees the ticket in between. */
-    events: list => together(() => list.map(given => event(...given)).at(-1)),
+    events: list => together(() => list.map((given, i) => {
+      const after = event(...given)
+      if (given[0] === 'bot-orca' && given[2] === 'mat-may') {
+        const [by, id, action] = list[i + 1] ?? []
+        if (by !== 'bot-orca' || id !== given[1] || action !== 'giao-may') throw new Refused('machine', 'Cần giao ngay cho máy khác khi chuyển việc.')
+      }
+      return after
+    }).at(-1)),
 
     /** What the bot of Orca should decide on this ticket now: 'duyet', 'tra-loi', 'giao-may', or null when it is not its turn.
      *  Work is only for it when it can be given to somebody: `free` says whether a machine is there. */
@@ -363,18 +380,52 @@ export function openTeam(path, { readOnly = false } = {}) {
       return event === 'giao-may' && (!free || blockedBy(ticket)) ? null : event
     },
 
-    /** The bot of Orca was told about this state of the ticket, once. It answers with the commands of orca-bot.mjs, and each
-     *  of them shows that it is there. */
-    botTold: (id, vao) => Boolean(run('INSERT OR IGNORE INTO bot_viec (ticket, vao, luc) VALUES (?, ?, ?)', id, vao, Date.now()).changes),
-    botAsked: (id, vao) => one('SELECT luc FROM bot_viec WHERE ticket = ? AND vao = ?', id, vao)?.luc ?? null,
-    botForget: (id, vao) => { run('DELETE FROM bot_viec WHERE ticket = ? AND vao = ?', id, vao) },
-    botHere: (now = Date.now()) => { run('INSERT INTO bot_viec (ticket, vao, luc) VALUES (0, 0, ?) ON CONFLICT (ticket, vao) DO UPDATE SET luc = excluded.luc', now) },
-    /** It was told about this state and is still expected to answer. After a long silence nobody counts on it. */
+    /** The number of what the bot of Orca is asked now: it changes with each state of the ticket and each time the Owner gives the authority. */
+    botAsk: id => Math.max(row(id).vao, one("SELECT max(id) id FROM su_kien WHERE ticket = ? AND su_kien = 'uy-quyen'", id).id ?? 0),
+    /** What it was asked now: { luc, toi }, or null. `toi`: the message arrived. */
+    botAsked: id => one('SELECT luc, toi FROM bot_viec WHERE ticket = ? AND yeu_cau = ?', id, team.botAsk(id)) ?? null,
+    // The turn and the request number must agree even if the Owner acts while the desk is sending other mail.
+    botRequest: (id, free) => together(() => {
+      const wants = team.botTurn(id, free)
+      return wants ? { wants, number: team.botAsk(id), delivered: Boolean(team.botAsked(id)?.toi) } : null
+    }, 'BEGIN'),
+    /** Called inside claim. Bound the wait even when sending has not begun. A failed send (luc = 0) releases it immediately. */
+    botWait(id, now = Date.now()) {
+      const number = team.botAsk(id), asked = team.botAsked(id)
+      if (!asked) {
+        run('INSERT INTO bot_viec (ticket, yeu_cau, luc) VALUES (?, ?, ?)', id, number, now)
+        return true
+      }
+      if (!asked.luc) return false
+      if (now - asked.luc < BOT_SILENT) return true
+      notice(id, 'bot-im', 'Chương trình tự chọn máy cho ticket này.', number)
+      return false
+    },
+    /** Record a receipt only after sending. A restart retries an unconfirmed request with the same number. */
+    botTold: (id, number, now = Date.now()) => { run('INSERT INTO bot_viec (ticket, yeu_cau, luc, toi) VALUES (?, ?, ?, 1) ON CONFLICT (ticket, yeu_cau) DO UPDATE SET toi = 1, luc = excluded.luc WHERE toi = 0', id, number, now) },
+    botMissed: (id, number, reason) => together(() => {
+      const wants = team.botTurn(id, true)
+      if (!wants || team.botAsk(id) !== number) return
+      if (reason) {
+        if (team.botAsked(id)?.toi) return
+        run('INSERT INTO bot_viec (ticket, yeu_cau, luc) VALUES (?, ?, 0) ON CONFLICT (ticket, yeu_cau) DO UPDATE SET luc = 0', id, number)
+      }
+      const fallback = wants === 'giao-may' ? 'Chương trình tự chọn máy cho ticket này.' : 'Bạn quyết trong Admin, hoặc mở lại Orca.'
+      notice(id, 'bot-im', [reason, fallback].filter(Boolean).join(' '), number)
+    }),
+    /** It was there: it answers with the commands of orca-bot.mjs. Looking at one ticket is no sign that it works on another. */
+    botHere(id, now = Date.now()) {
+      run('INSERT INTO bot_viec (ticket, yeu_cau, luc) VALUES (0, 0, ?) ON CONFLICT (ticket, yeu_cau) DO UPDATE SET luc = excluded.luc', now)
+      if (id) run('UPDATE bot_viec SET luc = ? WHERE ticket = ? AND yeu_cau = ? AND toi = 1', now, id, team.botAsk(id))
+    },
+    /** It was asked and is still expected to answer. After a long silence nobody counts on it. */
     botBusy(id, now = Date.now()) {
-      const told = team.botAsked(id, row(id).vao)
-      return told !== null && now - Math.max(told, team.botSeen() ?? 0) < BOT_SILENT
+      const asked = team.botAsked(id)
+      return Boolean(asked?.toi) && now - asked.luc < BOT_SILENT
     },
     botSeen: () => one('SELECT luc FROM bot_viec WHERE ticket = 0')?.luc ?? null,
+    /** The bot decides this now, so nobody waits for the Owner. */
+    botDecides: id => row(id).uy_quyen === FULL && team.botBusy(id) && team.botTurn(id, true) !== null,
 
     /** The next message to send. A restart finds what was being sent: the Owner gets it again (MM-64), a customer does not,
      *  because it may have arrived. Then the Owner is asked (MM-25). */
@@ -629,7 +680,13 @@ export function openTeam(path, { readOnly = false } = {}) {
       const ticket = team.get(id), history = team.history(id), messages = team.messagesOf(id)
       return { ticket, history, messages, tin: messages.length }
     }, 'BEGIN'),
+    // The page and its version numbers must come from the same snapshot.
+    overview: () => together(() => all(`SELECT id, du_an, so, tieu_de, trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon, vao,
+      (SELECT max(id) FROM su_kien WHERE ticket = t.id) AS da_xem FROM ticket t ORDER BY uu_tien, vao`)
+      .map(t => ({ ...shown(t), bot: t.uy_quyen === FULL && team.botDecides(t.id) })), 'BEGIN'),
     get: id => shown(row(id)),
+    /** The newest entry of its history: what somebody who decides has to have seen. */
+    version: id => one('SELECT max(id) id FROM su_kien WHERE ticket = ?', id).id,
     history: id => all('SELECT * FROM su_kien WHERE ticket = ? ORDER BY id', id).map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) })),
     /** The whole history of every ticket something happened to since then (ms). */
     since: from => all('SELECT * FROM su_kien WHERE ticket IN (SELECT ticket FROM su_kien WHERE luc >= ?) ORDER BY ticket, id', new Date(from).toISOString())

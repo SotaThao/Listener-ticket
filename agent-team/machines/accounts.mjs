@@ -17,11 +17,13 @@ export function agentOf(model) {
 /** Enough to tell two accounts apart, not enough to write to one. */
 export const shortened = address => { const [name, home] = String(address || '').split('@'); return home ? `${name.slice(0, 2)}***@${home.slice(0, 2)}***` : name.slice(0, 20) }
 
-/** The window that is used most: { dung: percent, moi: when it starts again (ms) }, or nulls when it is not known. */
+/** { dung: percent of the window that is used most, moi: when it can work again (ms) }, or nulls when it is not known. With several
+ *  windows over the limit that is the one that opens last. */
 export function usedOf(limits) {
   if (limits?.status !== 'ok') return { dung: null, moi: null }
-  const [most] = [limits.session, limits.weekly, limits.monthly].filter(window => Number.isFinite(window?.usedPercent)).sort((a, b) => b.usedPercent - a.usedPercent)
-  return { dung: most?.usedPercent ?? null, moi: Number(most?.resetsAt) || null }
+  const windows = [limits.session, limits.weekly, limits.monthly].filter(window => Number.isFinite(window?.usedPercent)).sort((a, b) => b.usedPercent - a.usedPercent)
+  const over = windows.filter(window => window.usedPercent >= FULL), moi = Math.max(...(over.length ? over : windows.slice(0, 1)).map(window => Number(window.resetsAt) || Infinity))
+  return { dung: windows[0]?.usedPercent ?? null, moi: Number.isFinite(moi) ? moi : null }
 }
 
 /** [{ hang, id, ten, goi, dung, moi, chon }]. `chon`: Orca uses this one now. */
@@ -39,7 +41,7 @@ export function readAccounts(list) {
   }
   return found
 }
-export const accounts = async () => readAccounts(await orca(['account', 'list']))
+export const accounts = async options => readAccounts(await orca(['account', 'list'], options))
 
 const at = ms => new Date(ms).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
 /** The account for the next piece of work: allowed by the Owner, below the limit, the least used first. `tat`: "vendor/id" the

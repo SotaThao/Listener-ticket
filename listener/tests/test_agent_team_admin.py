@@ -239,11 +239,23 @@ class AgentTeamAdminTests(unittest.TestCase):
         # The full authority for several at once: the password every time, all of them or none.
         def give(ids, password=PASSWORD):
             return self.command(headers, "uy-quyen-nhanh", password, id=None, seen=None, data={"ds": ids})
-        self.assertEqual(give([1], None)[0], 400)
-        self.assertGreaterEqual(give([1, 99])[0], 400)
-        self.assertFalse(self.request("/api/agent-team", headers=headers)[1]["ticket"][0]["toan_bo"])
-        self.assertEqual(give([1])[0], 202)
-        self.assertTrue(self.request("/api/agent-team", headers=headers)[1]["ticket"][0]["toan_bo"])
+        self.queue("team.create('listener', { du_an: 'demo', so: 8, tieu_de: 'Ảnh', noi_dung: 'Ảnh méo', nguon: 'tg:1/8' })")
+        def tickets():
+            return self.request("/api/agent-team", headers=headers)[1]["ticket"]
+        def versions():
+            return [{"id": item["id"], "da_xem": item["da_xem"]} for item in tickets()]
+        shown = versions()
+        self.assertEqual([item["id"] for item in shown], [1, 2])
+        self.assertEqual(give(shown, None)[0], 400)
+        self.assertEqual(give([1])[0], 409)
+        self.assertEqual(give([shown[0], {"id": 99, "da_xem": 1}])[0], 409)
+        self.queue("team.event('listener', 2, 'bo-sung', { noi_dung: 'Ảnh bìa' })")
+        status, refusal = give(shown)
+        self.assertEqual((status, refusal["error"]), (409, "refused"))
+        self.assertIn("Chưa cấp quyền cho ticket nào", refusal["message"])
+        self.assertEqual([item["toan_bo"] for item in tickets()], [False, False])
+        self.assertEqual(give(versions())[0], 202)
+        self.assertEqual([item["toan_bo"] for item in tickets()], [True, True])
 
 
 if __name__ == "__main__":

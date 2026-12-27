@@ -1,17 +1,40 @@
 // Orca as machines see it: the same answers, with real worktrees, and an agent that is played from a file.
 // FAKE_ORCA is its state: { accounts, selected, plays: [{ files, says, ends, wait, uses }], log }.
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
-const FILE = process.env.FAKE_ORCA, state = JSON.parse(readFileSync(FILE, 'utf8')), args = process.argv.slice(2)
+// A poll may overlap a stop or another process reading the state. Publish a whole reply at a time.
+const FILE = process.env.FAKE_ORCA
+if (!FILE || !existsSync(FILE)) throw new Error('missing fake Orca state')
+const lock = new DatabaseSync(FILE + '.sqlite')
+lock.exec('PRAGMA busy_timeout=10000; BEGIN EXCLUSIVE')
+const state = JSON.parse(readFileSync(FILE, 'utf8')), args = process.argv.slice(2)
 const flag = name => { const i = args.indexOf('--' + name); return i < 0 ? undefined : args[i + 1] }
 const what = args.slice(0, args[0] === 'status' ? 1 : 2).join(' ')
-const reply = (value, code = 0) => { writeFileSync(FILE, JSON.stringify(state)); process.stdout.write(JSON.stringify(value)); process.exit(code) }
-const ok = result => reply({ ok: true, result }), no = (code, message = code) => reply({ ok: false, error: { code, message } }, 1)
+function reply(value, code = 0) {
+  writeFileSync(FILE + '.tmp', JSON.stringify(state))
+  renameSync(FILE + '.tmp', FILE)
+  lock.close()
+  process.stdout.write(JSON.stringify(value))
+  process.exit(code)
+}
+// "lost" applies the command but drops the reply. Other faults fail before it is applied.
+const fault = state.faults?.[what]?.shift()
+const no = (code, message = code) => reply({ ok: false, error: { code, message } }, 1)
+const ok = result => fault === 'lost' ? no('orca_missing') : reply({ ok: true, result })
 const git = (cwd, ...given) => execFileSync(process.env.MICROBIG_GIT || 'git', given, { cwd, encoding: 'utf8' })
 ;(state.log ??= []).push(what + (flag('account') ? ' ' + flag('account') : flag('worktree') && what.startsWith('worktree') ? ' ' + flag('worktree') : ''))
 if (args.at(-1) !== '--json') no('usage', 'a program always asks for JSON')
+if (state.record && ['worktree create', 'account select', 'orchestration worker-start'].includes(what)) {
+  ;(state.before ??= []).push([what, JSON.parse(readFileSync(join(state.home, 'orca.json'), 'utf8'))])
+}
+if (fault && fault !== 'lost') no(fault)
+if (state.waitFor === what) {
+  writeFileSync(join(state.home, 'waiting'), what)
+  await new Promise(done => setTimeout(done, 20000))
+}
 
 const limits = used => ({ status: 'ok', session: { usedPercent: used, resetsAt: 2e12 }, weekly: { usedPercent: 1, resetsAt: 3e12 } })
 if (what === 'status') ok({ app: { running: state.running !== false }, runtime: { appVersion: '1.0.0' } })

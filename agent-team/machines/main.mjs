@@ -19,9 +19,14 @@ export function childrenOf({ settings, desk, start = ten => fork(RUN, [settings,
       if (running.has(ten) || Date.now() < (rest.get(ten) ?? 0)) return
       const child = start(ten)
       running.set(ten, child)
-      const tell = message => { if (child.connected) child.send(message) }
+      const tell = message => { if (running.get(ten) === child && child.connected) child.send(message) }
       child.on('message', ({ viec, huy }) => {
-        if (viec) desk.give(ten, viec, { events: su_kien => tell({ id: viec.id, su_kien }), answer: answer => tell({ id: viec.id, ...answer }) })
+        if (running.get(ten) !== child) return // what it still said while it was being stopped
+        if (viec) desk.give(ten, viec, {
+          events: su_kien => tell({ id: viec.id, su_kien }),
+          // The DEV that cancelled already knows. A refusal here would turn into a question to the Owner.
+          answer: answer => { if (!answer.huy) tell({ id: viec.id, ...answer }) },
+        })
         if (huy) desk.drop(ten, huy)
       })
       const end = why => { if (running.get(ten) !== child) return; running.delete(ten); rest.set(ten, Date.now() + pause); desk.drop(ten); log(`[cong-may] DEV của ${ten} dừng: ${why}`) }
@@ -36,17 +41,29 @@ export function childrenOf({ settings, desk, start = ten => fork(RUN, [settings,
 export async function runGate({ settings, given, team, every = 2000, log = console.error }) {
   const address = gateAddress(given.cong_may), machines = openMachines(join(given.home, 'machines.sqlite')), desk = makeDesk({ machines, log }), children = childrenOf({ settings, desk, log }), waits = new Map()
   if (existsSync(join(given.home, 'may-tram'))) rmSync(join(given.home, 'may-tram'), { recursive: true, force: true }) // samples of an earlier process
-  const trying = new Set()
+  const trying = new Map()
+  const cancelSample = ten => { trying.get(ten)?.abort(); trying.delete(ten) }
   const sample = ten => {
     if (trying.has(ten)) return
-    trying.add(ten)
     const { model, effort } = stageModels(given.models, 'execution').primary
-    trySample({ home: given.home, desk, ten, model, effort }).then(result => machines.tested(ten, result)).catch(error => log(`[cong-may] ${ten}: ${error.message}`)).finally(() => trying.delete(ten))
+    const stop = new AbortController()
+    trying.set(ten, stop)
+    trySample({ home: given.home, desk, ten, model, effort, signal: stop.signal })
+      .then(result => { if (!stop.signal.aborted && !result.huy) machines.tested(ten, result) })
+      .catch(error => log(`[cong-may] ${ten}: ${error.message}`))
+      .finally(() => { if (trying.get(ten) === stop) trying.delete(ten) })
   }
   const server = gateServer({ machines, desk, log })
   await new Promise((done, fail) => { server.once('error', fail); server.listen(address.port, address.host, done) })
-  const round = () => { try { machines.gateAt(address.url); tend({ team, machines, desk, children, sample, waits, log }) } catch (error) { log(`[cong-may] ${error.message}`) } }
+  const round = () => { try { machines.gateAt(address.url); tend({ team, machines, desk, children, sample, cancelSample, waits }) } catch (error) { log(`[cong-may] ${error.message}`) } }
   round()
   const timer = setInterval(round, every)
-  return { address, server, machines, desk, close() { clearInterval(timer); children.stopAll(); server.closeAllConnections(); server.close(); machines.close() } }
+  return { address, server, machines, desk, close() {
+    clearInterval(timer)
+    children.stopAll()
+    for (const ten of trying.keys()) { cancelSample(ten); desk.drop(ten) }
+    server.closeAllConnections()
+    server.close()
+    machines.close()
+  } }
 }
