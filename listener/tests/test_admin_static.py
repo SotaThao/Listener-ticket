@@ -358,8 +358,10 @@ const sup = { chay: MODE !== "fresh", nhip: MODE === "fresh" ? null : Date.now()
 const caiDat = {
   ket_noi: MODE === "complete" ? [{ ten: "tg-chinh", loai: "telegram-bot", bot_id: 1, ten_bot: "nam_bot", quyen_doc_nhom: true, kiem_luc: Date.now(), loi: null }] : [],
   bao_cao: MODE === "complete" ? { ket_noi: "tg-chinh", den: "888", gio: 18, ten_den: "Owner" } : null,
-  bao_cao_dang_cho: null, nhat_ky: {}, bot_orca: null, loi: null,
+  bao_cao_dang_cho: null, nhat_ky: {}, bot_orca: null, loi: null, trang_api_telegram: "https://my.telegram.org/apps",
+  dang_nhap_telegram: MODE === "reload" ? { phien: "c".repeat(32), ten: "tai-khoan", buoc: "mat-khau", so_cuoi: "33", het_han: Date.now() + 300000, loi: "Mật khẩu hai lớp không đúng." } : null,
 };
+const refuse = message => ({ error: "refused", message });
 const kenh = MODE === "complete" ? [{ ma: "tg-chinh:-1001", du_an: "demo", chi_doc: false, bat: true, nguoi_gui: null, tin_cho: 0, loi: null }] : [];
 const kenhThay = MODE === "setup" ? [{ ma: "tg-chinh:-1009", ten: "Nhóm Khách", loai: "nhom", nguoi_thay: [{ ma: "4201", ten: "Anh A" }, { ma: "4202", ten: "Chị B" }], lan_cuoi: Date.now() }] : [];
 const duAn = [{ ma: "demo", ten: "Dự án mẫu", repo: "To-Chuc/demo", trong_home: false, kem_ma_nguon: true, da_xem: "h1", nhat_ky: "",
@@ -392,6 +394,23 @@ window.fetch = async (path, options = {}) => {
       caiDat.ket_noi = [{ ten: cmd.data.ten, loai: "telegram-bot", bot_id: 9, ten_bot: "shop_bot", quyen_doc_nhom: false, kiem_luc: Date.now(), loi: null }];
       return reply(202, { accepted: true, result: { ten: cmd.data.ten, ten_bot: "shop_bot", quyen_doc_nhom: false, canh_bao_privacy: true, huong_dan_privacy: "Gửi /setprivacy ở @BotFather." } });
     }
+    if (cmd.action === "tk-them") {
+      caiDat.dang_nhap_telegram = { phien: "a".repeat(32), ten: cmd.data.ten, buoc: "ma", so_cuoi: "33", het_han: Date.now() + 600000, loi: null };
+      return reply(202, { accepted: true, result: { ...caiDat.dang_nhap_telegram, loi: undefined } });
+    }
+    if (cmd.action === "tk-ma" && cmd.data.ma === "00000") { caiDat.dang_nhap_telegram.loi = "Mã đăng nhập không đúng."; return reply(409, refuse("Mã đăng nhập không đúng.")); }
+    if (cmd.action === "tk-ma" && cmd.data.ma === "11111") { caiDat.dang_nhap_telegram = null; return reply(409, refuse("Mã đăng nhập đã hết hạn.")); }
+    if (cmd.action === "tk-ma") { caiDat.dang_nhap_telegram.buoc = "mat-khau"; caiDat.dang_nhap_telegram.loi = null; return reply(202, { accepted: true, result: { ...caiDat.dang_nhap_telegram } }); }
+    if (cmd.action === "tk-mat-khau") {
+      const ten = caiDat.dang_nhap_telegram.ten;
+      caiDat.dang_nhap_telegram = null;
+      caiDat.ket_noi = [{ ten, loai: "telegram-user", bot_id: 7, ten_bot: "chu_shop", ten_hien: "Chủ Shop", so_cuoi: "33", quyen_doc_nhom: null, kiem_luc: Date.now(), loi: null, cho_den: null }];
+      return reply(202, { accepted: true, result: { ten, buoc: "xong", ten_bot: "chu_shop", ten_hien: "Chủ Shop" } });
+    }
+    if (cmd.action === "tk-huy") { caiDat.dang_nhap_telegram = null; return reply(202, { accepted: true, result: { da_huy: true } }); }
+    if (cmd.action === "bao-cao-chon" && MODE === "account") return reply(202, { accepted: true, result: { ket_noi: cmd.data.ket_noi, ma: "OneTimeCode1234567890", het_han: Date.now() + 900000, phut: 15,
+      url: caiDat.ket_noi[0].ten_bot ? "https://t.me/chu_shop?text=OneTimeCode1234567890" : null } });
+    if (cmd.action === "ket-noi-go") { caiDat.ket_noi = []; return reply(202, { accepted: true, result: { ten: cmd.data.ten, da_go: true, da_dang_xuat: false, huong_dan: "Mở ứng dụng Telegram, vào Thiết bị rồi gỡ." } }); }
     if (cmd.action === "bao-cao-chon") return reply(202, { accepted: true, result: { ket_noi: "tg-chinh", url: "https://t.me/shop_bot?start=OneTimeCode1234567890", het_han: Date.now() + 900000, phut: 15 } });
     if (cmd.action === "du-an-doc") return reply(202, { accepted: true, result: { ma_repo: 5050, repo: cmd.data.repo, ten: "Cửa hàng", trang_that: "https://shop.example/", workflows: [{ id: 77, name: "Deploy", path: ".github/workflows/deploy.yml", jobs: [{ name: "Build", steps: ["Deploy Pages", "Verify Site"] }] }] } });
     if (cmd.action === "du-an-luu") {
@@ -450,6 +469,7 @@ TEAM_SETUP_FLOW = r"""
     $("delivery-confirm").dispatchEvent(new Event("close"));
     expect(sent.at(-1).action === "he-chay-lai" && sent.at(-1).data.bot === "ba", "restart payload");
 
+    expect($("team-card-setup").textContent.includes("Chưa kết nối tài khoản Telegram."), "the account comes first in the setup list");
     // Telegram token input: password, autocomplete=off, cleared immediately on submit
     press("team-tg-add");
     await until(() => $("delivery-confirm").open, "tg dialog");
@@ -529,6 +549,115 @@ TEAM_SETUP_FLOW = r"""
     expect(document.documentElement.scrollWidth <= innerWidth, "final setup fits at " + innerWidth);
     document.title = "SETUP_PASS";
   } catch (error) { document.title = "SETUP_FAIL " + error.message; }
+})();
+"""
+TEAM_ACCOUNT_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const v = check(); if (v) return v; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (v, what) => { if (!v) throw new Error(what); };
+  const $ = id => document.getElementById(id), card = () => $("team-card-telegram").textContent, box = () => $("team-step");
+  const press = key => document.querySelector('#team-body [data-key="' + key + '"]').click();
+  const confirm = () => { $("delivery-confirm-password").value = "secret"; $("delivery-confirm-form").requestSubmit(); };
+  const closed = async what => { await until(() => !$("delivery-confirm").open, what); $("delivery-confirm").dispatchEvent(new Event("close")); };
+  const fits = what => { for (const node of [document.documentElement, ...document.querySelectorAll("dialog[open]")]) expect(node.scrollWidth <= Math.max(node.clientWidth, 1), what + " fits at " + innerWidth); };
+  const step = async (value, what) => {
+    const input = await until(() => $("delivery-field-tk-step"), what);
+    expect(input.type === "password" && input.autocomplete === "off", what + " is hidden");
+    input.value = value;
+    input.form.requestSubmit();
+    expect(input.value === "", what + " is cleared at once");
+  };
+  const secrets = ["0123456789abcdef0123456789abcdef", "+84900112233", "00000", "11111", "58231", "mat khau 2 lop"];
+  addEventListener("close", e => { if (e.isTrusted) e.stopImmediatePropagation(); }, true);
+  try {
+    await until(() => !$("team-view-link").hidden, "configured");
+    location.hash = "#agent-team";
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    $("team-overview").click();
+    await until(() => $("team-card-telegram"), "telegram card");
+    if (MODE === "reload") {
+      await until(() => box().open, "the step that waits is opened again");
+      expect(box().textContent.includes("mật khẩu hai lớp") && $("team-step-error").textContent.includes("không đúng") && $("team-step-left").textContent.includes("5 phút"), "the same step with its last error");
+      fits("the step after a reload");
+      box().dispatchEvent(new Event("cancel", { cancelable: true })); // Escape
+      expect(!box().open, "closed");
+      dispatchEvent(new HashChangeEvent("hashchange"));
+      await new Promise(r => setTimeout(r, 150));
+      expect(!box().open, "what the Owner closed stays closed");
+      press("team-tk-add");
+      expect(box().open, "and opens again by its button");
+      $("team-step-cancel").click();
+      await until(() => card().includes("Đã hủy đăng nhập Telegram."), "cancelled");
+      expect(!box().open && sent.at(-1).action === "tk-huy" && sent.at(-1).data.phien === "c".repeat(32) && !("confirm_password" in sent.at(-1)), "cancel payload");
+      document.title = "ACCOUNT_PASS";
+      return;
+    }
+    const first = async () => {
+      press("team-tk-add");
+      await until(() => $("delivery-confirm").open, "account dialog");
+      for (const name of ["tk-hash", "tk-phone"]) expect($("delivery-field-" + name).type === "password" && $("delivery-field-" + name).autocomplete === "off", name + " is hidden");
+      $("delivery-field-tk-name").value = "tai-khoan";
+      $("delivery-field-tk-id").value = "1234567";
+      $("delivery-field-tk-hash").value = secrets[0];
+      $("delivery-field-tk-phone").value = secrets[1];
+      fits("the account dialog");
+      confirm();
+      expect($("delivery-field-tk-hash").value === "" && $("delivery-field-tk-phone").value === "", "secrets are cleared at once");
+      await closed("the code is on its way");
+      await until(() => box().open, "the step dialog");
+    };
+    const buttons = [...document.querySelectorAll("#team-card-telegram .delivery-actions button")].map(node => node.textContent);
+    expect(buttons[0] === "Kết nối tài khoản Telegram" && buttons[1] === "Dùng bot thay thế", "the account first, the bot second");
+    press("team-tk-add");
+    const about = $("delivery-confirm-body");
+    expect(["thiết bị đăng nhập mới", "chỉ lưu tin của nhóm bạn đã gán", "hạn chế tài khoản gửi tự động"].every(text => about.textContent.includes(text)), "three things are said before");
+    expect(about.querySelector("a")?.href === "https://my.telegram.org/apps", "where the key comes from");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+
+    await first();
+    expect(sent.at(-1).action === "tk-them" && sent.at(-1).confirm_password === "secret" && sent.at(-1).data.so === secrets[1], "first step payload");
+    expect(box().textContent.includes("33") && document.activeElement === $("delivery-field-tk-step"), "ready to type the code");
+    fits("the code step");
+    await step("00000", "code");
+    await until(() => $("team-step-error").textContent === "Mã đăng nhập không đúng.", "the refusal in its own words");
+    await step("11111", "code");
+    await until(() => box().textContent.includes("Mã đăng nhập đã hết hạn."), "over");
+    expect(!$("delivery-field-tk-step") && $("team-step-cancel").hidden, "nothing more to type");
+    $("team-step-close").click();
+    await first();
+    await step("58231", "code");
+    await until(() => box().textContent.includes("Mật khẩu hai lớp"), "second step");
+    expect(!("confirm_password" in sent.at(-1)) && sent.at(-1).data.phien === "a".repeat(32), "bound to the first step, without the password");
+    fits("the password step");
+    await step("mat khau 2 lop", "password");
+    await until(() => !box().open && card().includes("Đã kết nối tài khoản tai-khoan (@chu_shop)"), "connected");
+    expect(["Tài khoản thật", "@chu_shop", "Chủ Shop", "2 số cuối 33", "Hoạt động"].every(text => card().includes(text)) && !card().includes("Privacy"), "what the card says");
+    expect(secrets.every(text => ![$("team-dashboard"), box(), $("delivery-confirm")].some(node => node.outerHTML.includes(text)) && [...document.querySelectorAll("input")].every(node => node.value !== text)), "no secret is left on the page");
+
+    press("team-report-choose");
+    confirm();
+    await closed("code made");
+    await until(() => card().includes("OneTimeCode1234567890"), "code shown");
+    expect(document.querySelector('#team-card-telegram a')?.href.startsWith("https://t.me/chu_shop?text=") && card().includes("gửi đúng mã này cho @chu_shop"), "code and link");
+    Object.assign(caiDat.ket_noi[0], { ten_bot: null, loi: "Telegram yêu cầu chờ.", cho_den: Date.now() + 600000 });
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => card().includes("Đang chờ Telegram") && card().includes("yêu cầu chờ đến"), "how long to wait");
+    press("team-report-choose");
+    confirm();
+    await closed("code made again");
+    await until(() => !document.querySelector("#team-card-telegram a") && card().includes("OneTimeCode1234567890") && card().includes("cho Chủ Shop"), "only the code without a username");
+    fits("the card");
+    press("team-tg-remove-tai-khoan");
+    expect($("delivery-confirm-body").textContent.includes("Đăng xuất tài khoản khỏi Telegram"), "what removing does");
+    confirm();
+    await closed("removed");
+    await until(() => card().includes("vào Thiết bị rồi gỡ"), "what is left for the Owner");
+    document.title = "ACCOUNT_PASS";
+  } catch (error) { document.title = "ACCOUNT_FAIL " + error.message; }
 })();
 """
 TEAM_ONLY_HTTP = r"""
@@ -1812,6 +1941,13 @@ class AdminStaticTests(unittest.TestCase):
         for viewport, mode in ((360, "setup"), (1440, "setup"), (360, "fresh"), (360, "complete")):
             with self.subTest(viewport=viewport, mode=mode):
                 self.assertEqual(self.headless_title(viewport, f'const MODE = "{mode}";' + TEAM_SETUP_HTTP, TEAM_SETUP_FLOW, "batches"), "SETUP_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_a_real_telegram_account_is_connected_on_the_page_in_browser(self):
+        for viewport, mode in ((360, "account"), (1440, "account"), (360, "reload")):
+            with self.subTest(viewport=viewport, mode=mode):
+                self.assertEqual(self.headless_title(viewport, f'const MODE = "{mode}";' + TEAM_SETUP_HTTP, TEAM_ACCOUNT_FLOW, "batches"), "ACCOUNT_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

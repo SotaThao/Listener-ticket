@@ -14,8 +14,8 @@ window.agentTeam = parts => {
   const FULL = 2; // `uy_quyen` of a ticket, as in flow.mjs
   const places = [["dang-lam-ro", "BA làm rõ lại"], ["dang-tai-hien", "QA tái hiện lại"], ["dang-de-xuat", "DEV đề xuất lại"], ["san-sang", "Làm tiếp theo đề xuất đã duyệt"]];
   const alwaysAsk = ["uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh", "may-them", "may-duyet", "may-go", "gh-bat-dau", "gh-khoa", "gh-go",
-    "ket-noi-them", "ket-noi-go", "bao-cao-chon", "du-an-luu", "du-an-bo"]; // as in agent_team_admin.py
-  const botNames = { listener: "Listener", ba: "BA", dev: "DEV", qa: "QA", giao: "QA & Release", "dieu-phoi": "Điều phối", "cong-may": "Cổng máy" };
+    "ket-noi-them", "ket-noi-go", "bao-cao-chon", "du-an-luu", "du-an-bo", "tk-them"]; // as in agent_team_admin.py
+  const botNames = { listener: "Listener", ba: "BA", dev: "DEV", qa: "QA", giao: "QA & Release", "dieu-phoi": "Điều phối", "cong-may": "Cổng máy", telegram: "Cổng Telegram" };
   const procStates = { "dang-chay": ["Đang chạy", "ok"], "cho-chay-lai": ["Chờ chạy lại", "hold"], "dang-khoi-dong": ["Đang khởi động", "run"], "dang-dung": ["Đang dừng", "hold"], dung: ["Đã dừng", "idle"] };
   const said = { tao: "Tạo ticket", "hoi-khach": "Hỏi người gửi", "khach-tra-loi": "Người gửi trả lời", "bo-sung": "Người gửi bổ sung", "ro-loi": "Đã rõ, cần tái hiện", "ro-viec": "Đã rõ",
     "tai-hien-duoc": "Tái hiện được", "khong-tai-hien": "Không tái hiện được", "de-xuat": "Đề xuất cách sửa", duyet: "Duyệt đề xuất", "tra-lai": "Trả lại đề xuất", "giao-may": "Giao cho máy", "bat-dau": "Bắt đầu sửa", "tra-ba": "Hỏi lại BA", "tra-qa": "Hỏi lại QA", "thieu-bang-chung": "Thiếu ảnh nghiệm thu, QA kiểm lại",
@@ -24,7 +24,7 @@ window.agentTeam = parts => {
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
   let data = null, ticket = null, numbers = null, install = null, guide = null, ghNotice = null, tgNotice = null, reportLink = null, projNotice = null, sysNotice = null;
   let pendingReqs = new Map(); // id -> action label for requests that exceeded 15s
-  let listKey = "", bodyKey = "", stepKey = "", drawn = null, timer = 0, asked = 0, shown = false;
+  let listKey = "", bodyKey = "", stepKey = "", stepOf = "github", tgLeft = "", drawn = null, timer = 0, asked = 0, shown = false;
 
   const chosen = () => Number(/^#agent-team\/([1-9]\d{0,9})$/.exec(location.hash)?.[1]) || null;
   const when = iso => new Date(iso).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
@@ -169,10 +169,10 @@ window.agentTeam = parts => {
   }
   const formatCommandLine = argv => (argv || []).map(arg => /\s|["']/.test(arg) ? '"' + arg.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"' : arg).join(" ");
 
-  /** The address comes from the server, and only GitHub or t.me becomes an external link. */
+  /** The address comes from the server, and only GitHub or Telegram becomes an external link. */
   const externalLink = (url, fallbackText = "trang cài đặt của GitHub") => {
     const parsed = URL.canParse(url) ? new URL(url) : {};
-    if (parsed.protocol !== "https:" || !["github.com", "t.me"].includes(parsed.host) || parsed.username) return element("span", "", fallbackText);
+    if (parsed.protocol !== "https:" || !["github.com", "t.me", "my.telegram.org"].includes(parsed.host) || parsed.username) return element("span", "", fallbackText);
     const a = element("a", "", url);
     a.href = url;
     a.target = "_blank";
@@ -185,8 +185,8 @@ window.agentTeam = parts => {
     const sup = data.bo_chay || { chay: false, bot: {} };
     const caiDat = data.cai_dat || { ket_noi: [], bao_cao: null };
     const gh = data.github || { ds: [], du_an: [] };
-    const validProjects = (data.du_an || []).filter(p => !p.loi);
-    const activeConns = (caiDat.ket_noi || []).filter(c => !c.loi);
+    const validProjects = (data.du_an || []).filter(p => !p.loi), conns = caiDat.ket_noi || [];
+    const activeConns = (caiDat.ket_noi || []).filter(c => !c.loi || c.cho_den);
     const hasGitHub = (gh.ds || []).some(a => a.trang_thai === "ok") || (gh.du_an || []).some(p => p.trang_thai === "ok") || (sup.routes_du_an || []).length > 0;
     const hasMachine = (data.may_tram?.ds || []).some(m => m.trang_thai === "san-sang") || (data.may || []).some(m => m.noi);
 
@@ -201,8 +201,8 @@ window.agentTeam = parts => {
         thieu: "Chưa có hồ sơ dự án hợp lệ nào.",
         nut: "Thêm dự án", mo: () => openProjectDialog(null) },
       { id: "telegram", ten: "Telegram", bat_buoc: true, xong: activeConns.length > 0,
-        thieu: "Chưa có kết nối bot Telegram đang hoạt động.",
-        nut: "Thêm kết nối", mo: () => openTelegramDialog(null) },
+        thieu: conns.length ? "Kết nối Telegram đang lỗi. Xem thẻ Telegram." : "Chưa kết nối tài khoản Telegram.",
+        nut: conns.length ? "Xem lỗi" : "Kết nối tài khoản", mo: () => conns.length ? jumpTo("team-card-telegram") : openAccountDialog(null) },
       { id: "kenh", ten: "Kênh", bat_buoc: true, xong: (data.kenh || []).some(c => c.bat),
         thieu: "Chưa gán và bật kênh nhận tin nào cho Listener.",
         nut: "Gán kênh", mo: () => validProjects.length ? decide({ id: null, ...channelSpec(null) }) : jumpTo("team-card-channels") },
@@ -306,7 +306,7 @@ window.agentTeam = parts => {
     decide({
       id: null,
       action: "ket-noi-them",
-      title: isEdit ? "Thay token: " + existingName : "Thêm kết nối Telegram",
+      title: isEdit ? "Thay token: " + existingName : "Dùng bot Telegram",
       ok: "Lưu kết nối",
       body: bodyNodes,
       payload: () => ({
@@ -323,27 +323,147 @@ window.agentTeam = parts => {
     });
   }
 
+  const isAccount = c => c?.loai === "telegram-user";
+  const callName = c => c.ten_bot ? "@" + c.ten_bot : c.ten_hien || (isAccount(c) ? "không có username" : "chưa rõ tên bot");
+  const tgLogin = () => data?.cai_dat?.dang_nhap_telegram || null;
+
+  /** The first step of a login. It asks for the password of Admin, the steps after it belong to `phien`. */
+  function openAccountDialog(existingName) {
+    if (tgLogin()) return openStep("telegram"); // the login that waits, not a second one
+    const hidden = (name, limit) => { const input = textInput(name, "", true); input.type = "password"; input.maxLength = limit; return input; };
+    const taken = (data.cai_dat?.ket_noi || []).some(c => c.ten === "telegram");
+    const nameInput = textInput("tk-name", existingName || (taken ? "" : "telegram"), true), idInput = textInput("tk-id", "", true, true), hashInput = hidden("tk-hash", 64), phoneInput = hidden("tk-phone", 30), where = element("p", "");
+    nameInput.maxLength = 31;
+    nameInput.readOnly = Boolean(existingName);
+    phoneInput.inputMode = "tel";
+    where.append("Lấy api_id và api_hash: mở ", externalLink(data.cai_dat?.trang_api_telegram, "trang my.telegram.org"), ", đăng nhập bằng số của tài khoản này rồi tạo một ứng dụng.");
+    decide({
+      id: null,
+      action: "tk-them",
+      title: existingName ? "Đăng nhập lại: " + existingName : "Kết nối tài khoản Telegram",
+      ok: "Gửi mã đăng nhập",
+      body: [
+        bullets(["Telegram coi đây là một thiết bị đăng nhập mới.", "Hệ thống chỉ lưu tin của nhóm bạn đã gán.", "Telegram có thể hạn chế tài khoản gửi tự động quá nhiều."]),
+        where,
+        dialogField("Tên kết nối (chữ thường, số, gạch ngang)", nameInput),
+        dialogField("api_id", idInput),
+        dialogField("api_hash", hashInput),
+        dialogField("Số điện thoại, có mã quốc gia (ví dụ +84)", phoneInput),
+      ],
+      payload: () => ({ ten: nameInput.value.trim(), api_id: idInput.value.trim(), api_hash: hashInput.value.trim(), so: phoneInput.value.trim() }),
+      clearSecret: () => { hashInput.value = phoneInput.value = ""; },
+      done: reply => {
+        const step = reply?.result;
+        if (!step?.phien) return;
+        tgNotice = null;
+        data.cai_dat.dang_nhap_telegram = { ...step, loi: null }; // until the next answer of the server
+        openStep("telegram");
+      },
+    });
+  }
+
+  /** A step of the login that is going on. It needs no password: the server knows it by `phien`. */
+  async function loginCommand(action, payload) {
+    try {
+      const response = await request("/api/agent-team/commands", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": data.csrf_token },
+        body: JSON.stringify({ action, id: null, seen: null, data: payload }) });
+      if (!response) return { loi: "" };
+      const reply = await response.json();
+      return response.ok ? reply.result || {} : { loi: reply.message || "Máy chủ đang bận. Hãy thử lại." };
+    } catch { return { loi: "Chưa gửi được. Hãy thử lại." }; }
+  }
+
+  function accountForm(login) {
+    const code = login.buoc === "ma", form = element("form"), input = textInput("tk-step", "", true), error = element("p", "delivery-error"), send = element("button", "action-btn delivery-primary", code ? "Gửi mã" : "Gửi mật khẩu"), foot = element("div", "delivery-actions");
+    form.autocomplete = "off";
+    input.type = "password";
+    input.maxLength = code ? 20 : 300;
+    if (code) input.inputMode = "numeric";
+    error.id = "team-step-error";
+    error.setAttribute("role", "alert");
+    input.setAttribute("aria-describedby", error.id);
+    send.type = "submit";
+    foot.append(send);
+    const left = element("p", "agent-note");
+    left.id = "team-step-left";
+    form.append(line(code ? "Telegram vừa gửi mã đăng nhập cho số có 2 số cuối " + login.so_cuoi + ". Mã thường tới trong ứng dụng Telegram." : "Tài khoản này có mật khẩu hai lớp. Nhập mật khẩu đó để xong."), left,
+      dialogField(code ? "Mã đăng nhập Telegram" : "Mật khẩu hai lớp", input), error, foot);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (send.disabled) return;
+      const typed = input.value;
+      input.value = "";
+      send.disabled = true;
+      setStatus(error, "Đang chờ Telegram trả lời…");
+      const r = await loginCommand(code ? "tk-ma" : "tk-mat-khau", code ? { phien: login.phien, ma: typed } : { phien: login.phien, mat_khau: typed });
+      if (!data) return; // logged out of Admin
+      if (r.dang_lam) pendingReqs.set(r.ma_yeu_cau, "Đăng nhập Telegram");
+      else if (r.buoc === "xong") {
+        tgNotice = "Đã kết nối tài khoản " + r.ten + " (" + callName({ ...r, loai: "telegram-user" }) + "). Nhóm của tài khoản sẽ hiện ở thẻ Kênh khi có tin mới.";
+        leaveStep();
+        data.cai_dat.dang_nhap_telegram = null;
+      } else if (r.buoc) data.cai_dat.dang_nhap_telegram = { ...login, buoc: r.buoc, loi: null };
+      await load();
+      if (r.buoc === "xong") { if (shown) jumpTo("team-card-telegram"); return; }
+      if (!form.isConnected) { if (r.loi && !tgLogin()) paintEnd(r.loi); return; } // the step is over
+      setStatus(error, r.loi || (r.dang_lam ? "Telegram trả lời chậm. Trang tự cập nhật khi xong." : ""));
+      send.disabled = false;
+      input.focus({ preventScroll: true });
+    });
+    return form;
+  }
+
+  const paintEnd = why => {
+    if (!stepBox.open || stepOf !== "telegram") return;
+    $("team-step-body").replaceChildren(quote(why), deliveryButton("Đăng nhập lại từ đầu", "", () => { leaveStep(); openAccountDialog(null); }, "team-step-again"));
+  };
+  function paintAccount() {
+    const login = tgLogin(), key = login ? login.phien + login.buoc : "end";
+    $("team-step-cancel").hidden = !login;
+    if (key !== stepKey) {
+      stepKey = key;
+      if (!login) return paintEnd("Lượt đăng nhập đã kết thúc hoặc hết hạn. Xem kết quả ở thẻ Telegram.");
+      $("team-step-body").replaceChildren(accountForm(login));
+      setStatus($("team-step-error"), login.loi || "");
+      $("delivery-field-tk-step").focus({ preventScroll: true });
+    }
+    if (login) setText($("team-step-left"), "Còn khoảng " + Math.max(1, Math.ceil((login.het_han - Date.now()) / 60000)) + " phút.");
+  }
+  /** Closed by the Owner: this login is not opened by itself again, only by its button. */
+  function leaveStep() {
+    if (stepOf === "telegram") { tgLeft = tgLogin()?.phien || tgLeft; $("team-step-body").replaceChildren(); }
+    stepBox.close();
+  }
+  async function stopAccount() {
+    const phien = tgLogin()?.phien;
+    leaveStep();
+    if (!phien) return;
+    const r = await loginCommand("tk-huy", { phien });
+    tgNotice = r.loi || "Đã hủy đăng nhập Telegram.";
+    void load();
+  }
+
   function openReportChooseDialog() {
-    const conns = (data.cai_dat?.ket_noi || []).filter(c => c.ten_bot);
+    const conns = (data.cai_dat?.ket_noi || []).filter(c => c.ten_bot || isAccount(c));
     const select = element("select");
     select.name = "report-conn";
-    for (const c of conns) select.append(new Option(c.ten + " (@" + c.ten_bot + ")", c.ten));
+    for (const c of conns) select.append(new Option(c.ten + " (" + callName(c) + ")", c.ten));
     queueMicrotask(() => wrapControl(select));
     decide({
       id: null,
       action: "bao-cao-chon",
       title: "Chọn nơi nhận báo cáo",
-      ok: "Tạo liên kết",
+      ok: "Tạo mã",
       show: "team-card-telegram", // where the link is
       body: [
-        line("Máy chủ tạo một liên kết dùng một lần (hết hạn sau 15 phút). Mở liên kết trên điện thoại và bấm Start để xác nhận."),
-        conns.length > 1 ? dialogField("Gửi qua kết nối", select) : conns.length === 1 ? line("Bot gửi báo cáo: " + conns[0].ten + " (@" + conns[0].ten_bot + ").") : line("Cần kiểm tra kết nối Telegram trước khi chọn nơi nhận báo cáo."),
+        line("Máy chủ tạo một mã dùng một lần (hết hạn sau 15 phút). Bạn gửi mã đó từ tài khoản Telegram dùng hằng ngày, và báo cáo sẽ tới tài khoản ấy."),
+        conns.length > 1 ? dialogField("Gửi qua kết nối", select) : conns.length === 1 ? line("Báo cáo gửi qua: " + conns[0].ten + " (" + callName(conns[0]) + ").") : line("Cần kiểm tra kết nối Telegram trước khi chọn nơi nhận báo cáo."),
       ],
       payload: () => ({ ket_noi: conns.length > 1 ? fieldValue("report-conn") : conns[0]?.ten || "" }),
       done: reply => {
         const r = reply?.result;
-        if (r?.url) {
-          reportLink = { url: r.url, het_han: r.het_han, ket_noi: r.ket_noi };
+        if (r?.url || r?.ma) {
+          reportLink = { url: r.url, ma: r.ma, het_han: r.het_han, ket_noi: r.ket_noi };
           tgNotice = null;
         }
       },
@@ -377,38 +497,41 @@ window.agentTeam = parts => {
     if (reportLink && (baoCao?.den && !caiDat.bao_cao_dang_cho || Date.now() >= reportLink.het_han)) reportLink = null;
 
     const topActions = element("div", "delivery-actions team-choices");
-    topActions.append(deliveryButton("Thêm kết nối Telegram", "", () => openTelegramDialog(null), "team-tg-add"));
+    topActions.append(deliveryButton(tgLogin() ? "Tiếp tục đăng nhập Telegram" : "Kết nối tài khoản Telegram", "delivery-primary", () => openAccountDialog(null), "team-tk-add"),
+      deliveryButton("Dùng bot thay thế", "", () => openTelegramDialog(null), "team-tg-add"));
 
     const connList = conns.length ? rows(conns, c => {
-      const meta = [c.ten_bot ? "@" + c.ten_bot : "chưa rõ tên bot", c.kiem_luc ? "kiểm lúc " + when(c.kiem_luc) : ""].filter(Boolean).join(" · ");
+      const real = isAccount(c), who = c.ten_bot ? "@" + c.ten_bot : callName(c);
+      const meta = [real ? "Tài khoản thật" : "Bot", real && c.ten_bot && c.ten_hien ? c.ten_hien : "", who, real && c.so_cuoi ? "số điện thoại có 2 số cuối " + c.so_cuoi : "", c.kiem_luc ? "kiểm lúc " + when(c.kiem_luc) : ""].filter(Boolean).join(" · ");
       const about = nameOf(c.ten, meta);
       if (c.loi) about.append(element("div", "agent-note team-said", "Lỗi: " + c.loi));
+      if (c.cho_den) about.append(element("div", "agent-note team-said", "Telegram yêu cầu chờ đến " + when(c.cho_den) + ". Hệ thống tự gửi tiếp sau đó."));
       if (c.quyen_doc_nhom === false) about.append(element("div", "agent-note team-said", "Privacy đang bật: mở @BotFather, gửi /setprivacy chọn Disable rồi thêm lại bot vào nhóm."));
-      const tag = c.loi ? deliveryTag("Lỗi", "danger") : c.quyen_doc_nhom === false ? deliveryTag("Privacy đang bật", "hold") : deliveryTag("Hoạt động", "ok");
+      const tag = c.cho_den ? deliveryTag("Đang chờ Telegram", "hold") : c.loi ? deliveryTag("Lỗi", "danger") : c.quyen_doc_nhom === false ? deliveryTag("Privacy đang bật", "hold") : deliveryTag("Hoạt động", "ok");
       const checkBtn = deliveryButton("Kiểm tra", "", () => decide({
         id: null, action: "ket-noi-kiem", title: "Kiểm tra kết nối " + c.ten, ok: "Kiểm tra",
-        body: [line("Kiểm tra token, webhook và quyền đọc nhóm của kết nối " + c.ten + ".")],
+        body: [line(real ? "Hỏi Telegram xem tài khoản " + c.ten + " còn đăng nhập không." : "Kiểm tra token, webhook và quyền đọc nhóm của kết nối " + c.ten + ".")],
         payload: () => ({ ten: c.ten }),
         done: reply => {
           const r = reply?.result;
           if (!r || r.dang_lam) return;
           tgNotice = r.trang_thai === "ok"
-            ? "Kết nối " + r.ten + " (@" + r.ten_bot + ") hoạt động bình thường." + (r.huong_dan_privacy ? " " + r.huong_dan_privacy : "")
+            ? "Kết nối " + r.ten + " (" + who + ") hoạt động bình thường." + (r.huong_dan_privacy ? " " + r.huong_dan_privacy : "")
             : "Kết nối " + r.ten + " lỗi: " + r.loi;
         },
       }), "team-tg-check-" + c.ten);
-      const swapBtn = deliveryButton("Thay token", "", () => openTelegramDialog(c.ten), "team-tg-swap-" + c.ten);
+      const swapBtn = real ? deliveryButton("Đăng nhập lại", "", () => openAccountDialog(c.ten), "team-tk-again-" + c.ten) : deliveryButton("Thay token", "", () => openTelegramDialog(c.ten), "team-tg-swap-" + c.ten);
       const removeBtn = deliveryButton("Gỡ", "delivery-danger", () => decide({
         id: null, action: "ket-noi-go", title: "Gỡ kết nối " + c.ten, ok: "Gỡ kết nối",
-        body: [line("Xóa tệp token của " + c.ten + ", tắt các kênh thuộc kết nối này và tắt báo cáo nếu đang gửi qua nó.")],
+        body: [line((real ? "Đăng xuất tài khoản khỏi Telegram, xóa tệp phiên của " : "Xóa tệp token của ") + c.ten + ", tắt các kênh thuộc kết nối này và tắt báo cáo nếu đang gửi qua nó.")],
         payload: () => ({ ten: c.ten }),
-        done: () => { tgNotice = "Đã gỡ kết nối " + c.ten + "."; },
+        done: reply => { tgNotice = "Đã gỡ kết nối " + c.ten + "." + (reply?.result?.huong_dan ? " " + reply.result.huong_dan : ""); },
       }), "team-tg-remove-" + c.ten);
       return [about, tag, checkBtn, swapBtn, removeBtn];
     }) : line("Chưa có kết nối Telegram nào.");
 
     const reportBtns = element("div", "delivery-actions team-choices");
-    if (conns.some(c => c.ten_bot)) reportBtns.append(deliveryButton("Chọn nơi nhận báo cáo", "", openReportChooseDialog, "team-report-choose"));
+    if (conns.some(c => c.ten_bot || isAccount(c))) reportBtns.append(deliveryButton("Chọn nơi nhận báo cáo", "", openReportChooseDialog, "team-report-choose"));
     if (baoCao?.den) {
       reportBtns.append(
         deliveryButton("Đổi giờ gửi", "", () => openReportHourDialog(baoCao.gio), "team-report-hour"),
@@ -426,12 +549,17 @@ window.agentTeam = parts => {
     }
 
     let reportLinkNode = null;
-    if (reportLink) {
+    const waiting = conns.find(c => c.ten === (reportLink || caiDat.bao_cao_dang_cho)?.ket_noi);
+    if (reportLink?.ma) {
+      const openLine = element("p", "");
+      openLine.append("Từ tài khoản Telegram bạn dùng hằng ngày, gửi đúng mã này cho " + (waiting ? callName(waiting) : reportLink.ket_noi) + ".", ...(reportLink.url ? [" Hoặc mở ", externalLink(reportLink.url, "liên kết Telegram"), " rồi bấm gửi."] : []), " Mã hết hạn sau 15 phút. Trang tự cập nhật khi xong.");
+      reportLinkNode = part("Mã xác nhận nơi nhận báo cáo (dùng một lần)", secretCommand(reportLink.ma), openLine);
+    } else if (reportLink) {
       const openLine = element("p", "");
       openLine.append("Mở ", externalLink(reportLink.url, "liên kết Telegram"), " trên điện thoại và bấm Start (hết hạn sau 15 phút). Trang tự cập nhật khi xong.");
       reportLinkNode = part("Liên kết xác nhận nơi nhận báo cáo (dùng một lần)", secretCommand(reportLink.url), openLine);
     } else if (caiDat.bao_cao_dang_cho) {
-      reportLinkNode = line("Đang chờ bấm Start trên Telegram qua " + caiDat.bao_cao_dang_cho.ket_noi + " (hết hạn lúc " + when(caiDat.bao_cao_dang_cho.het_han) + ").");
+      reportLinkNode = line((isAccount(waiting) ? "Đang chờ bạn gửi mã xác nhận tới " : "Đang chờ bấm Start trên Telegram qua ") + caiDat.bao_cao_dang_cho.ket_noi + " (hết hạn lúc " + when(caiDat.bao_cao_dang_cho.het_han) + ").");
     }
 
     const reportSummary = baoCao?.den
@@ -1056,18 +1184,21 @@ window.agentTeam = parts => {
   /** The code must be in front of the Owner: the button is also in the setup list, far above the card that has it. */
   function paintStep() {
     if (!stepBox.open) return;
+    if (stepOf === "telegram") return paintAccount();
     const login = data?.github?.dang_nhap, key = JSON.stringify([login, login?.het_han && Math.ceil((login.het_han - Date.now()) / 60000)]);
     if (key === stepKey) return;
     stepKey = key;
     $("team-step-body").replaceChildren(part(...(loginSteps(login) || ["Đang chờ máy chủ trả lời…"])));
     $("team-step-cancel").hidden = !signingIn();
   }
-  function openStep() {
+  function openStep(of = "github") {
     stepKey = "";
-    setText($("team-step-title"), "Đăng nhập GitHub");
+    stepOf = of;
+    setText($("team-step-title"), of === "github" ? "Đăng nhập GitHub" : "Kết nối tài khoản Telegram");
+    $("team-step-close").classList.toggle("delivery-primary", of === "github"); // the other has its own main button
     if (!stepBox.open) stepBox.showModal();
-    paintStep();
     $("team-step-title").focus({ preventScroll: true });
+    paintStep();
   }
 
   function connectGitHub() {
@@ -1287,22 +1418,24 @@ window.agentTeam = parts => {
       ticket = one;
       if (shown) setConfirm(data.confirm_seconds);
       draw();
+      if (shown && tgLogin() && tgLogin().phien !== tgLeft && !stepBox.open && !$("delivery-confirm")?.open) openStep("telegram"); // the page was loaded again in the middle
       paintStep();
     } catch {
       if (turn === asked && shown) setStatus($("team-status"), "Chưa đọc được Agent system. Đang thử lại.");
     }
-    const fast = shown && (signingIn() || Boolean(data?.cai_dat?.bao_cao_dang_cho) || pendingReqs.size > 0);
+    const fast = shown && (signingIn() || Boolean(tgLogin()) || Boolean(data?.cai_dat?.bao_cao_dang_cho) || pendingReqs.size > 0);
     if (turn === asked && active()) timer = setTimeout(load, fast ? 2000 : shown ? POLL : POLL * 12);
   }
 
-  $("team-step-close").addEventListener("click", () => stepBox.close());
-  $("team-step-cancel").addEventListener("click", () => { stepBox.close(); stopGitHub(); });
+  $("team-step-close").addEventListener("click", leaveStep);
+  stepBox.addEventListener("cancel", event => { event.preventDefault(); leaveStep(); });
+  $("team-step-cancel").addEventListener("click", () => { if (stepOf === "telegram") return void stopAccount(); stepBox.close(); stopGitHub(); });
   $("team-overview").addEventListener("click", () => { main.dataset.overview = "1"; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
   $("team-back").addEventListener("click", () => { main.dataset.overview = ""; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
   return {
     look: load,
     show() { main.hidden = false; shown = true; void load(); },
     hide() { main.hidden = true; shown = false; stepBox.close(); },
-    close() { asked++; clearTimeout(timer); stepBox.close(); $("team-step-body").replaceChildren(); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; pendingReqs = new Map(); listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
+    close() { asked++; tgLeft = ""; clearTimeout(timer); stepBox.close(); $("team-step-body").replaceChildren(); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; pendingReqs = new Map(); listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
   };
 };
