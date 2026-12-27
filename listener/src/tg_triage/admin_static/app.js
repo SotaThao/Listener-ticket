@@ -7033,7 +7033,7 @@
     if (!input || input.dataset.sending) return;
     const kept = reusable && confirmKept() && !input.value;
     ask.hidden = input.disabled = kept;
-    setText($(id + "-hint"), reusable ? "Nhập một lần, dùng cho mọi ticket trong 30 phút." : "Bước này ảnh hưởng mọi ticket nên luôn hỏi mật khẩu.");
+    setText($(id + "-hint"), reusable ? "Nhập một lần, dùng cho mọi ticket trong 30 phút." : "Bước quan trọng nên luôn hỏi mật khẩu.");
     $(id + "-kept").hidden = !kept;
     setText($(id + "-kept"), "Không cần nhập lại mật khẩu đến " + clockFormat.format(confirmUntil) + ".");
   }

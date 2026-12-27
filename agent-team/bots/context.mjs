@@ -59,7 +59,8 @@ export function left(dir, name, limit = 200000) {
 }
 export function answerOf(dir, name) {
   let value
-  try { value = JSON.parse(left(dir, name)) } catch { /* the same as none */ }
+  try { value = JSON.parse(left(dir, name).toString('utf8').replace(/^\uFEFF/, '')) } // Windows PowerShell puts the mark there
+  catch { /* the same as none */ }
   if (!value || typeof value !== 'object') throw new Refused('result', `Agent không để lại ${name} đọc được.`)
   validateNotes(value.luu_y)
   if (holdsSecret(JSON.stringify(value))) throw new Refused('secret', `${name} có khóa hoặc token.`)
@@ -158,17 +159,19 @@ export async function ticketFolder(ctx, ticket) {
   return dir
 }
 
-const reportAt = (ctx, number, vao) => join(ctx.home, 'tai-hien', `${ctx.project.ma}-${number}-${vao}`)
-/** The report that goes with the last thing QA said about it. None when that was "cannot reproduce", or when it was refused. */
+// Each turn of QA has its own: one that lost the ticket may still finish, and must not replace the report that was accepted.
+const reportAt = (ctx, number, luot) => join(ctx.home, 'tai-hien', `${ctx.project.ma}-${number}-${luot}`)
+/** The report that goes with the last thing QA said about it. None when that was "cannot reproduce", when it was refused, or when
+ *  BA has said since that the request is another one. */
 export function reportOf(ctx, number) {
   const ticket = ctx.team.list().find(t => t.du_an === ctx.project.ma && t.so === number), history = ticket ? ctx.team.history(ticket.id) : []
-  const at = history.findLastIndex(e => ['tai-hien-duoc', 'khong-tai-hien'].includes(e.su_kien))
-  return history[at]?.su_kien === 'tai-hien-duoc' ? reportAt(ctx, number, history.slice(0, at).findLast(e => e.tu !== e.den).id) : null
+  const last = history.findLast(e => ['tai-hien-duoc', 'khong-tai-hien', 'ro-loi', 'ro-viec'].includes(e.su_kien))
+  return last?.su_kien === 'tai-hien-duoc' ? reportAt(ctx, number, last.luot) : null
 }
 /** The report of QA and its pictures, as QA left them. DEV works in the folder of the ticket afterwards, and what it leaves
  *  there must not reach QA as evidence of its own (MM-75). */
 export function keepReport(ctx, ticket, dir) {
-  const kept = reportAt(ctx, ticket.so, ticket.vao), from = join(dir, 'evidence')
+  const kept = reportAt(ctx, ticket.so, ticket.luot), from = join(dir, 'evidence')
   rmSync(kept, { recursive: true, force: true })
   mkdirSync(join(kept, 'evidence'), { recursive: true, mode: 0o700 })
   writeFileSync(join(kept, 'RESULT.md'), left(dir, 'RESULT.md'), { mode: 0o600 })

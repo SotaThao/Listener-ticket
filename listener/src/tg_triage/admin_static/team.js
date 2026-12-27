@@ -10,13 +10,14 @@ window.agentTeam = parts => {
   const at = { "dang-lam-ro": 0, "cho-khach": 0, "dang-tai-hien": 1, "dang-de-xuat": 2, "cho-duyet": 3, "san-sang": 4, "dang-lam": 4, "dang-chuyen": 4,
     "dang-kiem": 5, "dang-giao": 5, "cho-merge": 6, "da-trien-khai": 7, "hoan-thanh": 9 };
   const tones = { "cho-duyet": "need", "cho-owner": "need", "cho-merge": "need", "cho-khach": "hold", "hoan-thanh": "ok", "da-dung": "idle" };
-  const mine = ticket => ["cho-duyet", "cho-owner"].includes(ticket.trang_thai) || ticket.trang_thai === "cho-merge" && !ticket.uy_quyen;
+  const mine = ticket => !ticket.bot && ["cho-duyet", "cho-owner"].includes(ticket.trang_thai) || ticket.trang_thai === "cho-merge" && !ticket.uy_quyen;
+  const FULL = 2; // `uy_quyen` of a ticket, as in flow.mjs
   const places = [["dang-lam-ro", "BA làm rõ lại"], ["dang-tai-hien", "QA tái hiện lại"], ["dang-de-xuat", "DEV đề xuất lại"], ["san-sang", "Làm tiếp theo đề xuất đã duyệt"]];
-  const alwaysAsk = ["uy-quyen", "chay-lai", "kenh", "may-them", "may-duyet", "may-go"]; // as in agent_team_admin.py
+  const alwaysAsk = ["uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh", "may-them", "may-duyet", "may-go"]; // as in agent_team_admin.py
   const said = { tao: "Tạo ticket", "hoi-khach": "Hỏi người gửi", "khach-tra-loi": "Người gửi trả lời", "bo-sung": "Người gửi bổ sung", "ro-loi": "Đã rõ, cần tái hiện", "ro-viec": "Đã rõ",
     "tai-hien-duoc": "Tái hiện được", "khong-tai-hien": "Không tái hiện được", "de-xuat": "Đề xuất cách sửa", duyet: "Duyệt đề xuất", "tra-lai": "Trả lại đề xuất", "giao-may": "Giao cho máy", "bat-dau": "Bắt đầu sửa", "tra-ba": "Hỏi lại BA", "tra-qa": "Hỏi lại QA", "thieu-bang-chung": "Thiếu ảnh nghiệm thu, QA kiểm lại",
     "tra-ban-sua": "Đã có bản sửa", "mat-may": "Mất kết nối máy", "nghiem-thu-dat": "Nghiệm thu đạt", "khong-dat": "Không đạt, sửa lại", "da-tao-pr": "Đã có PR", "ci-loi": "CI không đạt", "bat-dau-merge": "Bắt đầu merge",
-    "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Owner trả lời",
+    "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Trả lời",
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
   let data = null, ticket = null, numbers = null, install = null, guide = null, listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
 
@@ -37,12 +38,16 @@ window.agentTeam = parts => {
   }
   const line = text => element("p", "", text);
 
+  /** What the full authority is, in the same words wherever it is given. */
+  const fullMeans = () => [bullets(["Bot Orca quyết thay bạn: duyệt đề xuất, chọn máy, trả lời câu hỏi của các bot.", "Hệ thống tự merge và triển khai khi QA và CI đều đạt.", "Ticket vẫn về lại bạn khi hết lượt sửa, hết lượt chuyển máy, hoặc merge có vấn đề."]),
+    line("Quyền tự hết khi người gửi bổ sung sau lúc duyệt. Bạn thu hồi được bất cứ lúc nào.")];
+
   function actions(t) {
-    const list = [], id = t.id, name = "#" + t.so, add = (action, label, style, spec) => list.push(deliveryButton(label, style, () => decide({ id, action, title: label + " · " + name, ok: label, ...spec() }), "team-" + action));
+    const list = [], id = t.id, name = "#" + t.so, add = (action, label, style, spec) => list.push(deliveryButton(label, style, () => decide({ id, action, title: label + " · " + name, ok: label, ...spec() }), "team-" + action + (label === "Ủy quyền toàn bộ" ? "-toan-bo" : "")));
     const open = !["hoan-thanh", "da-dung"].includes(t.trang_thai);
     const reason = label => ({ body: [line(name + " " + t.tieu_de), dialogField(label, textArea("why", "", 2000, true))], payload: () => ({ ly_do: fieldValue("why") }) });
     if (t.trang_thai === "cho-duyet") {
-      add("duyet", "Duyệt đề xuất", "delivery-primary", () => ({ body: [line(name + " " + t.tieu_de), line("DEV chỉ được sửa các tệp sau:"), bullets(t.de_xuat.tep), line("Duyệt chưa cho phép tự merge.")] }));
+      add("duyet", "Duyệt đề xuất", "delivery-primary", () => ({ body: [line(name + " " + t.tieu_de), line("DEV chỉ được sửa các tệp sau:"), bullets(t.de_xuat.tep), line(t.uy_quyen === FULL ? "Ticket này đã được ủy quyền toàn bộ, nên sẽ tự merge khi mọi bước kiểm đều đạt." : "Duyệt chưa cho phép tự merge.")] }));
       add("tra-lai", "Trả lại", "", () => reason("Cần đổi gì"));
     }
     if (["cho-owner", "cho-khach", "da-dung"].includes(t.trang_thai)) add("tra-loi", "Trả lời và cho làm tiếp", "delivery-primary", () => {
@@ -61,7 +66,8 @@ window.agentTeam = parts => {
     });
     if (open && t.duyet && !t.uy_quyen && !t.commit_merge) add("uy-quyen", "Ủy quyền merge", t.trang_thai === "cho-merge" ? "delivery-primary" : "", () => ({
       body: [line("Cho phép hệ thống tự merge " + name + (t.pr ? " (PR #" + t.pr + ")" : "") + " khi mọi bước kiểm đều đạt."), line("Merge vào main sẽ tự cập nhật bản prototype. Quyền này chỉ dùng cho ticket này.")] }));
-    if (open && t.uy_quyen) add("thu-hoi", "Thu hồi ủy quyền", "", () => ({ body: [line(name + " sẽ chờ bạn merge.")] }));
+    if (open && t.uy_quyen !== FULL) add("uy-quyen", "Ủy quyền toàn bộ", "", () => ({ body: [line(name + " " + t.tieu_de), ...fullMeans()], payload: () => ({ toan_bo: true }) }));
+    if (open && t.uy_quyen) add("thu-hoi", "Thu hồi ủy quyền", "", () => ({ body: [line(name + (t.uy_quyen === FULL ? " sẽ chờ bạn quyết định và merge." : " sẽ chờ bạn merge."))] }));
     if (open) {
       add("uu-tien", "Đổi ưu tiên", "", () => {
         const select = element("select");
@@ -88,7 +94,7 @@ window.agentTeam = parts => {
     buttons.append(...actions(t));
     const question = stopped || t.trang_thai === "cho-khach" ? came?.du_lieu.cau_hoi || came?.du_lieu.ly_do : "";
     const nodes = [head, deliveryCardBlock("Hiện tại", pairs([["Dự án", projectName(t.du_an)], ["Trạng thái", deliveryTag(t.ten_trang_thai, tones[t.trang_thai] || "run")], ["Ưu tiên", t.uu_tien], ["Độ khó", { de: "Dễ", vua: "Vừa", kho: "Khó" }[t.do_kho] || "Chưa rõ"],
-      ["Nguồn", t.nguon === "owner" ? "Owner giao" : t.nguon], ...(t.may ? [["Máy", t.may], ["Model", t.model]] : []), ...(t.pr ? [["PR", "#" + t.pr]] : []), ["Tự merge", t.uy_quyen ? "Đã ủy quyền" : "Chưa ủy quyền"]]),
+      ["Nguồn", t.nguon === "owner" ? "Owner giao" : t.nguon], ...(t.may ? [["Máy", t.may], ["Model", t.model]] : []), ...(t.pr ? [["PR", "#" + t.pr]] : []), ["Ủy quyền", t.uy_quyen === FULL ? "Toàn bộ, bot Orca quyết" : t.uy_quyen ? "Tự merge" : "Chưa"]]),
     question && quote(question), buttons.childElementCount ? buttons : null)];
     if (t.de_xuat) nodes.push(deliveryCardBlock("Đề xuất", element("p", "team-said", t.de_xuat.nguyen_nhan), element("p", "team-said", t.de_xuat.cach_sua), element("p", "agent-note", "Tệp được sửa"), bullets(t.de_xuat.tep),
       ...(t.de_xuat.ke_hoach?.checks?.length ? [element("p", "agent-note", "DEV sẽ kiểm"), bullets(t.de_xuat.ke_hoach.checks)] : [])));
@@ -101,8 +107,8 @@ window.agentTeam = parts => {
     }
     const history = element("ol", "team-rows");
     for (const event of [...ticket.lich_su].reverse()) {
-      const row = element("li"), text = event.du_lieu.cau_hoi || event.du_lieu.ly_do || event.du_lieu.noi_dung || event.du_lieu.bang_chung || "", what = element("div", "team-name");
-      what.append(element("div", "", event.ten_vai + ": " + (said[event.su_kien] || event.su_kien)), ...(text ? [element("div", "agent-note team-said", text)] : []));
+      const row = element("li"), text = event.du_lieu.cau_hoi || event.du_lieu.ly_do || event.du_lieu.noi_dung || event.du_lieu.bang_chung || "", order = event.du_lieu.lenh, what = element("div", "team-name");
+      what.append(element("div", "", event.ten_vai + ": " + (event.su_kien === "uy-quyen" && event.du_lieu.toan_bo ? "Ủy quyền toàn bộ" : said[event.su_kien] || event.su_kien)), ...[text, order && "Theo lệnh của bạn: “" + order + "”"].filter(Boolean).map(note => element("div", "agent-note team-said", note)));
       row.append(what, element("span", "agent-note", when(event.luc)));
       history.append(row);
     }
@@ -149,15 +155,42 @@ window.agentTeam = parts => {
     const select = element("select");
     select.name = "target";
     select.append(new Option("Tạo ticket mới", ""));
-    for (const item of data.ticket) if (item.khach && [group.du_an, group.du_an_cu].includes(item.du_an) && !["hoan-thanh", "da-dung"].includes(item.trang_thai)) select.append(new Option((group.du_an_cu ? projectName(item.du_an) + " " : "") + "#" + item.so + " " + item.tieu_de, item.id));
+    for (const item of data.ticket) if (item.khach && [group.du_an, ...(group.du_an_cu || "").split(",")].includes(item.du_an) && !["hoan-thanh", "da-dung"].includes(item.trang_thai)) select.append(new Option((group.du_an_cu ? projectName(item.du_an) + " " : "") + "#" + item.so + " " + item.tieu_de, item.id));
     select.append(new Option("Bỏ qua tin trò chuyện", "bo-qua"));
     const title = dialogField("Tiêu đề ticket mới", textInput("title", "", true)), input = title.querySelector("input");
     input.maxLength = 100;
     select.addEventListener("change", () => { title.hidden = Boolean(select.value); input.required = !select.value; });
     queueMicrotask(() => wrapControl(select));
-    return { action: "nhom", title: "Xử lý tin chưa rõ", ok: "Lưu", body: [line(projectName(group.du_an) + " · " + group.kenh), group.du_an_cu && line("Lúc nhận tin, kênh thuộc " + projectName(group.du_an_cu) + ". Ticket mới sẽ vào " + projectName(group.du_an) + "."), choices, dialogField("Cách xử lý", select), title],
+    return { action: "nhom", title: "Xử lý tin chưa rõ", ok: "Lưu", body: [line(projectName(group.du_an) + " · " + group.kenh), group.du_an_cu && line("Lúc nhận tin, kênh thuộc " + group.du_an_cu.split(",").map(projectName).join(" hoặc ") + ". Ticket mới sẽ vào " + projectName(group.du_an) + "."), choices, dialogField("Cách xử lý", select), title],
       payload: () => ({ kenh: group.kenh, nhom: group.nhom, tin: selected(),
         ...(select.value === "bo-qua" ? { bo_qua: true } : select.value ? { ticket: Number(select.value) } : { tieu_de: input.value.trim() }) }) };
+  }
+
+  /** Several tickets with one password. */
+  function fullSpec(open) {
+    const choices = element("fieldset", "delivery-radios team-messages");
+    choices.append(element("legend", "", "Chọn ticket"));
+    const boxes = open.map(item => {
+      const label = element("label"), box = element("input");
+      box.type = "checkbox";
+      box.value = String(item.id);
+      label.append(box, nameOf("#" + item.so + " " + item.tieu_de, projectName(item.du_an) + " · " + item.ten_trang_thai));
+      choices.append(label);
+      return box;
+    });
+    const selected = () => boxes.filter(box => box.checked).map(box => Number(box.value)), check = () => boxes[0].setCustomValidity(selected().length ? "" : "Chọn ít nhất một ticket.");
+    choices.addEventListener("change", check);
+    check();
+    return { action: "uy-quyen-nhanh", title: "Ủy quyền toàn bộ", ok: "Ủy quyền", body: [choices, ...fullMeans()], payload: () => ({ ds: selected() }) };
+  }
+
+  function botNode(pause) {
+    const bot = data.bot_orca || {}, full = data.ticket.filter(item => item.toan_bo && !["hoan-thanh", "da-dung"].includes(item.trang_thai)), open = data.ticket.filter(item => !item.toan_bo && !["hoan-thanh", "da-dung"].includes(item.trang_thai)).slice(0, 50);
+    const tail = element("div", "delivery-actions team-choices");
+    if (open.length) tail.append(deliveryButton("Ủy quyền nhanh", "", () => decide({ id: null, ...fullSpec(open) }), "team-uy-quyen-nhanh"));
+    if (!data.dung_het) tail.append(pause("bot-orca", "Bot Orca", bot.tam_dung));
+    return deliveryCardBlock("Bot Orca", line(bot.tam_dung || data.dung_het ? "Đang tạm dừng, không quyết định gì." : bot.luc ? "Hoạt động gần nhất lúc " + when(bot.luc) + "." : "Chưa hoạt động lần nào. Tạo bot theo hướng dẫn BOT-ORCA."),
+      line(full.length ? "Được quyết thay bạn ở " + full.map(item => "#" + item.so).join(", ") + "." : "Chưa được ủy quyền ticket nào, nên chỉ xem và đề nghị."), tail);
   }
 
   function overviewNodes() {
@@ -165,6 +198,7 @@ window.agentTeam = parts => {
       body: [line(on ? name + " nhận việc trở lại." : name + " không nhận việc mới, không tạo PR, không merge và không gửi tin cho khách. Việc đang làm vẫn được lưu.")], payload: () => ({ bot }) }), "team-pause-" + bot);
     const nodes = [element("h2", "", "Tổng quan các bot"), deliveryCardBlock("Bot", rows(data.bot, bot => [nameOf(bot.ten, bot.dang_lam + " đang làm · " + bot.cho + " chờ" + (bot.tin_cho_gui ? " · " + bot.tin_cho_gui + " tin chờ gửi" : "")),
       bot.tam_dung && deliveryTag("Tạm dừng", "hold"), data.dung_het ? null : pause(bot.ma, bot.ten, bot.tam_dung)]), pause("tat-ca", "tất cả bot", data.dung_het, true))];
+    nodes.push(botNode(pause));
     const destination = m => [projectName(m.du_an), "#" + m.so, m.nguon, "tin gửi " + m.id].join(" · ");
     if (data.khong_ro.length) nodes.push(deliveryCardBlock("Không rõ đã gửi tới khách chưa", line("Mở kênh để xem, rồi chọn."), rows(data.khong_ro, message => [nameOf(message.noi_dung, destination(message)),
       ...[["Đã tới", true], ["Chưa tới, gửi lại", false]].map(([label, arrived]) => deliveryButton(label, "", () => decide({ id: null, action: "tin", title: label, ok: label,
@@ -185,6 +219,7 @@ window.agentTeam = parts => {
 
   // --- machines -----------------------------------------------------------------
   const systems = { windows: "Windows", linux: "Linux", macos: "macOS" };
+  const vendors = { codex: "Codex", claude: "Claude", antigravity: "Antigravity", copilot: "Copilot", cursor: "Cursor", opencode: "OpenCode" };
   const machineTones = { "cho-cai": "idle", "cho-duyet": "need", "dang-thu": "run", "thu-loi": "danger", "san-sang": "ok", "dang-go": "hold" };
   /** In steps of a minute, so the page is not drawn again for every beat. */
   function ago(ms) {
@@ -266,8 +301,20 @@ window.agentTeam = parts => {
     const notes = [work ? "Đang làm " + projectName(live.du_an) + " #" + work + (item.viec?.chi_tiet ? ": " + item.viec.chi_tiet : "") : "", item.thu && !item.thu.dat ? "Việc mẫu không đạt: " + item.thu.ly_do : "", ...wrong.map(check => check.ten + ": " + check.ghi_chu)].filter(Boolean);
     const about = nameOf(ten, facts.filter(Boolean).join(" · "));
     about.append(...notes.map(text => element("div", "agent-note team-said", text)));
+    // The sign-ins of the vendors on this machine. Orca takes the one that has used least of those that are on.
+    let list = null;
+    if (item.tai_khoan?.length && item.trang_thai !== "cho-cai") {
+      list = element("ul", "team-accounts");
+      for (const one of item.tai_khoan) {
+        const key = one.hang + "/" + one.id, off = (item.tat || []).includes(key), entry = element("li"), full = one.dung !== null && one.dung >= 95, label = (off ? "Cho dùng" : "Tắt") + " tài khoản";
+        entry.append(element("span", "agent-note", [vendors[one.hang] || one.hang, one.ten, one.goi, one.dung === null ? "chưa rõ hạn mức" : "đã dùng " + Math.round(one.dung) + "%"].filter(Boolean).join(" · ")), ...(off ? [deliveryTag("Đã tắt", "hold")] : full ? [deliveryTag("Hết hạn mức", "danger")] : []),
+          deliveryButton(off ? "Cho dùng" : "Tắt", "", () => decide({ id: null, action: "may-tai-khoan", title: label + ": " + ten, ok: off ? "Cho dùng" : "Tắt", body: [line((vendors[one.hang] || one.hang) + " · " + one.ten + (one.goi ? " · " + one.goi : "")), line(off ? "Ticket sau có thể dùng tài khoản này." : "Ticket sau không dùng tài khoản này. Việc đang chạy không bị dừng.")],
+            payload: () => ({ may: ten, tai_khoan: key, tat: !off }) }), name + "-tk-" + key));
+        list.append(entry);
+      }
+    }
     const away = item.trang_thai !== "cho-cai" && !item.noi;
-    return [about, away ? deliveryTag("Mất kết nối", "danger") : null, live?.nghi ? deliveryTag("Bảo trì", "hold") : null, deliveryTag(item.kiem_lai ? "Chờ kiểm lại" : item.ten_trang_thai, item.kiem_lai ? "hold" : machineTones[item.trang_thai]), ...buttons];
+    return [about, away ? deliveryTag("Mất kết nối", "danger") : null, live?.nghi ? deliveryTag("Bảo trì", "hold") : null, deliveryTag(item.kiem_lai ? "Chờ kiểm lại" : item.ten_trang_thai, item.kiem_lai ? "hold" : machineTones[item.trang_thai]), ...buttons, list];
   }
 
   function machinesNode() {
@@ -298,7 +345,7 @@ window.agentTeam = parts => {
   const part = (title, ...nodes) => { const node = element("section"); node.append(element("p", "agent-note", title), ...nodes); return node; };
 
   async function count(days) {
-    numbers = { days };
+    const mine = numbers = { days };
     draw();
     let next;
     try {
@@ -307,7 +354,7 @@ window.agentTeam = parts => {
       if (!response.ok) throw new Error();
       next = { days, found: (await response.json()).so_lieu };
     } catch { next = { days, failed: true }; }
-    if (numbers?.days !== days || !data) return; // another period was chosen, or the page was closed
+    if (numbers !== mine || !data) return; // asked again since, or the page was closed
     numbers = next;
     draw();
   }
@@ -321,7 +368,7 @@ window.agentTeam = parts => {
     else {
       const [listener, ba, dev, qa] = k.bot;
       nodes.push(part("Ticket và tốc độ, giá trị giữa", pairs([["Ticket", k.ticket.moi + " mới · " + k.ticket.xong + " xong · " + k.ticket.dung + " dừng · " + k.ticket.dang_mo + " đang mở"],
-        ["Duyệt đến bắt đầu", span(k.toc_do.xep_hang)], ["Bắt đầu đến bản sửa", span(k.toc_do.sua)], ["Bản sửa đến PR", span(k.toc_do.giao)],
+        ["Duyệt đến giao máy", span(k.toc_do.xep_hang)], ["Bắt đầu đến bản sửa", span(k.toc_do.sua)], ["Bản sửa đến PR", span(k.toc_do.giao)],
         ["Token mỗi ticket xong", k.token_moi_ticket === null ? "Chưa có" : k.token_moi_ticket.toLocaleString("vi-VN")]])),
       part("Thời gian chờ bạn, không tính cho máy hay model", pairs([["Duyệt", span(k.owner.duyet)], ["Quyết định", span(k.owner.quyet)], ["Merge", span(k.owner.merge)]])),
       part("Từng model", k.model.length ? rows(k.model, item => [nameOf(item.model, ["đạt ngay lần đầu " + share(item.dat_lan_dau).toLowerCase(), ...item.theo_do_kho.map(one => levels[one.do_kho] + " " + share(one)), "sửa " + span(item.sua).toLowerCase(), item.token.toLocaleString("vi-VN") + " token"].join(" · ")), few(item)]) : line("Chưa có.")),
@@ -351,7 +398,7 @@ window.agentTeam = parts => {
         const button = element("button"), foot = element("span", "team-line");
         button.type = "button";
         if (item.id === id) button.setAttribute("aria-current", "true");
-        foot.append(deliveryTag(item.ten_trang_thai, tones[item.trang_thai] || "run"), element("span", "agent-note", projectName(item.du_an) + " · Ưu tiên " + item.uu_tien));
+        foot.append(deliveryTag(item.bot ? "Bot Orca đang quyết" : item.ten_trang_thai, item.bot ? "run" : tones[item.trang_thai] || "run"), element("span", "agent-note", projectName(item.du_an) + " · Ưu tiên " + item.uu_tien));
         button.append(element("strong", "", "#" + item.so + " " + item.tieu_de), foot);
         button.addEventListener("click", () => { location.hash = "#agent-team/" + item.id; });
         const focused = node.contains(document.activeElement);

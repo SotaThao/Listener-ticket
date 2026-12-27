@@ -7,7 +7,10 @@ export const ROLES = {
   listener: 'Listener', ba: 'BA', dev: 'DEV',
   qa: 'QA & Release, phần AI', giao: 'QA & Release, phần chương trình', // MM-98: the AI judges, only the program delivers
   'dieu-phoi': 'Điều phối', owner: 'Owner',
+  'bot-orca': 'Bot Orca', // helps the Owner; decides only where the Owner gave it the full authority, or said so to it just now
 }
+/** `uy_quyen` of a ticket. MERGE: the program may merge it. FULL: that, and the bot of Orca decides in place of the Owner. */
+export const MERGE = 1, FULL = 2
 /** `lam`: the bot that takes the ticket from its queue. Without it the ticket waits for something from outside. */
 export const STATES = {
   'dang-lam-ro': { ten: 'Đang làm rõ', lam: 'ba' },
@@ -34,6 +37,8 @@ export const REPAIRS = 1, MOVES = 2 // MM-26, MM-24
 const on = (contract, go) => ({ [contract.event]: { ...contract, go } })
 const to = trang_thai => () => ({ trang_thai })
 const ask = by => ({ by, need: { cau_hoi: text }, go: to('cho-owner') })
+// More from the customer may change what was approved. Before an approval there is nothing yet that could change.
+const kept = t => t.uy_quyen === FULL && !t.duyet ? FULL : 0
 // The Owner decides the priority. What BA says counts only until then.
 // Other criteria are another scope: what the Owner approved, and the permission to merge it, are gone (MM-119, EC-80).
 const clear = trang_thai => (t, d) => ({ trang_thai, tieu_chi: d.tieu_chi, do_kho: d.do_kho, ...(t.uu_tien_owner ? {} : { uu_tien: d.uu_tien }),
@@ -70,7 +75,7 @@ const EVENTS = {
     return { trang_thai: 'cho-khach' }
   }), 'hoi-owner': ask('ba'), ...on(C.bug, clear('dang-tai-hien')), ...on(C.work, clear('dang-de-xuat')) },
   // The Owner may answer for a customer who cannot be reached on the channel.
-  'cho-khach': { ...on(C.reply, () => ({ trang_thai: 'dang-lam-ro', uy_quyen: 0 })), 'tra-loi': back },
+  'cho-khach': { ...on(C.reply, t => ({ trang_thai: 'dang-lam-ro', uy_quyen: kept(t) })), 'tra-loi': back },
   'dang-tai-hien': {
     ...on(C.reproduced, to('dang-de-xuat')),
     ...on(C.missing, to('dang-lam-ro')),
@@ -78,23 +83,24 @@ const EVENTS = {
   },
   'dang-de-xuat': {
     ...askPeer(C.toBA, 'dang-lam-ro'), ...askPeer(C.toQA, 'dang-tai-hien'),
-    // A new proposal is a new scope: the approval and the permission to merge of the old one are gone (MM-41).
-    ...on(C.proposal, (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { main: d.main, nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep, ke_hoach: d.ke_hoach }, duyet: 0, uy_quyen: 0 })),
+    // A new proposal is a new scope: the approval and the permission to merge of the old one are gone (MM-41). The full
+    // authority stays: it is there to decide about proposals.
+    ...on(C.proposal, (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { main: d.main, nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep, ke_hoach: d.ke_hoach }, duyet: 0, uy_quyen: t.uy_quyen === FULL ? FULL : 0 })),
     'hoi-owner': ask('dev'),
   },
   'cho-duyet': {
-    duyet: { by: 'owner', go: ready },
-    'tra-lai': { by: 'owner', need: { ly_do: text }, go: to('dang-de-xuat') },
+    duyet: { by: 'owner', bot: true, go: ready },
+    'tra-lai': { by: 'owner', bot: true, need: { ly_do: text }, go: to('dang-de-xuat') },
   },
-  'san-sang': { ...on(C.assign, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model })),
+  'san-sang': { ...on({ ...C.assign, bot: true }, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model })),
     'hoi-owner': ask('dieu-phoi') },
   'dang-lam': {
     'bat-dau': { by: 'dev', need: { duyet: number, main: text }, go: () => ({}) }, // which approval, on which version of main
     ...on(C.fix, (t, d) => ({ trang_thai: 'dang-kiem', ban_sua: d.ban_sua })),
     'hoi-owner': ask('dev'),
-    'mat-may': { by: 'dieu-phoi', need: { ly_do: text }, go: t => ({ trang_thai: t.chuyen < MOVES ? 'dang-chuyen' : 'cho-owner' }) },
+    'mat-may': { by: 'dieu-phoi', bot: true, need: { ly_do: text }, go: t => ({ trang_thai: t.chuyen < MOVES ? 'dang-chuyen' : 'cho-owner' }) },
   },
-  'dang-chuyen': { ...on(C.reassign, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model, chuyen: t.chuyen + 1 })), 'hoi-owner': ask('dieu-phoi') },
+  'dang-chuyen': { ...on({ ...C.reassign, bot: true }, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model, chuyen: t.chuyen + 1 })), 'hoi-owner': ask('dieu-phoi') },
   'dang-kiem': { ...on(C.accepted, to('dang-giao')), ...on(C.rejected, repair), 'hoi-owner': ask('qa') },
   'dang-giao': { ...on(C.missingProof, to('dang-kiem')), 'da-tao-pr': { by: 'giao', need: { pr: number }, go(t, d) {
     if (t.pr && t.pr !== d.pr) throw new Refused('second_pr', `Ticket đã có PR #${t.pr}. Sửa tiếp trên PR đó.`) // MM-15
@@ -110,22 +116,43 @@ const EVENTS = {
     ...on(C.merged, (t, d) => ({ trang_thai: 'da-trien-khai', commit_merge: d.commit })),
     'merge-loi': badMerge },
   'da-trien-khai': { ...on(C.live, to('hoan-thanh')), ...on(C.liveFailed, to('cho-owner')) },
-  'cho-owner': { 'tra-loi': back },
+  'cho-owner': { 'tra-loi': { ...back, bot: true } },
   'hoan-thanh': {},
   'da-dung': { 'tra-loi': back },
 }
 /** In every state that is not the end. The ticket stays where it is, except when the Owner stops it. */
 const ALWAYS = {
   // MM-41, EC-25: more from the customer after the approval may change the scope, so nothing merges by itself any more.
-  'bo-sung': { by: 'listener', need: { noi_dung: text }, go: () => ({ uy_quyen: 0 }) },
-  'uu-tien': { by: 'owner', need: { uu_tien: oneOf(1, 2, 3) }, go: (t, d) => ({ uu_tien: d.uu_tien, uu_tien_owner: 1 }) },
-  'uy-quyen': { by: 'owner', go(t) {
+  'bo-sung': { by: 'listener', need: { noi_dung: text }, go: t => ({ uy_quyen: kept(t) }) },
+  'uu-tien': { by: 'owner', bot: true, need: { uu_tien: oneOf(1, 2, 3) }, go: (t, d) => ({ uu_tien: d.uu_tien, uu_tien_owner: 1 }) },
+  // The full authority includes the approval, so it may be given before there is a proposal.
+  'uy-quyen': { by: 'owner', bot: 'lenh', go(t, d) {
+    if (d.toan_bo === true) return { uy_quyen: FULL }
     if (!t.duyet) throw new Refused('not_approved', 'Duyệt đề xuất trước, rồi mới ủy quyền merge.')
-    return { uy_quyen: 1 }
+    return { uy_quyen: MERGE }
   } },
-  'thu-hoi': { by: 'owner', go: () => ({ uy_quyen: 0 }) },
-  dung: { by: 'owner', need: { ly_do: text }, go: to('da-dung') },
+  'thu-hoi': { by: 'owner', bot: true, go: () => ({ uy_quyen: 0 }) },
+  dung: { by: 'owner', bot: 'lenh', need: { ly_do: text }, go: to('da-dung') },
 }
+
+const RETURNS = 2 // proposals the bot may send back by itself before it has to approve one or leave it to the Owner
+/** May the bot of Orca say this? With `lenh`, the words the Owner has just said to it, it passes on a decision of the Owner.
+ *  By itself it decides only with the full authority, and never round the limits that bring a ticket to the Owner. */
+function botMay(ticket, event, { lenh }, rule, history) {
+  if (text.valid(lenh)) return
+  if (rule.bot === 'lenh') throw new Refused('not_authorized', 'Việc này cần lệnh trực tiếp của Owner. Ghi nguyên văn lệnh đó vào --lenh.')
+  if (ticket.uy_quyen !== FULL) throw new Refused('not_authorized', 'Ticket chưa được ủy quyền toàn bộ, và chưa có lệnh trực tiếp của Owner.')
+  const since = history.slice(history.findLastIndex(e => e.su_kien === 'uy-quyen') + 1), own = e => e.vai === 'bot-orca' && !text.valid(e.du_lieu?.lenh)
+  if (event === 'tra-lai' && since.filter(e => own(e) && e.su_kien === event).length >= RETURNS) throw new Refused('limit', `Bot đã trả lại đề xuất ${RETURNS} lần. Duyệt, hoặc để Owner quyết.`)
+  if (event !== 'tra-loi') return
+  const cause = history.findLast(e => e.den === 'cho-owner' && e.tu !== e.den)
+  if (cause?.su_kien !== 'hoi-owner') throw new Refused('limit', 'Ticket đã hết lượt sửa, hoặc merge hay trang thật có vấn đề. Owner phải quyết.')
+  const asker = e => history.findLast(other => other.id < e.id && other.den === 'cho-owner' && other.tu !== other.den)?.vai
+  if (since.some(e => own(e) && e.su_kien === event && asker(e) === cause.vai)) throw new Refused('limit', `Bot đã trả lời ${ROLES[cause.vai]} một lần. Câu này để Owner quyết.`)
+}
+
+/** Would the bot be allowed to do this by itself now? */
+export const botCan = (ticket, event, history) => { try { botMay(ticket, event, {}, {}, history); return true } catch { return false } }
 
 /** What changes on the ticket when `by` says `event`. Throws Refused when it may not, or says too little. */
 export function next(ticket, by, event, data = {}, history = []) {
@@ -133,7 +160,8 @@ export function next(ticket, by, event, data = {}, history = []) {
   const own = Object.hasOwn(EVENTS[ticket.trang_thai], event) ? EVENTS[ticket.trang_thai][event] : null
   const rule = own || (!state.het && Object.hasOwn(ALWAYS, event) ? ALWAYS[event] : null)
   if (!rule) throw new Refused('state', `Ticket đang ở "${state.ten}", không nhận "${event}".`)
-  if (rule.by !== by) throw new Refused('role', `${ROLES[by] || by} không được làm "${event}".`)
+  if (by === 'bot-orca' && rule.bot) botMay(ticket, event, data, rule, history)
+  else if (rule.by !== by) throw new Refused('role', `${ROLES[by] || by} không được làm "${event}".`)
   validate(rule.need, event, data, ticket)
   return { change: rule.go(ticket, data, history), claimed: Boolean(own) && state.lam === by }
 }

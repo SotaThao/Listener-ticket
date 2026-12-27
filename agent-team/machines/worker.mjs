@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The program of a worker machine. It calls the gate, does one job at a time in a folder of its own, and sends back what
-// the Agent left there. It has no GitHub key and knows no ticket: only the files of the job.
+// The program of a worker machine. It calls the gate, has Orca do one job at a time in a worktree of its own, and sends back
+// what the Agent left there. It has no GitHub key and knows no ticket: only the files of the job.
 //   node worker.mjs cai <address> <code>   once: check this machine and ask the Owner for approval
 //   node worker.mjs chay                   work, and start again after a fault or a new version
 //   node worker.mjs kiem | tu-chay | thoi-tu-chay
@@ -12,11 +12,13 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commitBaseline } from '../../listener/gd2-native/microbig-workspace.mjs'
 import { turnOff, turnOn } from './autostart.mjs'
+import { accounts } from './accounts.mjs'
 import { look as check, system, tools } from './checks.mjs'
+import { orcaHands } from './orca.mjs'
 import { changes, decode, encode, look, put } from './pack.mjs'
 
 const HOME = process.env.AGENT_TEAM_MAY_HOME || join(homedir(), '.agent-team'), CONFIG = join(HOME, 'may.json'), APP = join(HOME, 'app')
-const WORK = join(HOME, 'work'), FOREVER = 2 ** 31 - 1, WIN = process.platform === 'win32'
+const FOREVER = 2 ** 31 - 1, WIN = process.platform === 'win32'
 const BEAT = Number(process.env.AGENT_TEAM_MAY_BEAT) || 10000, SYNC = Math.min(2000, BEAT)
 const NEW_VERSION = 75, WAIT_CHECK = 60000, LATER_CHECK = 600000
 /** Ends early when `signal` fires. */
@@ -47,16 +49,41 @@ function command([name, ...args], cwd, signal) {
   })
 }
 
-/** Do the job `id`. `agent` takes what runAgent takes. Resolves when the gate has the result, or no longer wants it. */
-export async function work(link, id, { agent, root = WORK, every = SYNC, stop = new AbortController() }) {
-  const dir = join(root, id.replace(/[^\w-]/g, '')), ask = (method, value) => call(link, method, '/viec/' + id, value)
-  const gone = error => [401, 410].includes(error.status)
+/** A plain folder for a job, for an agent that needs no Orca. */
+export function folder(root, agent) {
+  let dir
   const clear = () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 })
-  clear()
-  mkdirSync(dir, { recursive: true })
+  return {
+    async open({ id }, base) {
+      dir = join(root, id.replace(/[^\w-]/g, ''))
+      clear()
+      mkdirSync(dir, { recursive: true })
+      if (base.length) { put(dir, { tep: base }); await commitBaseline(join(dir, 'repo')) }
+      return dir
+    },
+    agent,
+    async close() { if (dir) clear() },
+  }
+}
+
+/** Do the job `id`. `hands`: where it is done and by whom, see orca.mjs. Resolves when the gate has the result, or no longer wants it. */
+export async function work(link, id, { hands, every = SYNC, stop = new AbortController() }) {
+  const ask = (method, value) => call(link, method, '/viec/' + id, value)
+  const gone = error => [401, 410].includes(error.status)
   let events = [], known = new Map(), before = new Map(), busy = false, ended = false, watch
   try {
-    const job = await ask('GET'), skip = new RegExp(job.bo_qua), repo = join(dir, 'repo')
+    const job = await ask('GET'), skip = new RegExp(job.bo_qua)
+    // The code as it was, so the changes so far show as changes.
+    const original = new Map(job.goc), code = job.tep.filter(([path]) => path.startsWith('repo/')), now = new Set(code.map(([path]) => path))
+    const base = [...code.map(([path, data, runs]) => [path, original.get(path.slice(5)) ?? data, runs]), ...job.goc.filter(([path]) => !now.has('repo/' + path)).map(([path, data]) => ['repo/' + path, data, 0])]
+    let dir, repo
+    const fault = error => ({ loi: { message: error.message, reason: error.reason, quota: error.quota === true, resetAt: error.resetAt ?? null } })
+    try { dir = await hands.open(job, base) } catch (error) {
+      // Without a place to work there is nothing to send but the reason.
+      for (let pause = every; !stop.signal.aborted; pause = Math.min(pause * 2, 60000)) try { await ask('POST', { xong: fault(error) }); return true } catch (failed) { if (gone(failed)) return false; say(failed.message); await wait(pause, stop.signal) }
+      return false
+    }
+    repo = join(dir, 'repo')
     const ours = path => path === 'RESULT.json' || /^journal(?:\/buoc-\d{1,3}\.md)?$/.test(path) || /^(?:evidence|logs)(?:\/[^/]+)?$/.test(path) || path === 'repo' || (path.startsWith('repo/') && !skip.test(path.slice(5)))
     /** Send what is new. A note counts when it has stayed the same between two looks, and takes the code of that moment along. */
     const send = async xong => {
@@ -75,13 +102,7 @@ export async function work(link, id, { agent, root = WORK, every = SYNC, stop = 
       } finally { busy = false }
     }
     for (const name of ['evidence', 'journal', 'logs']) mkdirSync(join(dir, name), { recursive: true })
-    const original = new Map(job.goc), code = job.tep.filter(([path]) => path.startsWith('repo/'))
-    if (code.length) {
-      const now = new Set(code.map(([path]) => path))
-      put(dir, { tep: [...code.map(([path, data, runs]) => [path, original.get(path.slice(5)) ?? data, runs]), ...job.goc.filter(([path]) => !now.has('repo/' + path)).map(([path, data]) => ['repo/' + path, data, 0])] })
-      await commitBaseline(repo)
-      put(dir, { xoa: job.goc.map(([path]) => 'repo/' + path).filter(path => !now.has(path)) })
-    }
+    put(dir, { xoa: job.goc.map(([path]) => 'repo/' + path).filter(path => !now.has(path)) })
     put(dir, { tep: job.tep })
     known = before = look(dir, ours)
     watch = setInterval(() => { send().catch(error => { if (gone(error)) stop.abort(); else say(error.message) }) }, every)
@@ -89,11 +110,11 @@ export async function work(link, id, { agent, root = WORK, every = SYNC, stop = 
     try {
       if (job.cai_dat) await command(job.cai_dat.lenh, repo, stop.signal)
       for (const one of job.chuan_bi) await command(one, repo, stop.signal)
-      const { usage } = await agent({ ticketDir: dir, model: job.model, effort: job.effort, prompt: job.prompt.replaceAll(job.dir, dir), storageState: null, staffSession: null, timeoutMs: FOREVER, signal: stop.signal,
+      const { usage } = await hands.agent({ ticketDir: dir, model: job.model, effort: job.effort, prompt: job.prompt.replaceAll(job.dir, dir), storageState: null, staffSession: null, timeoutMs: FOREVER, signal: stop.signal,
         onProgress: event => { events.push(event) } }) ?? {}
       xong = { ket_qua: { usage } }
     } catch (error) {
-      xong = { loi: { message: error.message, reason: error.reason, quota: error.quota === true, resetAt: error.resetAt ?? null } }
+      xong = fault(error)
     }
     clearInterval(watch)
     // The result is the only copy: it waits here until the gate has it.
@@ -106,7 +127,7 @@ export async function work(link, id, { agent, root = WORK, every = SYNC, stop = 
     throw error
   } finally {
     clearInterval(watch)
-    clear() // pictures and words of a customer do not stay on a machine (MM-52)
+    await hands.close().catch(error => say('chưa dọn được thư mục việc: ' + error.message)) // pictures and words of a customer do not stay on a machine (MM-52)
   }
 }
 
@@ -146,15 +167,17 @@ async function install(url, ma) {
 async function serve() {
   const link = readConfig()
   if (!link) { console.error('Máy này chưa cài. Chạy lệnh cài trong Admin.'); return 0 }
-  const { runAgent } = await import('../../listener/gd2-native/vendor-agent.mjs'), { codex } = tools(HOME)
-  const agent = options => runAgent({ ...options, codexBin: tools(HOME).codex || codex })
-  let current = null, checked = 0, asked = true, state = '', stop = new AbortController()
-  rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  let current = null, checked = 0, asked = true, state = '', stop = new AbortController(), off = [], counted = 0
+  const hands = orcaHands({ home: HOME, off: () => off, log: say })
+  await hands.clean().catch(error => say('chưa dọn được việc cũ: ' + error.message))
   for (;;) {
     try {
       let found = {}
       if (!current && (asked || Date.now() - checked > (['cho-duyet', 'thu-loi'].includes(state) ? WAIT_CHECK : LATER_CHECK))) { found = await check(HOME, { gate: true }); found.that.ban = version() }
+      // Also while it works: that is when an account is used up.
+      if (Date.now() - counted > WAIT_CHECK) { counted = Date.now(); found.tai_khoan = await accounts().catch(() => undefined) }
       const answer = await call(link, 'POST', '/nhip', { ...found, viec: current })
+      off = answer.tat || []
       if (found.kiem) { checked = Date.now(); asked = false }
       if (answer.trang_thai !== state) say('trạng thái: ' + (state = answer.trang_thai))
       asked ||= answer.kiem_lai
@@ -163,13 +186,13 @@ async function serve() {
         current = answer.viec
         stop = new AbortController()
         say('nhận việc ' + current)
-        work(link, current, { agent, stop }).then(done => say(done ? 'đã trả việc' : 'việc này không còn cần'), error => say('việc hỏng: ' + error.message)).finally(() => { current = null })
+        work(link, current, { hands, stop }).then(done => say(done ? 'đã trả việc' : 'việc này không còn cần'), error => say('việc hỏng: ' + error.message)).finally(() => { current = null })
       }
     } catch (error) {
       if (error.status === 401) {
         stop.abort()
         for (let i = 0; current && i < 100; i++) await wait(100)
-        rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+        await hands.forget().catch(error => say('chưa dọn hết trong Orca: ' + error.message))
         rmSync(CONFIG, { force: true })
         turnOff(system(), { node: process.execPath, worker: fileURLToPath(import.meta.url), uid: String(process.getuid?.() ?? '') })
         say('Máy này đã được gỡ trong Admin. Đã xóa khóa và dữ liệu việc.')
@@ -181,12 +204,10 @@ async function serve() {
   }
 }
 
-/** The tools are named by variables that the runner reads when it is loaded. So the work runs in a program of its own. */
+/** The work runs in a program of its own, so a fault or a new version only starts that one again. */
 async function supervise() {
   for (;;) {
-    const { codex, playwright, browsers, codexHome } = tools(HOME)
-    const env = { ...process.env, GD2_CODEX_BIN: codex, GD2_NODE: process.execPath, GD2_PLAYWRIGHT_CLI: playwright, PLAYWRIGHT_BROWSERS_PATH: browsers, CODEX_HOME: codexHome }
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'lam'], { env, stdio: 'inherit', windowsHide: true })
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'lam'], { stdio: 'inherit', windowsHide: true })
     const end = signal => { child.kill(signal); process.exit(0) }
     for (const signal of ['SIGTERM', 'SIGINT']) process.removeAllListeners(signal).once(signal, () => end(signal))
     const code = await new Promise(done => { child.on('close', done); child.on('error', () => done(1)) })

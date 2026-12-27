@@ -176,6 +176,14 @@ class Deliver(Case):
         self.github.pulls[first].update(state="closed", merged_at="2026-12-26T00:00:00Z")
         self.assertNotEqual(first, self.do("deliver")["pr"])
 
+    def test_a_pull_request_that_was_merged_before_its_number_arrived_is_the_one_of_this_fix(self):
+        self.github.fail("POST", "/pulls$", applied=True)
+        self.assertEqual("error", self.do("deliver", known=[])["status"])
+        [(number, pull)] = self.github.pulls.items()
+        pull.update(state="closed", merged_at="2026-12-26T00:00:00Z")
+        self.assertEqual({"status": "done", "pr": number, "head": pull["head"]["sha"]}, self.do("deliver", known=[]))
+        self.assertNotEqual(number, self.do("deliver", known=[number])["pr"], "one the ticket had before says nothing about this fix")
+
     def test_a_renamed_file_is_other_content(self):
         pr = self.ready()["pr"]
         self.assertEqual([], self.do("look", pr=pr)["reasons"])
@@ -462,6 +470,19 @@ class LookAndMerge(Case):
         self.assertEqual("unverified", landing()["deployed"])
         self.assertEqual(before, len(self.github.writes("")))
 
+    def test_nothing_is_on_its_way_once_the_site_has_gone_on_from_it(self):
+        ready = self.ready()
+        commit = self.do("merge", **ready)["commit"]
+        landing = lambda: self.do("landing", pr=ready["pr"])["deployed"]
+        self.github.deploy(commit, conclusion="failure", site=False)
+        self.assertEqual("unverified", landing())
+        self.github.site = self.github.push_main({FILE_B: b"const c = 4;\n"})
+        self.assertEqual("verified", landing(), "its own run failed")
+        self.github.runs.clear()
+        self.assertEqual("verified", landing(), "and GitHub does not list it any more")
+        self.github.site = self.main
+        self.assertEqual("waiting", landing())
+
     def test_a_later_merge_is_live_already(self):
         ready = self.ready()
         commit = self.do("merge", **ready)["commit"]
@@ -597,7 +618,12 @@ class Issue(Case):
                      "mã xác thực là DemoZulu", "/order?client=\"Nguyen DemoZulu\" nhé", "#/order/DemoZulu", "example.org/u/DemoZulu%40example.org"):
             self.assertNotIn("DemoZulu", github_cli.clean(text), text)
         self.assertNotIn("123456", github_cli.clean("Mã OTP 123456 của bạn"))
-        for text in ("Quên mật khẩu thì bấm vào đâu", "Đổi mật khẩu không được", "Nhập mã OTP xong bị treo", "Lỗi #119 tăng 5%", "Sao vậy?", 'đặt tên="Ảnh lớn" bị lỗi'):
+        for text in ("Mã OTP của quý khách là 123456", "Mã OTP 123 456 của bạn", "123456 là mã OTP của bạn", "mã đăng nhập: 123456", "Mã kích hoạt tài khoản mới là 12-34-56"):
+            self.assertNotRegex(github_cli.clean(text), r"\d", text)
+        for text in ("Mật khẩu tạm thời là DemoZulu9", "Mật khẩu demo!DemoZulu", "khóa của tôi là DemoZulu", "https://Demo%40example.org:DemoZulu9!@site.example/", "//a:DemoZulu@h.example/x",
+                     "Demo%40example.org:DemoZulu9@site.example", "https://a:De?mo#DemoZulu@site.example", """https://example.org/orders?client="O'Neil DemoZulu" nhé"""):
+            self.assertNotIn("DemoZulu", github_cli.clean(text), text)
+        for text in ("Bấm vào khóa tài khoản là bị treo, không quay lại được", "Mở PR #119/120 không được", "Nhập OTP 2FA, trang bị treo", "Mật khẩu của em nhập đúng mà báo lỗi 500", "Quên mật khẩu thì bấm vào đâu", "Đổi mật khẩu không được", "Nhập mã OTP xong bị treo", "Lỗi #119 tăng 5%", "Sao vậy?", 'đặt tên="Ảnh lớn" bị lỗi'):
             self.assertEqual(text, github_cli.clean(text))
 
     def test_the_program_ends_with_the_one_that_asked(self):

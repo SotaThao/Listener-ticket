@@ -1,34 +1,21 @@
 // What a machine looks at before it says that it can work. `dat`: true, false, or null when this system does not tell.
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { statfs } from 'node:fs/promises'
-import { homedir, hostname, platform, release, tmpdir, type, userInfo } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { hostname, platform, release, tmpdir, type, userInfo } from 'node:os'
+import { join } from 'node:path'
+import { NAMES, readAccounts } from './accounts.mjs'
+import { orca } from './orca-cli.mjs'
 
 const DISK = 10 // GB
-const WIN = process.platform === 'win32'
 export const system = (name = platform()) => ({ win32: 'windows', darwin: 'macos' })[name] ?? name
 /** Runs a program without a shell. Never throws: { ok, out }. */
 export const run = (file, args, { timeout = 30000, env } = {}) => new Promise(done => execFile(file, args, { timeout, windowsHide: true, env: { ...process.env, ...env } }, (error, stdout, stderr) => done({ ok: !error, out: `${stdout}\n${stderr}`.trim() })))
 
-/** Where the tools of the guide are. What is not there is looked for in PATH. */
+/** Where the tools of the guide are. */
 export function tools(home) {
-  const modules = join(home, 'tools', 'node_modules'), playwright = join(modules, 'playwright', 'cli.js')
-  const inPath = names => (process.env.PATH || '').split(delimiter).flatMap(folder => names.map(name => join(folder, name))).find(file => existsSync(file) && statSync(file).isFile())
-  // The package of Codex starts a program of its own for each system. On Windows only that one can be started without a shell.
-  const native = (folder = modules, deep = 0) => {
-    for (const entry of existsSync(folder) && deep < 9 ? readdirSync(folder, { withFileTypes: true }) : []) {
-      const full = join(folder, entry.name)
-      if (entry.isFile() && entry.name === (WIN ? 'codex.exe' : 'codex')) return full
-      if (entry.isDirectory() && (deep > 1 || ['@openai', '.bin'].includes(entry.name) || /^codex/.test(entry.name))) { const found = native(full, deep + 1); if (found) return found }
-    }
-  }
-  return {
-    codex: process.env.AGENT_TEAM_CODEX || native(join(modules, '@openai'), 1) || inPath(WIN ? ['codex.exe'] : ['codex']) || '',
-    playwright: process.env.GD2_PLAYWRIGHT_CLI || (existsSync(playwright) ? playwright : ''),
-    browsers: process.env.PLAYWRIGHT_BROWSERS_PATH || join(home, 'browsers'),
-    codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
-  }
+  const playwright = join(home, 'tools', 'node_modules', 'playwright', 'cli.js')
+  return { playwright: process.env.GD2_PLAYWRIGHT_CLI || (existsSync(playwright) ? playwright : ''), browsers: process.env.PLAYWRIGHT_BROWSERS_PATH || join(home, 'browsers') }
 }
 
 export const sleepOff = {
@@ -56,23 +43,23 @@ async function browser({ playwright, browsers }) {
 /** { that, kiem }: what this machine is, and each condition. `gate`: true when it has just answered. */
 export async function look(home, { gate = null } = {}) {
   const he = system(), found = tools(home)
-  const [disk, sleep, power, git, shot, login, orca] = await Promise.all([
+  const [disk, sleep, power, git, shot, app, list] = await Promise.all([
     statfs(home).then(info => Math.floor(info.bavail * info.bsize / 1e9), () => null), sleeping(he), powerful(he), run(process.env.MICROBIG_GIT || 'git', ['--version']), browser(found),
-    found.codex ? run(found.codex, ['login', 'status'], { env: { CODEX_HOME: found.codexHome } }) : null,
-    run(WIN ? join(process.env.LOCALAPPDATA || '', 'Programs', 'orca', 'resources', 'bin', 'orca.exe') : he === 'linux' ? 'orca-ide' : 'orca', ['--version'], { timeout: 15000 }),
+    orca(['status'], { timeout: 20000 }).then(({ app, runtime }) => ({ chay: app?.running === true, ban: String(runtime?.appVersion || '').slice(0, 40) }), () => null),
+    orca(['account', 'list'], { timeout: 30000 }).then(readAccounts, () => []),
   ])
-  const orcaVersion = orca.ok ? orca.out.split('\n')[0].slice(0, 40) : ''
+  const signedIn = [...new Set(list.map(item => NAMES[item.hang]))].map(name => { const n = list.filter(item => NAMES[item.hang] === name).length; return n > 1 ? `${name} (${n} tài khoản)` : name }).join(', ')
   return {
-    that: { ten_may: hostname(), he, he_dieu_hanh: `${type()} ${release()}`, tai_khoan: userInfo().username, dia_con: disk, orca: orcaVersion, ai: login?.ok ? 'Codex' : '' },
+    that: { ten_may: hostname(), he, he_dieu_hanh: `${type()} ${release()}`, tai_khoan: userInfo().username, dia_con: disk, orca: app?.ban || '', ai: signedIn.slice(0, 80) },
     kiem: [
       { ma: 'dia', ten: 'Ổ đĩa', bat_buoc: true, dat: disk === null ? null : disk >= DISK, ghi_chu: disk === null ? 'Không đọc được.' : `Còn trống ${disk} GB, cần ít nhất ${DISK} GB.` },
       { ma: 'ngu', ten: 'Không tự ngủ', bat_buoc: false, dat: sleep, ghi_chu: sleep === null ? 'Hệ điều hành không cho biết. Bạn tự xem trong cài đặt nguồn.' : sleep ? 'Đã tắt chế độ ngủ.' : 'Máy còn tự ngủ, việc sẽ bị ngắt.' },
       { ma: 'mang', ten: 'Mạng tới cổng máy', bat_buoc: true, dat: gate, ghi_chu: gate ? 'Đã nối được.' : 'Chưa nối được cổng máy. Kiểm tra Tailscale.' },
       { ma: 'tai-khoan', ten: 'Tài khoản cho agent', bat_buoc: true, dat: !power, ghi_chu: power ? 'Đang chạy bằng quyền quản trị. Dùng tài khoản thường, riêng cho agent.' : 'Tài khoản thường. Bạn tự kiểm tra tài khoản này không có dữ liệu cá nhân.' },
-      { ma: 'orca', ten: 'Orca', bat_buoc: false, dat: orca.ok, ghi_chu: orca.ok ? orcaVersion : 'Chưa thấy Orca. Máy vẫn nhận việc được, nhưng bạn không xem được máy này trong Orca.' },
+      { ma: 'orca', ten: 'Orca', bat_buoc: true, dat: Boolean(app?.chay), ghi_chu: app?.chay ? `Orca ${app.ban} đang chạy.` : app ? 'Orca đang tắt. Mở Orca bằng tài khoản agent.' : 'Chưa thấy Orca. Máy nhận việc qua Orca nên cần cài và mở.' },
       { ma: 'git', ten: 'Git', bat_buoc: true, dat: git.ok, ghi_chu: git.ok ? git.out.split('\n')[0].slice(0, 80) : 'Chưa có Git.' },
       { ma: 'trinh-duyet', ten: 'Trình duyệt chụp ảnh', bat_buoc: true, ...shot },
-      { ma: 'ai', ten: 'Đăng nhập AI', bat_buoc: true, dat: Boolean(login?.ok), ghi_chu: !login ? 'Chưa có Codex.' : login.ok ? 'Codex đã đăng nhập.' : 'Codex chưa đăng nhập trên máy này.' },
+      { ma: 'ai', ten: 'Đăng nhập AI', bat_buoc: true, dat: list.length > 0, ghi_chu: signedIn ? `${signedIn}.` : 'Orca trên máy này chưa có tài khoản AI nào.' },
     ],
   }
 }

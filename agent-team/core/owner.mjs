@@ -9,14 +9,15 @@ import { guide, installCommand } from '../machines/guide.mjs'
 import { openMachines, SYSTEMS } from '../machines/registry.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { notesOf, noteText } from './contracts.mjs'
-import { ROLES, STATES } from './flow.mjs'
+import { FULL, ROLES, STATES } from './flow.mjs'
 import { listProjects, readProject } from './projects.mjs'
 import { EVERYTHING, openTeam } from './team.mjs'
 
 const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
 /** Work is only taken for a project we know: the bots could do nothing with the rest. */
 const known = ma => readProject(dirname(file), String(ma ?? ''))
-const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen === 1, khach: nguon !== 'owner' })
+const brief = team => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen > 0, toan_bo: uy_quyen === FULL, khach: nguon !== 'owner',
+  bot: uy_quyen === FULL && team.botBusy(id) && team.botTurn(id, true) !== null }) // the bot of Orca is deciding this now
 
 /** The history on the page is for looking back. Long texts in it must not keep the whole ticket from being shown. */
 const clipped = value => typeof value === 'string' ? value.length > 2000 ? value.slice(0, 2000) + '…' : value
@@ -43,6 +44,7 @@ const MACHINE = {
   'may-huy': (machines, { may }) => machines.cancel(may),
   'may-duyet': (machines, { may }) => machines.approve(may),
   'may-kiem': (machines, { may }) => machines.recheck(may),
+  'may-tai-khoan': (machines, { may, tai_khoan, tat }) => machines.account(may, String(tai_khoan ?? ''), tat === true),
   'may-go': (machines, { may, ngay }) => machines.remove(may, ngay === true),
 }
 
@@ -53,7 +55,8 @@ const ASKS = {
     const nhom_cho = groups.map(({ du_an, du_an_cu, kenh, nhom, chi_tiet }) => ({ du_an, du_an_cu, kenh, nhom, chi_tiet,
       tin: chi_tiet.map(m => m.ma), anh: chi_tiet.reduce((sum, m) => sum + m.anh, 0), noi_dung: chi_tiet.find(m => m.noi_dung.trim())?.noi_dung || '' }))
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
-      ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
+      bot_orca: { tam_dung: team.stopped('bot-orca'), luc: team.botSeen() },
+      ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief(team)),
       may: team.machines(), may_tram: machinesOf(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
   },
   ticket(team, { id }) {
@@ -82,6 +85,12 @@ const ASKS = {
       if (!Number.isInteger(seen)) throw new Refused('data', 'Thiếu phiên bản đang xem.')
       const ticket = team.event('owner', id, action, { ...data, nguoi: String(actor || '') }, undefined, seen)
       refreshHandoff({ home: dirname(file), team }, ticket)
+    } else if (action === 'uy-quyen-nhanh') {
+      // Several at once with one password. All of them or none, and none that is already over.
+      const ids = Array.isArray(data.ds) ? [...new Set(data.ds)] : []
+      if (!ids.length || ids.length > 50 || !ids.every(Number.isInteger)) throw new Refused('data', 'Chọn 1 đến 50 ticket.')
+      team.events(ids.map(one => ['owner', one, 'uy-quyen', { toan_bo: true, nguoi: String(actor || '') }]))
+      for (const one of ids) refreshHandoff({ home: dirname(file), team }, team.get(one))
     } else if (action === 'tam-dung' || action === 'chay-lai') team.setStopped('owner', data.bot, action === 'tam-dung')
     else if (action === 'kenh') { if (data.bat !== false) known(data.du_an); team.setChannel('owner', data) }
     else if (action === 'may-nghi') team.restMachine('owner', data.may, data.nghi)

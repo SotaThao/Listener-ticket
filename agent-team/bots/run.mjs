@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Runs one bot:  node run.mjs <settings.json> <listener|ba|dev|qa|giao|dieu-phoi> [machine]
 // or the gate for the machines the Owner added on Admin:  node run.mjs <settings.json> cong-may
+// or one command of the bot of Orca, see orca-bot.mjs:  node run.mjs <settings.json> bot xem
 // `dev` with a machine fixes what was given to that machine, without one it writes the proposals. Every bot is a process of
 // its own, so one that stands still holds up nobody else (MM-96). Stopping it is always safe: it goes on where it was.
 // A bot serves every project: which one it works for is written on the ticket it takes.
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openTeam } from '../core/team.mjs'
+import { Refused } from '../step-journal/note.mjs'
 import { handsOf } from '../machines/hands.mjs'
 import { runGate } from '../machines/main.mjs'
 import { clarify } from './ba.mjs'
@@ -16,6 +18,7 @@ import { context, sender } from './context.mjs'
 import { assign, lookAtMachines, report } from './coordinator.mjs'
 import { fix, propose } from './dev.mjs'
 import { receive, sendOne, sortAndMake } from './listener.mjs'
+import { botDesk, command } from './orca-bot.mjs'
 import { accept, live, reproduce } from './qa.mjs'
 import { deliver, watch } from './release.mjs'
 import { summarize } from './summary.mjs'
@@ -27,8 +30,8 @@ const PAUSE = 5000, LATER = 60000
 const KINDS = { 'telegram-bot': telegramBot }
 
 /** One ticket of this bot. Returns how long to wait before the next: 0 when there may be more to do. */
-export async function turn(ctx, by, name, { may, failures = new Map(), work = WORK, skipProjects } = {}) {
-  const { team } = ctx, claim = team.claim(by, name, { may, skipProjects })
+export async function turn(ctx, by, name, { may, failures = new Map(), work = WORK, skipProjects, leave } = {}) {
+  const { team } = ctx, claim = team.claim(by, name, { may, skipProjects, leave })
   if (!claim) return skipProjects?.size ? LATER : PAUSE
   const { ticket } = claim, key = `${ticket.id} ${ticket.trang_thai}`
   try {
@@ -49,7 +52,7 @@ export async function turn(ctx, by, name, { may, failures = new Map(), work = WO
       if (team.holds(claim)) team.release(claim)
       skipProjects ??= new Set()
       skipProjects.add(ticket.du_an)
-      return turn(ctx, by, name, { may, failures, work, skipProjects })
+      return turn(ctx, by, name, { may, failures, work, skipProjects, leave })
     }
     const count = (failures.get(key) || 0) + 1
     failures.set(key, count)
@@ -73,12 +76,19 @@ export const connect = settings => Object.fromEntries(Object.entries(settings.ke
 
 async function main() {
   const [file, bot, may, far] = process.argv.slice(2)
-  if (!file || !existsSync(file) || !['listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi', 'cong-may'].includes(bot)) {
-    console.error('Cách dùng: node run.mjs <cài đặt.json> <listener|ba|dev|qa|giao|dieu-phoi|cong-may> [tên máy]')
+  if (!file || !existsSync(file) || !['listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi', 'cong-may', 'bot'].includes(bot)) {
+    console.error('Cách dùng: node run.mjs <cài đặt.json> <listener|ba|dev|qa|giao|dieu-phoi|cong-may|bot> [tên máy, hoặc lệnh của bot]')
     process.exit(1)
   }
   const settings = JSON.parse(readFileSync(file, 'utf8')), team = openTeam(join(settings.home, 'team.sqlite'))
   if (bot === 'cong-may') { const gate = await runGate({ settings: file, given: settings, team }); console.log(`[cong-may] ${gate.address.url}`); for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { gate.close(); process.exit(0) }); return }
+  if (bot === 'bot') {
+    try { console.log(JSON.stringify(command({ home: settings.home, team, models: settings.models }, process.argv.slice(4)), null, 2)) } catch (error) {
+      console.error(error instanceof Refused ? error.message : error.stack)
+      process.exitCode = 1
+    } finally { team.close() }
+    return
+  }
   // Started by the gate: the Agent works on that machine, and the gate says whether it is there.
   const remote = far === '--xa' && process.send
   if (remote) process.on('disconnect', () => process.exit(0))
@@ -107,8 +117,10 @@ async function main() {
   } else if (bot === 'giao') {
     await Promise.all([loop(tickets), loop(async () => { await watch(ctx); return LATER })])
   } else if (bot === 'dieu-phoi') {
+    const { ten } = settings.bot_orca || {}, desk = ten && botDesk(ctx, { ten, program: `node "${fileURLToPath(import.meta.url)}" "${resolve(file)}" bot` })
     const to = settings.bao_cao, connection = to && connect(settings)[to.ket_noi]
-    await Promise.all([loop(tickets), loop(async () => { lookAtMachines(ctx); return PAUSE }),
+    await Promise.all([loop(() => turn(ctx, bot, name, { failures, leave: desk?.leave })), loop(async () => { lookAtMachines(ctx); return PAUSE }),
+      ...(desk ? [loop(async () => await desk.tell() ? PAUSE : LATER)] : []),
       ...(connection ? [loop(async () => more(await report(ctx, name, text => connection.send(to.den, text)))),
         // A mistake in the numbers is written down by the loop and stops neither the reports above nor any other bot.
         loop(() => { summarize(ctx, to.gio); return LATER })] : [])])

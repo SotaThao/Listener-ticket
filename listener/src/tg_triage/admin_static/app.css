@@ -6571,6 +6571,8 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
 .team-steps > li { display: grid; gap: var(--sp-2); min-width: 0; }
 .team-steps .team-line { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 #team-body .team-info { min-width: 40px; border-radius: 999px; font-weight: 700; }
+.team-accounts { flex: 1 0 100%; list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-1); }
+.team-accounts > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); }
 .team-messages { max-height: 32dvh; overflow: auto; }
 .team-messages label { padding-block: var(--sp-2); cursor: pointer; }
 .team-messages label + label { border-top: 1px solid var(--border); }

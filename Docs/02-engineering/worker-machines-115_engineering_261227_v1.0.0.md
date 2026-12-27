@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #115 · Máy trạm"
-version: "1.0.0"
+version: "1.1.0"
 status: draft
 area: platform
 created: 2026-12-27
@@ -11,8 +11,8 @@ owner: AlexChu
 # Engineering #115 · Máy trạm
 
 - **Ticket:** #115 · **Nhánh tích hợp:** `staging` · dựa trên hệ năm bot (#119)
-- **Phiên bản** v1.0.0 · **Harness** AlexChu · **Thực hiện** Claude Code
-- Đã kiểm trên một máy Windows, với AI giả lập. Chưa chạy trên Linux, macOS hay máy trạm thật.
+- **Phiên bản** v1.1.0 · **Harness** AlexChu · **Thực hiện** Claude Code
+- Đã kiểm trên một máy Windows, gồm một việc mẫu với Orca và Codex thật. Chưa chạy trên Linux, macOS hay máy trạm thật.
 
 ## 1. Phạm vi
 
@@ -24,7 +24,8 @@ Owner tự thêm máy trạm trong Admin, có nút "i" hướng dẫn cài (MM-8
 Admin ──ghi──> machines.sqlite <──> cổng máy ──tạo──> DEV của từng máy ──> hàng chờ, nhật ký, GitHub
                                         ▲
                                         │ máy trạm luôn là bên gọi
-                                    máy trạm: Codex sửa trong bản sao của việc
+                                    máy trạm: chương trình ra lệnh cho Orca,
+                                    Agent sửa trong worktree của ticket
 ```
 
 - **Cổng máy** là một tiến trình riêng. Nó dừng thì Listener, BA, QA và việc trên máy chủ vẫn chạy.
@@ -33,7 +34,40 @@ Admin ──ghi──> machines.sqlite <──> cổng máy ──tạo──> D
 - Mã đang sửa, ghi chú từng bước và ảnh được gửi về khi có thay đổi. Mã về cùng hoặc trước ghi chú, nên mỗi bước được lưu đúng với mã của bước đó.
 - Máy trạm tắt giữa chừng rồi bật lại thì làm tiếp từ những gì đã gửi về. Quá 60 giây không liên lạc thì Điều phối chuyển việc theo quy tắc của #119.
 
-**Khác với tài liệu nghiệp vụ:** MM-48 ghi Orca chạy việc trên máy trạm, MM-88 ghi link ghép Orca. Bản này không giao việc qua Orca và không có link ghép. Máy trạm nối bằng khóa riêng của nó, và Orca chỉ để Owner xem máy. Lý do: DEV cần nhận từng bước kèm mã và dừng Agent ngay khi Owner dừng ticket. Owner cần xác nhận lựa chọn này.
+**Ai ra lệnh cho Orca:** chương trình trên máy trạm, không phải bot. Nhờ vậy cổng máy vẫn nhận từng bước kèm mã và dừng được Agent ngay khi Owner dừng ticket. Bot Orca giúp Owner xem và quyết định, và chỉ tự quyết khi được ủy quyền ([mục 2.2](#22-bot-orca-và-ủy-quyền-toàn-bộ)).
+
+### 2.1. Việc chạy trong Orca
+
+1. **Worktree:** mỗi dự án có một kho riêng trên máy trạm, mỗi ticket một worktree do Orca tạo. Kho chỉ chứa mã gốc của việc, không có khóa và không có remote.
+2. **Tài khoản:** chương trình đọc `orca account list`, bỏ tài khoản đã tắt trong Admin và tài khoản đã dùng từ 95%, rồi lấy tài khoản dùng ít nhất của đúng hãng.
+3. **Chạy:** chọn tài khoản, gọi `worker-start`, rồi trả ngay lựa chọn cũ cho người dùng máy.
+4. **Hết hạn mức giữa chừng:** đổi sang tài khoản kế tiếp và làm tiếp trong cùng worktree. Hết mọi tài khoản thì ticket chờ và báo giờ làm mới sớm nhất.
+5. **Agent cần người trả lời:** hiện câu hỏi trong tiến độ của ticket. Trả lời trong Orca trên máy đó.
+6. **Dọn:** xong việc, bị dừng hoặc chương trình mở lại sau khi tắt ngang, worktree và nhánh đều được gỡ.
+
+Hãng chạy được: Codex, Claude, Antigravity, Copilot, Cursor và OpenCode. Đổi được tài khoản: Codex, Claude, OpenCode và Antigravity. Mới chạy thật với Codex.
+
+Thẻ Máy trạm trong Admin hiện từng tài khoản (đã che địa chỉ), phần trăm đã dùng, và nút Tắt hoặc Cho dùng. Máy trạm không gửi khóa hay token về máy chủ.
+
+### 2.2. Bot Orca và ủy quyền toàn bộ
+
+Owner ủy quyền theo từng ticket, bằng ba cách: nút trong ticket, nút **Ủy quyền nhanh** cho nhiều ticket cùng lúc, hoặc nói trực tiếp với bot.
+
+| | Chưa ủy quyền | Tự merge | Toàn bộ |
+|---|---|---|---|
+| Duyệt đề xuất, chọn máy, trả lời câu hỏi của bot khác | Owner | Owner | Bot Orca |
+| Merge và triển khai khi QA và CI đạt | Owner | Chương trình | Chương trình |
+| Hết lượt sửa hoặc chuyển máy, merge có vấn đề | Owner | Owner | Owner |
+
+- **Giới hạn vẫn giữ:** một lượt sửa, hai lần chuyển máy, đủ QA và CI. Bot trả lại đề xuất tối đa hai lần và trả lời mỗi bot một lần cho mỗi lần được ủy quyền.
+- **Quyền tự hết** khi người gửi bổ sung hoặc tiêu chí đổi sau lúc duyệt, và khi ticket phải làm lại sau merge.
+- **Lệnh nói trực tiếp:** bot chép nguyên văn lời Owner vào `--lenh`. Lệnh có hiệu lực cho đúng một thao tác. Riêng ủy quyền và dừng ticket luôn cần lệnh trực tiếp.
+- **Báo ngay:** Owner nhận tin về mỗi quyết định của bot, kèm câu được chép.
+- **Bot không trả lời:** không gửi được thư cho bot, hoặc 10 phút không có dấu hiệu, thì chương trình tự chọn máy và báo Owner. Đề xuất cần duyệt quay lại danh sách của Owner.
+
+**Đây là kiểm quy tắc, không phải hàng rào bảo mật.** Chương trình không tự kiểm được Owner có thật sự nói câu đó hay không, nên ghi lại và báo ngay. Ai dùng được tài khoản máy chủ thì chạy được lệnh của bot.
+
+Bật bot: tạo bot trong Orca, giao cho bot tệp `agent-team/roles/BOT-ORCA.md`, rồi thêm vào tệp cài đặt `"bot_orca": { "ten": "<tên bot>" }`. Không có mục này thì Owner quyết như trước.
 
 ## 3. Trạng thái của một máy
 
@@ -49,7 +83,7 @@ Admin ──ghi──> machines.sqlite <──> cổng máy ──tạo──> D
 
 Việc mẫu được chấm bằng tệp thật: mã đã đổi đúng, tệp kết quả đúng, ảnh chụp đọc được. Lời của Agent không được tính.
 
-Máy rảnh tự kiểm lại mỗi 10 phút, mỗi phút khi chờ duyệt hoặc chưa đạt. Các mục bắt buộc: còn trống 10 GB, tới được cổng, tài khoản không có quyền quản trị, có Git, trình duyệt chụp được ảnh, Codex đã đăng nhập. Chế độ ngủ và Orca chỉ là mục nên có.
+Máy rảnh tự kiểm lại mỗi 10 phút, mỗi phút khi chờ duyệt hoặc chưa đạt. Các mục bắt buộc: còn trống 10 GB, tới được cổng, tài khoản không có quyền quản trị, có Git, trình duyệt chụp được ảnh, Orca đang chạy và có ít nhất một tài khoản AI. Chế độ ngủ chỉ là mục nên có.
 
 ## 4. An toàn
 
@@ -92,15 +126,22 @@ node ~/.agent-team/app/agent-team/machines/worker.mjs kiem | chay | tu-chay | th
 | `gate.mjs`, `main.mjs` | Cổng HTTP, việc đang giao, vòng theo dõi máy, tạo và dừng DEV của từng máy |
 | `hands.mjs` | Thay `runAgent` cho DEV: nhận cùng tham số nhưng chạy trên máy trạm |
 | `pack.mjs` | Đóng gói và kiểm đường dẫn của tệp qua lại |
+| `orca.mjs`, `orca-cli.mjs` | Ra lệnh cho Orca: worktree, Agent, theo dõi, đổi tài khoản, dọn |
+| `accounts.mjs` | Đọc tài khoản AI trong Orca và chọn tài khoản cho việc |
+| `browser.mjs` | Chụp ảnh và điều khiển trình duyệt cho Agent chạy trong Orca |
 | `sample.mjs` | Việc mẫu và cách chấm |
 | `guide.mjs` | Nội dung nút "i" và lệnh cài |
 | `install.mjs`, `worker.mjs`, `checks.mjs`, `autostart.mjs` | Phần chạy trên máy trạm |
 
-Dùng lại: phần chạy Codex của tg-triage, vòng DEV và nhật ký của #119, hộp xác nhận, ô sao chép lệnh và kiểu dáng sẵn có của Admin. Không thêm thư viện.
+Ngoài thư mục này: `bots/orca-bot.mjs` (lệnh và thư của bot Orca), `roles/BOT-ORCA.md` (hướng dẫn cho bot), quy tắc ủy quyền trong `core/flow.mjs`.
+
+Dùng lại: vòng DEV và nhật ký của #119, hộp xác nhận, ô sao chép lệnh và kiểu dáng sẵn có của Admin. Không thêm thư viện.
 
 ## 7. Giới hạn
 
-- **Máy trạm chỉ chạy model của Codex.** Model của bước sửa là vendor khác thì việc mẫu không đạt và nêu lý do.
+- **Không đo được token** của lượt sửa chạy qua Orca, vì Orca không báo. Thẻ Số liệu ghi rõ điều này.
+- **Orca phải đang mở** trên máy trạm. Orca tắt giữa chừng thì chương trình chờ và thử lại.
+- **Mức suy luận và model** được chuyển nguyên cho Orca. Hãng không nhận mức đó thì việc dừng và nêu lý do.
 - **Chỉ DEV làm được trên máy trạm.** Đề xuất, tái hiện và nghiệm thu vẫn chạy ở máy chủ.
 - **Liên kết (symlink) trong kho** không được gửi sang máy trạm.
 - **Một gói tối đa 256 MB** sau giải nén.
@@ -116,20 +157,29 @@ node --test "agent-team/machines/test/*.test.mjs"
 
 | Bộ kiểm thử trên Windows | Đạt | Trượt | Bỏ qua |
 |---|---:|---:|---:|
-| Node: lõi, bot, nhật ký và máy trạm | 291 | 0 | 1 |
-| Python, phần giao GitHub giả lập | 57 | 0 | 0 |
-| Admin, gồm Chromium ngoại tuyến | 47 | 0 | 0 |
+@@BANG@@
 
 Bài bỏ qua kiểm quyền tệp của chủ sở hữu trên hệ POSIX.
 
-19 bài của máy trạm dùng tiến trình, HTTP, Git và SQLite thật; chỉ Agent là giả. Các bài gồm: tải và chạy chương trình như một máy mới, sửa một ticket trên "máy khác" từ đầu đến bước lưu, tắt máy giữa chừng, Owner dừng ticket, gỡ máy khi đang có việc, tệp độc hại, và tiến trình cổng thật tạo DEV thật.
+24 bài của máy trạm dùng tiến trình, HTTP, Git và SQLite thật; Orca và Agent là giả. Các bài gồm: tải và chạy chương trình như một máy mới, sửa một ticket trên "máy khác" từ đầu đến bước lưu, tắt máy giữa chừng, Owner dừng ticket, gỡ máy khi đang có việc, tệp độc hại, đổi tài khoản khi hết hạn mức, và dọn worktree còn sót.
 
-Trang Máy trạm được bấm thử trên Chromium ngoại tuyến ở 390 và 1440 px: mở hướng dẫn, thêm, duyệt, gỡ máy. Bài này đã bắt được lỗi lệnh cài biến mất ngay sau khi tạo; đã sửa.
+### Chạy thật với Orca
 
-**Chưa kiểm:** Linux, macOS, Tailscale, máy trạm thật, việc mẫu với Codex thật, tự chạy khi mở máy sau khi khởi động lại.
+Ngày 27/12/2026, trên một máy Windows: cổng máy, chương trình máy trạm, Orca 1.4.322 và Codex (`gpt-6-luna`, mức thấp) làm trọn việc mẫu trong 29 giây. Worktree được gỡ và tài khoản đang chọn trở về như cũ. Hai lần chạy đầu không đạt và lộ ba lỗi, đều đã sửa:
+
+| Lỗi | Sửa |
+|---|---|
+| Chương trình dừng Agent ngay khi có `RESULT.json`, dù Agent còn đang sửa. Orca trả dạng rút gọn khi thiếu `--full` | Gọi `worker-show --full`; Orca giả trong bài kiểm thử nay trả đúng dạng này |
+| Windows PowerShell đọc sai tiếng Việt, nên Agent không tìm ra chỗ cần sửa | Hướng dẫn Agent cách đọc và ghi UTF-8 |
+| `Set-Content` thêm BOM vào đầu tệp mã | Như trên; việc mẫu nêu đúng lý do này |
+
+Trang Admin được bấm thử trên Chromium ngoại tuyến ở 390 và 1440 px: hướng dẫn, thêm, duyệt, gỡ máy, bật và tắt tài khoản, ủy quyền nhanh.
+
+**Chưa kiểm:** Linux, macOS, Tailscale, máy trạm ở xa, một ticket thật, đổi giữa các tài khoản thật, hãng khác Codex, một bot Orca thật, tự chạy sau khi khởi động lại máy.
 
 ## Changelog
 
 | Version | Ngày | Thay đổi |
 |---|---|---|
 | v1.0.0 | 2026-12-27 | Bản đầu |
+| v1.1.0 | 2026-12-27 | Việc trên máy trạm chạy qua Orca, nhiều tài khoản AI, bot Orca và ủy quyền toàn bộ |

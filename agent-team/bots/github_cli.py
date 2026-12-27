@@ -194,6 +194,12 @@ def section(body, kind, text):
     return body + ("\n\n" if body else "") + block
 
 
+def ours(github, number):
+    """Every pull request of the branch of a ticket, the newest first."""
+    return [item for item in github.pages(f"/pulls?state=all&base=main&head={flow.REPO.split('/')[0]}:{branch_of(number)}")
+            if (item["head"].get("repo") or {}).get("full_name") == flow.REPO]
+
+
 def deliver(github, ask):
     """The branch of the ticket is main plus the accepted files, and one open pull request brings it to main."""
     number, files, read = ask["number"], ask["files"], Reader(github)
@@ -206,6 +212,11 @@ def deliver(github, ask):
     pull = github.get(f"/pulls/{ask['pr']}") if ask.get("pr") else None
     if pull and pull.get("merged"):
         return {"status": "merged", "commit": pull["merge_commit_sha"]}
+    if pull is None and "known" in ask:
+        # Opened by us, merged by hand before we heard its number. It is the pull request of this fix, and may be going online.
+        lost = next((item for item in ours(github, number) if (item.get("merged_at") or item.get("merged")) and item["number"] not in ask["known"]), None)
+        if lost:
+            return {"status": "done", "pr": lost["number"], "head": lost["head"]["sha"]}
     main = read._head_of_main()
     tree, at_main = read._main_tree(main)
     moved = changed_on_main(read, ask, main, at_main)
@@ -239,8 +250,7 @@ def deliver(github, ask):
         head = commit
     if pull is None:
         # Closed ones too: the answer to our own request may have got lost before somebody closed it. A merged one is over.
-        found = [item for item in github.pages(f"/pulls?state=all&base=main&head={flow.REPO.split('/')[0]}:{branch}")
-                 if (item["head"].get("repo") or {}).get("full_name") == flow.REPO and not (item.get("merged_at") or item.get("merged"))]
+        found = [item for item in ours(github, number) if not (item.get("merged_at") or item.get("merged"))]
         pull = next((item for item in found if item.get("state") == "open"), found[0] if found else None)
     if pull:
         # Refresh after the branch writes: a reviewer may have edited the PR in the meantime.
@@ -263,12 +273,16 @@ def deliver(github, ask):
 
 def deployment(github, commit, pinned):
     """The proofs that a commit of main is live. `pinned`: the workflow that has to have deployed it."""
-    proofs = Reader(github, pinned)._evidence(commit)[0]
-    if proofs["version"] == "fail":  # a later merge may be live already, and it contains this one
-        live = github.version()
-        if live and github.get(f"/compare/{commit}...{live}").get("status") == "ahead":
-            proofs["version"] = "pass"
-    return {"deployed": flow.proof_status(proofs), "proofs": proofs}
+    proofs, run = Reader(github, pinned)._evidence(commit)
+    if proofs["version"] == "fail" and contained(github, commit) == "ahead":  # a later merge may be live already
+        proofs["version"] = "pass"
+    return {"deployed": flow.proof_status(proofs), "proofs": proofs}, run
+
+
+def contained(github, commit):
+    """How the version at the site goes on from this commit: "ahead" and "identical" contain it."""
+    live = github.version()
+    return live and github.get(f"/compare/{commit}...{live}").get("status")
 
 
 def landing(github, ask):
@@ -279,8 +293,12 @@ def landing(github, ask):
     if not pull.get("merged"):
         return {"status": "open" if pull.get("state") == "open" else "closed"}
     commit = pull["merge_commit_sha"]
-    return {"status": "merged", "commit": commit,
-            **deployment(github, commit, github.get(f"/contents/{flow.WORKFLOW_PATH}?ref={commit}").get("sha"))}
+    found, run = deployment(github, commit, github.get(f"/contents/{flow.WORKFLOW_PATH}?ref={commit}").get("sha"))
+    # Its own run failed, or GitHub does not list it any more. When the site has gone on from it, nothing of it is on its way.
+    if found["deployed"] != "verified" and (run is None or run.get("status") == "completed"):
+        if contained(github, commit) in (("ahead", "identical") if run is None else ("ahead",)):
+            found["deployed"] = "verified"
+    return {"status": "merged", "commit": commit, **found}
 
 
 def look(github, ask):
@@ -296,7 +314,7 @@ def look(github, ask):
                     "reasons": ["other_content"], "proofs": {"content": "fail"}}
         # The workflow that deployed must be the one that was there when the change was approved.
         pinned = github.get(f"/contents/{flow.WORKFLOW_PATH}?ref={ask['main']}").get("sha")
-        return {"status": "merged", "commit": commit, "head": head, **deployment(github, commit, pinned)}
+        return {"status": "merged", "commit": commit, "head": head, **deployment(github, commit, pinned)[0]}
     if pull.get("state") != "open":
         return {"status": "closed", "head": head}
     read = Reader(github)
@@ -347,30 +365,41 @@ def merge(github, ask):
 
 
 # The way people write it in a chat, on top of what code_redact knows.
-CODE = r"mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|otp|mã\s+xác\s+(?:thực|minh|nhận)"
+CODE = r"mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|otp|mã\s+(?:xác\s+(?:thực|minh|nhận)|đăng\s+nhập|kích\s+hoạt|bảo\s+mật)"
+KEY = r"pin|token|secret|api[ _-]?key|khóa"
 WHOSE = r"(?:\s+(?:mới|cũ|hiện\s+tại|tạm|tài\s+khoản|đăng\s+nhập|admin|wifi|của\s+\w+|này))*"
-SPOKEN = re.compile(rf"(?i)(?<!\w)((?:{CODE}|pin|token|secret|api[ _-]?key|khóa){WHOSE}"
-                    r"\s*(?::|=|\blà\b|\bis\b)\s*)(\S+[^\n,;]*)")  # it may have spaces in it
-# Without "is" only what does not look like a word: a digit or a sign in it, or a capital in the middle.
-UNSAID = re.compile(rf"(?<!\w)((?i:{CODE}){WHOSE}\s+)(?=\S*(?:\d|[a-z][A-Z]|[@#$%^&*_]))\S{{4,}}")
+IS = r"(?:\s*[:=]|\s+(?:là|is)(?!\w))\s*"
+# What does not look like a word: digits, also in groups, a digit or a sign in it, or a capital in the middle.
+ODD = r"(?:\d(?:[ .-]?\d){3,}(?!\w)|(?=\S*(?:\d|[a-z][A-Z]|[@#$%^&*_]|\w!\w))\S{3,}[^\s.,;:!?])"
+SAID = (
+    re.compile(rf"(?i)(?<!\w)((?:(?:{CODE}){WHOSE}{IS}|(?:{KEY}){WHOSE}\s*[:=]\s*))\S+[^\n,;]*"),  # it may have spaces in it
+    re.compile(rf"(?<!\w)((?i:{CODE})[^\n,;:.!?]{{0,60}}?(?i:{IS})){ODD}"),  # other words before "is"
+    re.compile(rf"(?<!\w)((?i:{KEY})(?i:{WHOSE}{IS})){ODD}"),  # "khóa" is also what happens to an account
+    re.compile(rf"(?<!\w)((?i:{CODE})(?i:{WHOSE})\s+){ODD}"),
+    re.compile(rf"(?<![\w])(){ODD}(?=\s+(?i:là|is)\s+(?i:mã\s+)?(?i:{CODE})(?!\w))"),
+)
+SIGNED_IN = re.compile(r"(?i)(?<![\w+.-])(?:[a-z][\w+.-]*:)?//[^\s/]*@\S*|(?<!\S)\S*%40[^\s/]*:\S*@\S*")  # a name and a password in a link
 MAIL_IN_LINK = re.compile(r"(?<![\w.+-])[\w.+-]+%40[\w.-]+\w")
-LINK = re.compile(r"""(?:=["'“][^"'”\n]*["'”]|\S)+""")  # up to the next space that is not inside a quoted value
+LINK = re.compile(r"""(?:="[^"\n]*"|='[^'\n]*'|=“[^”\n]*”|\S)+""")  # up to the next space that is not inside a quoted value
 
 
 def without_parameters(match):
     # Bare hosts and relative paths are common in chat. A sentence ending in "?" is not a URL.
     value = match[0]
     base, marker, rest = re.split(r"([?#])", value, maxsplit=1) if "?" in value or "#" in value else (value, "", "")
+    if not base and re.fullmatch(r"[\d/#.,;:!)\]]+", rest):  # "#119/120" are two numbers
+        return value
     if not rest or not ("/" in base or "." in base or re.search(r"[=&%/]", rest)):
         return value
     return base + rest[len(rest.rstrip(".,;:!)]}>\"'`")):]
 
 
 def clean(text):
-    text = MAIL_IN_LINK.sub("[email đã ẩn]", LINK.sub(without_parameters, text))
-    for said in (SPOKEN, UNSAID):
+    text = LINK.sub(without_parameters, SIGNED_IN.sub("[liên kết đã ẩn]", text))
+    for said in SAID:
         text = said.sub(lambda match: match[1] + REDACTED, text)
-    text = redact(redact_public_ticket_text(text))
+    # Whole links first: words put into one would cut it in two, and nobody would look at the rest of it.
+    text = redact(MAIL_IN_LINK.sub("[email đã ẩn]", redact_public_ticket_text(text)))
     text = re.sub(r"(?i)(?<!\w)ftp://\S+", "[liên kết đã ẩn]", text)
     return re.sub(r"(?i)(?<!\w)www(?=\.)", lambda match: match[0] + "\u200b", text)
 

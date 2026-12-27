@@ -13,8 +13,8 @@ import { decode, encode, file, look, put } from './pack.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 // What a machine needs to work. All of it is in the public repository.
-const PROGRAM = ['agent-team/machines/worker.mjs', 'agent-team/machines/checks.mjs', 'agent-team/machines/autostart.mjs', 'agent-team/machines/pack.mjs', 'agent-team/step-journal/note.mjs',
-  'listener/gd2-native/codex-agent.mjs', 'listener/gd2-native/mcp-client.mjs', 'listener/gd2-native/microbig-workspace.mjs', 'listener/gd2-native/vendor-agent.mjs']
+const PROGRAM = ['agent-team/machines/worker.mjs', 'agent-team/machines/checks.mjs', 'agent-team/machines/autostart.mjs', 'agent-team/machines/pack.mjs', 'agent-team/machines/orca.mjs', 'agent-team/machines/orca-cli.mjs', 'agent-team/machines/accounts.mjs', 'agent-team/machines/browser.mjs', 'agent-team/step-journal/note.mjs',
+  'listener/gd2-native/codex-agent.mjs', 'listener/gd2-native/mcp-client.mjs', 'listener/gd2-native/microbig-workspace.mjs']
 const SMALL = 256 << 10
 const HANDED = 5 // a machine that breaks down again and again over the same job
 const GIT = process.env.MICROBIG_GIT || 'git'
@@ -59,7 +59,7 @@ export function desk({ machines, log = () => {} }) {
     job.answer(answer)
   }
   return {
-    /** `job`: { id, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua }. `events` and `answer` tell the one who gave it. */
+    /** `job`: { id, ten, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua }. `events` and `answer` tell the one who gave it. */
     give(ten, job, { events, answer }) {
       if (jobs.has(ten)) return answer({ loi: { message: 'machine_busy' } })
       jobs.set(ten, { ...job, events, answer, handed: 0, marks: new Map(), saved: 0, told: 0, allowed: returns(job.bo_qua) })
@@ -74,8 +74,8 @@ export function desk({ machines, log = () => {} }) {
       if (job?.id !== id) throw new Refused('gone', 'Việc này không còn.')
       if (++job.handed > HANDED) { end(ten, id, { loi: { message: 'machine_failed', reason: `Máy ${ten} dừng giữa chừng ${HANDED} lần ở cùng một việc.` } }); throw new Refused('gone', 'Việc này không còn.') }
       const wanted = gives(job.bo_qua), tep = [...look(job.dir, wanted).keys()].map(path => file(job.dir, path))
-      const { model, effort, prompt, cai_dat, chuan_bi, bo_qua, dir } = job
-      return { id, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua, tep, goc: await originals(join(dir, 'repo')) }
+      const { ten: name, model, effort, prompt, cai_dat, chuan_bi, bo_qua, dir } = job
+      return { id, ten: name, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua, tep, goc: await originals(join(dir, 'repo')) }
     },
 
     /** What the Agent has done since. The code arrives before the note about it, so a step is saved with its own code. */
@@ -124,6 +124,10 @@ const clean = (value, max = 120) => typeof value === 'string' ? value.replace(/[
 const about = value => ({ ten_may: clean(value?.ten_may, 80) || 'không rõ', he: clean(value?.he, 20), he_dieu_hanh: clean(value?.he_dieu_hanh) || 'không rõ', tai_khoan: clean(value?.tai_khoan, 80), dia_con: Number.isFinite(value?.dia_con) ? value.dia_con : null, orca: clean(value?.orca, 40), ai: clean(value?.ai, 80), ban: clean(value?.ban, 20) })
 const results = value => (Array.isArray(value) ? value.slice(0, 20) : []).map(item => ({ ma: clean(item?.ma, 30), ten: clean(item?.ten, 60), dat: typeof item?.dat === 'boolean' ? item.dat : null, bat_buoc: item?.bat_buoc === true, ghi_chu: clean(item?.ghi_chu, 300) })).filter(item => item.ma)
 
+/** The sign-ins of a machine: what the Owner has to know to choose, already shortened there. */
+const signIns = value => (Array.isArray(value) ? value.slice(0, 40) : []).map(item => ({ hang: clean(item?.hang, 20), id: clean(item?.id, 60), ten: clean(item?.ten, 40), goi: clean(item?.goi, 40),
+  dung: Number.isFinite(item?.dung) ? Math.max(0, Math.min(100, Math.round(item.dung))) : null, moi: Number.isFinite(item?.moi) ? item.moi : null, chon: item?.chon === true })).filter(item => item.hang && item.id)
+
 export function gateServer({ machines, desk, log = console.error }) {
   const code = program(), answers = {
     'POST /ghi-ten': async request => {
@@ -131,10 +135,10 @@ export function gateServer({ machines, desk, log = console.error }) {
       return { ten: machines.enrol({ ma, khoa, that: about(that), kiem: results(kiem) }) }
     },
     'POST /nhip': async (request, machine) => {
-      const { kiem, that, viec } = await body(request, SMALL), job = desk.of(machine.ten)
-      const now = machines.seen(machine.ten, { ...(kiem ? { kiem: results(kiem) } : {}), ...(that ? { that: about(that) } : {}) })
+      const { kiem, that, viec, tai_khoan } = await body(request, SMALL), job = desk.of(machine.ten)
+      const now = machines.seen(machine.ten, { ...(kiem ? { kiem: results(kiem) } : {}), ...(that ? { that: about(that) } : {}), ...(tai_khoan ? { tai_khoan: signIns(tai_khoan) } : {}) })
       // A machine is only checked again when it has nothing to do: its Agent uses the same disk and the same login.
-      return { trang_thai: now.trang_thai, kiem_lai: now.kiem_lai === 1 && !job, viec: job && viec !== job.id ? job.id : null, ban: code.ban }
+      return { trang_thai: now.trang_thai, kiem_lai: now.kiem_lai === 1 && !job, viec: job && viec !== job.id ? job.id : null, ban: code.ban, tat: now.tat || [] }
     },
   }
   const server = createServer(async (request, response) => {

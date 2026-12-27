@@ -19,7 +19,9 @@ import { childrenOf } from '../main.mjs'
 import { put, safePath } from '../pack.mjs'
 import { CODE_LIFE, newSecret, openMachines } from '../registry.mjs'
 import { PAGE, trySample } from '../sample.mjs'
-import { call, work } from '../worker.mjs'
+import { accounts, choose, readAccounts, shortened } from '../accounts.mjs'
+import { orcaHands } from '../orca.mjs'
+import { call, folder, work } from '../worker.mjs'
 
 const GOOD = [{ ma: 'dia', ten: 'Ổ đĩa', dat: true, bat_buoc: true, ghi_chu: '' }, { ma: 'ngu', ten: 'Ngủ', dat: null, bat_buoc: false, ghi_chu: '' }]
 const BAD = [{ ...GOOD[0], dat: false, ghi_chu: 'Còn 2 GB' }], REAL = { ten_may: 'PC-1', he: 'linux', he_dieu_hanh: 'Linux 6', tai_khoan: 'agent', dia_con: 50, orca: '', ai: 'Codex' }
@@ -139,7 +141,7 @@ test('without a key the gate says nothing, and a removed machine is turned away'
 test('the program a machine downloads is complete: it starts without the rest of the repository', async t => {
   const { machines } = registry(t), { url } = await gate(t, machines), home = temp(t), script = join(home, 'cai-may.mjs'), code = machines.add({ ten: 'A', he: 'windows' })
   writeFileSync(script, Buffer.from(await (await fetch(url + '/cai.mjs')).arrayBuffer()))
-  const env = { ...process.env, AGENT_TEAM_MAY_HOME: join(home, 'may'), AGENT_TEAM_CODEX: process.execPath, PATH: '', Path: '', MICROBIG_GIT: join(home, 'none'), HOME: home, USERPROFILE: home, APPDATA: home, GD2_PLAYWRIGHT_CLI: '', AGENT_TEAM_MAY_AUTOSTART: '0' }
+  const env = { ...process.env, AGENT_TEAM_MAY_HOME: join(home, 'may'), AGENT_TEAM_ORCA: join(home, 'none'), PATH: '', Path: '', MICROBIG_GIT: join(home, 'none'), HOME: home, USERPROFILE: home, APPDATA: home, GD2_PLAYWRIGHT_CLI: '', AGENT_TEAM_MAY_AUTOSTART: '0' }
   const started = spawn(process.execPath, [script, url, code], { env }), said = []
   for (const stream of [started.stdout, started.stderr]) stream.on('data', data => said.push(data))
   await new Promise(done => started.on('close', done))
@@ -158,7 +160,7 @@ function machine(t, link, agent) {
   state.loop = (async () => {
     for (let last; !state.stop; await wait(20)) {
       const { viec } = await call(link, 'POST', '/nhip', {}).catch(() => ({}))
-      if (viec && viec !== last) { const stop = state.now = new AbortController(); last = await work(link, viec, { root, every: 60, stop, agent: async options => { state.dirs.push(options.ticketDir); return agent(options) } }).then(done => done ? viec : null, () => null) }
+      if (viec && viec !== last) { const stop = state.now = new AbortController(); last = await work(link, viec, { every: 60, stop, hands: folder(root, async options => { state.dirs.push(options.ticketDir); return agent(options) }) }).then(done => done ? viec : null, () => null) }
     }
   })()
   t.after(async () => { state.stop = true; state.now?.abort(); await state.loop })
@@ -208,18 +210,18 @@ test('a machine that is switched off in the middle goes on with what had arrived
   const { viec } = await until(async () => { const answer = await call(link, 'POST', '/nhip', {}); return answer.viec && answer }, 'the job')
   const stop = new AbortController()
   // The first try saves a step and is then gone without a word, as after a power cut.
-  await Promise.race([work(link, viec, { root: join(root, '1'), every: 60, stop, agent: async ({ ticketDir: d }) => {
+  await Promise.race([work(link, viec, { every: 60, stop, hands: folder(join(root, '1'), async ({ ticketDir: d }) => {
     place(d, { 'evidence/before.png': png(1), 'repo/src/a.tsx': 'const a = 5;\nconst b = 2;\n', 'journal/buoc-01.md': note('Nửa chừng') })
     await saved(d, 'buoc-01')
     stop.abort()
     await wait(3000)
-  } }), until(() => stop.signal.aborted, 'the first try')])
+  }) }), until(() => stop.signal.aborted, 'the first try')])
   let found
   assert.equal((await call(link, 'POST', '/nhip', {})).viec, viec, 'the same job is offered again')
-  await work(link, viec, { root: join(root, '2'), every: 60, agent: async ({ ticketDir: d }) => {
+  await work(link, viec, { every: 60, hands: folder(join(root, '2'), async ({ ticketDir: d }) => {
     found = [readFileSync(join(d, 'repo', 'src', 'a.tsx'), 'utf8'), existsSync(join(d, 'journal', 'buoc-01.ok')), spawnSync('git', ['show', 'HEAD:src/a.tsx'], { cwd: join(d, 'repo'), encoding: 'utf8' }).stdout]
     place(d, { 'repo/src/a.tsx': 'const a = 10;\nconst b = 2;\n', 'evidence/after.png': png(2), 'RESULT.json': JSON.stringify(DONE) })
-  } })
+  }) })
   await fixed
   assert.deepEqual(found, ['const a = 5;\nconst b = 2;\n', true, 'const a = 1;\nconst b = 2;\n'], 'the code so far, and main to compare with')
   assert.equal(s.team.get(id).trang_thai, 'dang-kiem')
@@ -238,7 +240,7 @@ test('stopping the ticket stops the Agent on the machine, and an error there is 
   await assert.rejects(running, /cancelled/)
   await until(() => stopped, 'the Agent was stopped')
   await assert.rejects(hands({ ...options, prompt: 'hết' }), { message: 'rate_limited', quota: true, resetAt: 5 })
-  await assert.rejects(hands({ ...options, model: 'claude:claude-opus-5-6' }), { reason: /chỉ chạy model của Codex/ })
+  await assert.rejects(hands({ ...options, model: 'deepseek:x' }), { reason: /không chạy được model deepseek:x/ })
   assert.ok(s)
 })
 
@@ -324,15 +326,18 @@ test('the sample is judged by what is there, not by what the Agent says', async 
   const does = { good: true, picture: true }
   machine(t, { url, khoa }, async ({ ticketDir: d }) => {
     const ma = readFileSync(join(d, 'context', 'ma.txt'), 'utf8')
-    place(d, { 'repo/trang.html': does.good ? PAGE.replace('Chưa sửa', ma) : PAGE, 'RESULT.json': JSON.stringify({ ma }), ...(does.picture ? { 'evidence/thu.png': png() } : { 'evidence/thu.png': 'not a picture' }) })
+    place(d, { 'repo/trang.html': (does.mark || '') + (does.good ? PAGE.replace('Chưa sửa', ma) : PAGE), 'RESULT.json': JSON.stringify({ ma }), ...(does.picture ? { 'evidence/thu.png': png() } : { 'evidence/thu.png': 'not a picture' }) })
   })
   const go = () => trySample({ home, desk, ten: 'A', model: 'gpt', effort: 'low' })
   assert.deepEqual(await go(), { dat: true, ly_do: '' })
+  does.mark = '\uFEFF'
+  assert.match((await go()).ly_do, /đổi đầu tệp/)
+  does.mark = ''
   does.picture = false
   assert.match((await go()).ly_do, /ảnh/i)
   does.good = false
   assert.match((await go()).ly_do, /chưa sửa đúng tệp/)
-  assert.match((await trySample({ home, desk, ten: 'A', model: 'claude:x', effort: 'low' })).ly_do, /Codex/)
+  assert.match((await trySample({ home, desk, ten: 'A', model: 'deepseek:x', effort: 'low' })).ly_do, /không chạy được model/)
 })
 
 test('a DEV that dies is started again after a pause, and its job is not left behind', async t => {
@@ -378,4 +383,105 @@ test('each system has its eight steps, a command for its own shell, and an own w
     assert.ok(file.includes('agent-team-may') && text.includes('/a b/node') && text.includes('chay'))
   }
   assert.deepEqual([sleepOff.windows('AC: 0x00000000\nDC: 0x00000384'), sleepOff.windows('0x00000384 0x00000000'), sleepOff.windows('lỗi'), sleepOff.macos(' sleep                0 (x)'), sleepOff.macos(' sleep 10'), sleepOff.linux('masked'), sleepOff.linux('static')], [true, false, null, true, false, true, null])
+})
+
+/** Orca is played by fake-orca.mjs, with real worktrees. */
+function played(t, given) {
+  const dir = temp(t), file = join(dir, 'orca-state.json'), home = join(dir, 'may'), old = [process.env.AGENT_TEAM_ORCA, process.env.FAKE_ORCA]
+  mkdirSync(home)
+  writeFileSync(file, JSON.stringify({ accounts: { system: 10 }, selected: 'system', home, ...given }))
+  Object.assign(process.env, { AGENT_TEAM_ORCA: fileURLToPath(new URL('fake-orca.mjs', import.meta.url)), FAKE_ORCA: file })
+  t.after(() => { for (const [i, name] of ['AGENT_TEAM_ORCA', 'FAKE_ORCA'].entries()) if (old[i] === undefined) delete process.env[name]; else process.env[name] = old[i] })
+  const said = [], off = []
+  return { dir, home, said, off, hands: orcaHands({ home, every: 20, off: () => off, log: text => said.push(text) }), state: () => JSON.parse(readFileSync(file, 'utf8')), change: more => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...more })) }
+}
+const b64 = text => Buffer.from(text).toString('base64'), RESULT = { 'RESULT.json': '{}' }
+
+test('through Orca a ticket has a worktree of its own, the result comes back, and nothing stays', async t => {
+  const s = await setup(t), { machines } = registry(t), { desk, url } = await gate(t, machines), link = { url, khoa: ready(machines) }
+  const f = played(t, { accounts: { system: 60, a1: 20, a2: 97 }, plays: [{ files: { 'evidence/before.png': png(1).toString('latin1'), ...RESULT }, ends: 'succeeded', says: 'Đã xong' }] })
+  const dir = temp(t), events = []
+  place(dir, { 'context/x.md': 'a', 'repo/src/a.txt': 'mới\r\n', 'repo/.gitattributes': '* text=auto eol=lf\n' })
+  const ended = new Promise(done => desk.give('A', { id: 'v1', ten: 'demo-7', dir, model: 'codex:gpt@x', effort: 'high', prompt: 'Làm ở ' + dir, cai_dat: null, chuan_bi: [], bo_qua: '^(?!)' }, { events: list => events.push(...list), answer: done }))
+  // The code it sent before the last stop: only its first version is part of the worktree, the rest shows as a change.
+  desk.hand = (hand => async (...given) => ({ ...await hand.apply(desk, given), goc: [['src/a.txt', b64('cũ\r\n')], ['src/xoa.txt', b64('xóa')]] }))(desk.hand)
+  let seen
+  const open = f.hands.open
+  f.hands.open = async (...given) => { const at = await open(...given); seen = { at, head: spawnSync('git', ['show', 'HEAD:repo/src/a.txt'], { cwd: at, encoding: 'utf8' }).stdout, files: spawnSync('git', ['ls-files'], { cwd: at, encoding: 'utf8' }).stdout.trim().split('\n') }; return at }
+  const agent = f.hands.agent
+  f.hands.agent = function (options) { seen.now = [readFileSync(join(seen.at, 'repo/src/a.txt'), 'utf8'), existsSync(join(seen.at, 'repo/src/xoa.txt')), existsSync(join(seen.at, 'context/x.md'))]; return agent.call(this, options) }
+  assert.equal(await work(link, 'v1', { every: 40, hands: f.hands }), true)
+  assert.deepEqual(await ended, { ket_qua: { usage: { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 } } })
+  assert.deepEqual([seen.head, seen.files, seen.now], ['cũ\r\n', ['repo/.gitattributes', 'repo/src/a.txt', 'repo/src/xoa.txt'], ['mới\r\n', false, true]], 'byte for byte')
+  assert.ok(existsSync(join(dir, 'RESULT.json')))
+  const now = f.state()
+  assert.deepEqual([now.used, now.selected], [[['a1', 'codex', 'gpt@x', 'high']], 'system'], 'the account that has used least, and the choice of the person comes back')
+  assert.ok(now.spec.includes(seen.at) && !now.spec.includes(dir) && now.spec.includes('browser.mjs'))
+  assert.ok(events.some(event => /a1\*\*\*@ex/.test(event.detail)) && events.some(event => event.detail === 'Đã xong'))
+  assert.deepEqual([existsSync(seen.at), spawnSync('git', ['branch', '--list', 'demo-7'], { cwd: join(f.home, 'kho', 'demo'), encoding: 'utf8' }).stdout, f.said], [false, '', []])
+  assert.ok(s)
+})
+
+test('an account that runs out hands the same worktree to the next one; when all are used up the ticket waits', async t => {
+  const f = played(t, { accounts: { system: 96, a1: 10, a2: 30, a3: 5 }, plays: [{ files: { 'journal/buoc-01.md': 'một' }, ends: 'failed', says: 'You have hit your usage limit', uses: 100 }, { files: RESULT, ends: 'succeeded' }] })
+  f.off.push('codex/a3')
+  const dir = await f.hands.open({ ten: 'demo-8' }, [['repo/a.txt', b64('a'), 0]]), go = () => f.hands.agent({ ticketDir: dir, model: 'gpt', effort: 'low', prompt: 'x' })
+  await go()
+  assert.deepEqual(f.state().used.map(([account]) => account), ['a1', 'a2'])
+  assert.match(f.state().spec, /làm tiếp từ đó/)
+  rmSync(join(dir, 'RESULT.json'))
+  f.change({ accounts: { system: 96, a1: 100, a2: 99, a3: 5 } })
+  await assert.rejects(go(), { quota: true, resetAt: 2e12, reason: /Cả 3 tài khoản Codex .* sớm nhất làm mới/ })
+  f.change({ accounts: { a1: 1 }, selected: 'a1', plays: [{ ends: 'failed', says: 'Không hiểu việc' }] })
+  await assert.rejects(go(), { message: 'agent_stopped', reason: /Không hiểu việc/ })
+  await assert.rejects(f.hands.agent({ ticketDir: dir, model: 'claude:x', prompt: 'x' }), { reason: /chưa đăng nhập Claude/ })
+  await f.hands.close()
+  assert.equal(existsSync(dir), false)
+})
+
+test('a question is shown, a stop ends the agent, and the next start clears what was left', async t => {
+  const f = played(t, { plays: [{ asks: 'Cho chạy lệnh này?' }, {}, { files: RESULT, idle: true }] }), base = [['repo/a.txt', b64('a'), 0]]
+  const dir = await f.hands.open({ ten: 'demo-9' }, base), stop = new AbortController(), events = []
+  const running = f.hands.agent({ ticketDir: dir, model: 'gpt', prompt: 'x', signal: stop.signal, onProgress: event => { events.push(event.detail); if (/chờ người/.test(event.detail)) stop.abort() } })
+  await assert.rejects(running, /cancelled/)
+  assert.match(events.at(-1), /Agent chờ người trả lời trong Orca: Cho chạy lệnh này\?/)
+  assert.equal(f.state().stopped.length, 1)
+  // The program is killed while an agent works. Another one starts with the same home, and Orca has forgotten our terminal.
+  const lost = new AbortController(), second = f.hands.agent({ ticketDir: dir, model: 'gpt', prompt: 'x', signal: lost.signal })
+  await until(() => f.state().used.length === 2, 'started')
+  const fresh = orcaHands({ home: f.home, every: 20 })
+  await fresh.clean()
+  assert.deepEqual([existsSync(dir), f.state().stopped.length], [false, 2])
+  lost.abort()
+  await assert.rejects(second)
+  f.change({ terminal: 'gone' })
+  const again = await fresh.open({ ten: 'demo-9' }, base)
+  await fresh.agent({ ticketDir: again, model: 'gpt', prompt: 'x' }) // it stopped without telling Orca, but the result is there
+  await fresh.forget()
+  assert.deepEqual([existsSync(again), existsSync(join(f.home, 'kho')), f.state().log.includes('project setup-delete')], [false, false, true])
+})
+
+test('an agent that has written its result and still works is not stopped', async t => {
+  const f = played(t, { plays: [{ files: { ...RESULT, 'repo/a.txt': 'nửa chừng' }, later: { 'repo/a.txt': 'xong' }, wait: 8, ends: 'succeeded' }] })
+  const dir = await f.hands.open({ ten: 'demo-10' }, [['repo/a.txt', b64('a'), 0]])
+  await f.hands.agent({ ticketDir: dir, model: 'gpt', prompt: 'x' })
+  assert.equal(readFileSync(join(dir, 'repo/a.txt'), 'utf8'), 'xong')
+  await f.hands.close()
+})
+
+test('sign-ins are read without a full address, and one can be switched off for a machine', async t => {
+  assert.deepEqual([shortened('nguyen.van@example.org'), shortened('máy'), shortened(null)], ['ng***@ex***', 'máy', ''])
+  assert.deepEqual(readAccounts({}), [])
+  const f = played(t, { accounts: { system: 40, a1: 20 } }), list = await accounts()
+  assert.deepEqual(list.map(({ id, ten, dung, chon }) => [id, ten, dung, chon]), [['a1', 'a1***@ex***', 20, false], ['system', 'sy***@ex***', 40, true]])
+  assert.throws(() => choose(list, 'codex', { tat: ['codex/a1', 'codex/system'] }), { reason: /đang bị tắt trong Admin/ })
+  const { machines } = registry(t), { url } = await gate(t, machines), link = { url, khoa: ready(machines) }
+  await call(link, 'POST', '/nhip', { tai_khoan: [...list, { hang: 'codex', id: 'x\u202e', dung: 'nhiều' }, 7] })
+  assert.deepEqual(one(machines, 'A').tai_khoan.map(({ id, dung }) => [id, dung]), [['a1', 20], ['system', 40], ['x', null]])
+  machines.account('A', 'codex/a1', true)
+  assert.throws(() => machines.account('A', 'codex/khác', true), /không có tài khoản/)
+  assert.deepEqual((await call(link, 'POST', '/nhip', {})).tat, ['codex/a1'])
+  machines.account('A', 'codex/a1', false)
+  assert.deepEqual((await call(link, 'POST', '/nhip', {})).tat, [])
+  assert.ok(f)
 })

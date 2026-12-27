@@ -19,8 +19,8 @@ export const STATES = {
 export const SYSTEMS = { windows: 'Windows', linux: 'Linux', macos: 'macOS' }
 export const CODE_LIFE = 15 * 60000 // MM-87: it protects the command, it is no limit for work
 export const SILENT = 60000 // MM-19
-const JSON_FIELDS = ['that', 'kiem', 'thu', 'viec']
-const NOTHING = { ma: null, ma_het: null, khoa: null, viec: null, thu: null, kiem_lai: 0, go_ngay: 0 }
+const JSON_FIELDS = ['that', 'kiem', 'thu', 'viec', 'tai_khoan', 'tat']
+const NOTHING = { ma: null, ma_het: null, khoa: null, viec: null, thu: null, tai_khoan: null, tat: null, kiem_lai: 0, go_ngay: 0 }
 const NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N} ._-]{0,38}[\p{L}\p{N}])?$/u
 const hash = text => createHash('sha256').update(text).digest('hex')
 export const newSecret = () => randomBytes(32).toString('base64url')
@@ -39,6 +39,8 @@ export function openMachines(path) {
       const { user_version: version } = one('PRAGMA user_version')
       if (version === 0) db.exec(SCHEMA)
       else if (version !== 1) throw new Error(`Dữ liệu máy trạm thuộc phiên bản ${version}, chương trình này đọc phiên bản 1.`)
+      // The sign-ins of the AI vendors on it, and the ones the Owner does not want used: ["codex/<id>"].
+      for (const name of ['tai_khoan', 'tat']) if (!one('SELECT 1 FROM pragma_table_info(?) WHERE name = ?', 'may', name)) db.exec(`ALTER TABLE may ADD COLUMN ${name} TEXT`)
     })
   } catch (error) { db.close(); throw error }
 
@@ -68,7 +70,7 @@ export function openMachines(path) {
           if (!thay) throw new Refused('exists', `Đã có máy tên "${ten}". Chọn thay máy cũ nếu đây là máy cài lại.`)
           if (!['cho-duyet', 'thu-loi'].includes(same.trang_thai)) throw new Refused('state', `Máy "${ten}" cũ có thể đang giữ việc. Gỡ máy đó trước, rồi thêm lại.`)
         }
-        const fresh = { he, trang_thai: 'cho-cai', ma: hash(code), ma_het: now + CODE_LIFE, khoa: null, that: null, kiem: null, thu: null, viec: null, luc: null, kiem_lai: 0, go_ngay: 0 }
+        const fresh = { he, trang_thai: 'cho-cai', ma: hash(code), ma_het: now + CODE_LIFE, khoa: null, that: null, kiem: null, thu: null, viec: null, luc: null, kiem_lai: 0, go_ngay: 0, tai_khoan: null, tat: null }
         if (!same) run('INSERT INTO may (ten, he, trang_thai) VALUES (?, ?, ?)', ten, he, 'cho-cai')
         set(ten, fresh)
         log(ten, 'them', SYSTEMS[he], now)
@@ -92,9 +94,9 @@ export function openMachines(path) {
     byKey: khoa => isSecret(khoa) ? read(one('SELECT * FROM may WHERE khoa = ?', hash(khoa))) ?? null : null,
 
     /** It is there. A longer silence is written down, so the time a machine was away can be counted. */
-    seen(ten, { kiem, that } = {}, now = Date.now()) {
+    seen(ten, { kiem, that, tai_khoan } = {}, now = Date.now()) {
       return together(() => {
-        const found = row(ten), change = { luc: now, ...(that ? { that } : {}), ...(kiem ? { kiem } : {}) }
+        const found = row(ten), change = { luc: now, ...(that ? { that } : {}), ...(kiem ? { kiem } : {}), ...(tai_khoan ? { tai_khoan } : {}) }
         if (now - found.luc > SILENT) log(ten, 'noi-lai', String(now - found.luc), now)
         if (kiem && found.kiem_lai) {
           Object.assign(change, { kiem_lai: 0, trang_thai: found.trang_thai === 'cho-duyet' ? 'cho-duyet' : passed(kiem) ? 'dang-thu' : 'thu-loi', thu: null })
@@ -108,6 +110,13 @@ export function openMachines(path) {
       })
     },
     working: (ten, viec) => set(ten, { viec }),
+    /** The Owner does not want this sign-in used by the agents on this machine, or wants it again. Counts from the next start of an agent. */
+    account: (ten, account, off) => together(() => {
+      const found = row(ten), known = (found.tai_khoan || []).find(item => `${item.hang}/${item.id}` === account)
+      if (!known && !(found.tat || []).includes(account)) throw new Refused('data', 'Máy này không có tài khoản đó.')
+      set(ten, { tat: [...(found.tat || []).filter(item => item !== account), ...(off ? [account] : [])] })
+      log(ten, off ? 'tat-tai-khoan' : 'bat-tai-khoan', known ? `${known.hang} ${known.ten}` : account)
+    }),
 
     /** The Owner has seen what it really is. Only a machine that passed its own checks goes on to the sample (MM-86). */
     approve: ten => together(() => {

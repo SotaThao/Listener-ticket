@@ -236,6 +236,14 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual(self.command(headers, seen=seen["da_xem"])[0], 202)
         after = self.request("/api/agent-team/tickets/1", headers=headers)[1]
         self.assertEqual((after["ticket"]["trang_thai"], after["lich_su"][-1]["ten_vai"]), ("san-sang", "Owner"))
+        # The full authority for several at once: the password every time, all of them or none.
+        def give(ids, password=PASSWORD):
+            return self.command(headers, "uy-quyen-nhanh", password, id=None, seen=None, data={"ds": ids})
+        self.assertEqual(give([1], None)[0], 400)
+        self.assertGreaterEqual(give([1, 99])[0], 400)
+        self.assertFalse(self.request("/api/agent-team", headers=headers)[1]["ticket"][0]["toan_bo"])
+        self.assertEqual(give([1])[0], 202)
+        self.assertTrue(self.request("/api/agent-team", headers=headers)[1]["ticket"][0]["toan_bo"])
 
 
 if __name__ == "__main__":
