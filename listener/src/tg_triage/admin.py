@@ -4512,6 +4512,7 @@ class _Handler(BaseHTTPRequestHandler):
     @contextmanager
     def _databases(self):
         found, complete = self._sources()
+        pricing_catalog.current()  # The helper can be slow. Ask it before the read lock, which makes the Listener wait.
         with _read_databases(found) as (databases, missing):
             yield found, databases, missing + ([] if complete else [{"project_name": "các dự án khác"}])
 
@@ -4522,6 +4523,7 @@ class _Handler(BaseHTTPRequestHandler):
         source = next((item for item in found if item.slot == slot), None)
         if source is None or source.slot and not source.db_path.exists():
             return None
+        pricing_catalog.current()  # before the read lock, as in _databases
         with _read_database(source.db_path) as db:
             if project_id is not None:
                 row = db.execute("SELECT chat_id FROM classification_runs WHERE run_id=?", (run_id,)).fetchone()
@@ -4558,6 +4560,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _batch(self, batch_id, slot=None, project_id=None):
         found, _ = self._sources()
+        pricing_catalog.current()  # before the read lock, as in _databases
         unreadable = None
         for source in found:
             if slot is not None and slot != source.slot:

@@ -6,6 +6,7 @@ import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from tg_triage.config import (AggregationConfig, AttachmentsConfig, Config, OllamaConfig,
                               ProxyConfig, TelegramConfig, load_config)
@@ -259,3 +260,20 @@ class NumberedGitHub(FakeGitHub):
         super().create_issue(issue)
         number = 100 + len(self.calls)
         return number, f"https://github.com/sandbox/triage/issues/{number}"
+
+
+def leave_live_services_alone(case, server):
+    """Defaults of Admin point at this machine. As root a test would reach the real helper, keys and quotas."""
+    from tg_triage import admin, codex_quota, microbig_models, model_prices, secret_ipc, vendor_connect, vendor_quota
+
+    gone = Path(tempfile.gettempdir()) / "agentfleet-unittest-none"
+    if server.secret_client is secret_ipc.request:
+        server.secret_client = Mock(side_effect=secret_ipc.RemoteError("helper_unavailable"))
+    if server.vendor_client is vendor_connect.request:
+        server.vendor_client = Mock(side_effect=vendor_connect.RemoteError("helper_unavailable"))
+    for module, name, real in ((admin, "_REPORTS", "/var/lib/"), (model_prices, "FILE", "/run/"), (codex_quota, "QUOTA", "/run/"),
+                               (vendor_quota, "QUOTA", "/run/"), (microbig_models, "CATALOG", "/run/"),
+                               (microbig_models, "VENDORS", "/data/"), (vendor_connect, "VENDORS", "/data/"),
+                               (vendor_connect, "SOCKET", "/run/")):
+        if Path(getattr(module, name)).as_posix().startswith(real):  # keep what the test itself has set
+            case.enterContext(patch.object(module, name, gone / name.lower()))

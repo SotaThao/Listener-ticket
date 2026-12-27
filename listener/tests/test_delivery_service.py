@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from tests.delivery_support import FILE_A, Install
 from tests.helpers import EXAMPLE, write_test_config
 from tests.test_admin_service import PASSWORD, _hash_file
+from tests.helpers import leave_live_services_alone
 from tg_triage import admin, delivery_cli, delivery_github, telegram_io
 from tg_triage import delivery_files as files
 from tg_triage import delivery_gate as gate
@@ -41,6 +42,7 @@ class AdminApi(unittest.TestCase):
     def serve(self, root, delivery):
         server = admin.AdminServer(("127.0.0.1", 0), root / "triage.sqlite3", root / "passwd",
                                    clock=self.env.clock, delivery=delivery)
+        leave_live_services_alone(self, server)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         self.addCleanup(thread.join)
