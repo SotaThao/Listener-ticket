@@ -265,11 +265,11 @@ self_test_sandbox() {
   local work_dir=$DATA_DIR/data/work/self-test-$$
   local err=""
   runuser -u tglistener -- mkdir -p "$work_dir"
+  # shellcheck disable=SC2016
   if ! sandbox_probe "$release_dir" "$work_dir" node --version >/dev/null; then
     err="Sandbox hoặc Node trong sandbox chưa chạy được."
   elif ! sandbox_probe "$release_dir" "$work_dir" node -e 'require("node:sqlite"); process.exit(process.features.typescript ? 0 : 1)'; then
     err="Node trong sandbox không hỗ trợ node:sqlite hoặc TypeScript."
-  # shellcheck disable=SC2016
   elif ! sandbox_probe "$release_dir" "$work_dir" /bin/bash -c '
     for p in /var/lib/agentfleet /var/lib/microbig-review /var/lib/microbig-delivery /etc/agentfleet /etc/tg-triage /etc/agent-team/secrets /run/tg-gd2-codex /var/lib/tg-gd2 /data/agentfleet; do
       [ ! -e "$p" ] || { echo "lộ $p" >&2; exit 1; }
