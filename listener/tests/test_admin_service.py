@@ -21,7 +21,7 @@ from tg_triage.config import ConfigError, load_admin_config, load_config
 from tg_triage.router_transport import RouterReply, ToolCall
 from tg_triage.store import Store
 from tg_triage.ticket_templates import load_templates
-from tests.helpers import message, write_test_config
+from tests.helpers import leave_live_services_alone, message, write_test_config
 from tests.helpers import EXAMPLE, FAKE_HASH
 
 
@@ -124,6 +124,7 @@ class AdminServiceTests(unittest.TestCase):
         self.now = NOW
         self.server = admin.AdminServer(("127.0.0.1", 0), self.db_path, self.hash_path,
                                         clock=lambda: self.now, session_hours=1)
+        leave_live_services_alone(self, self.server)
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         self.addCleanup(thread.join)
@@ -720,6 +721,38 @@ class AdminServiceTests(unittest.TestCase):
         finally:
             self.db.execute("ROLLBACK")
 
+    def test_prices_are_read_before_the_database_is_locked(self):
+        self.assertEqual(self.db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+        run_id = self.add_run()
+        cookie = self.cookie()
+        asked = []
+
+        def helper(op, args):
+            if op == "prices":
+                try:
+                    with contextlib.closing(sqlite3.connect(self.db_path, timeout=0, isolation_level=None)) as db:
+                        db.execute("BEGIN EXCLUSIVE")
+                        db.execute("ROLLBACK")
+                    asked.append("free")
+                except sqlite3.Error as error:
+                    asked.append(str(error))
+            raise secret_ipc.RemoteError("helper_unavailable")
+
+        self.server.secret_client = helper
+        for path in ("/api/messages", f"/api/runs/{run_id}", f"/api/rounds/{run_id}", "/api/batches/none", "/api/costs",
+                     "/api/stream"):
+            with self.subTest(path=path):
+                asked.clear()
+                if path == "/api/stream":
+                    connection, response = self.request(path, cookie=cookie, stream=True)
+                    self.assertEqual(self.event(response)[0], "hello")
+                    response.close()
+                    connection.close()
+                else:
+                    self.assertIn(self.request(path, cookie=cookie)[0], (200, 404))
+                self.assertEqual(asked[:1], ["free"])
+                self.assertEqual(set(asked), {"free"})
+
     def test_delete_journal_admin_poll_and_stream_allow_writer_commits(self):
         self.assertEqual(self.db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
         run_id = self.add_run(latency_ms=0)
@@ -958,6 +991,7 @@ class AdminCodeReproTraceTests(unittest.TestCase):
         _hash_file(self.hash_path)
         self.server = admin.AdminServer(("127.0.0.1", 0), self.db_path, self.hash_path,
                                         clock=lambda: self.now, session_hours=1)
+        leave_live_services_alone(self, self.server)
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         self.addCleanup(thread.join)
