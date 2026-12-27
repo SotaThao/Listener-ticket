@@ -68,7 +68,10 @@ export async function station(t) {
   writeFileSync(config, JSON.stringify({ url, khoa: 'first', ten: 'A' }))
   f.start = (what = 'lam') => {
     const args = what === 'cai' ? [script, url, 'x'.repeat(43)] : [join(app, worker), what]
-    const child = spawn(process.execPath, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    // On Linux and macOS the program that the installer started would outlive it. Stop both, as a closed terminal does.
+    const group = what === 'cai' && process.platform !== 'win32'
+    const child = spawn(process.execPath, args, { env, windowsHide: true, detached: group, stdio: ['ignore', 'pipe', 'pipe'] })
+    if (group) child.kill = signal => { try { return process.kill(-child.pid, signal) } catch { return false } }
     children.add(child)
     const processTest = { text: '', kill: () => child.kill() }
     for (const out of [child.stdout, child.stderr]) out.setEncoding('utf8').on('data', text => { processTest.text += text })

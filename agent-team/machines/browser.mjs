@@ -2,6 +2,7 @@
 // The browser of a worker machine, for an Agent that Orca started: there it has no Playwright MCP.
 //   node browser.mjs <address> <picture.png> [width] [height]     one picture
 //   import { chromium } from '<this file>'                        a script of its own, for clicking and typing
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
@@ -13,7 +14,8 @@ const home = process.env.AGENT_TEAM_MAY_HOME || (basename(app) === 'app' ? dirna
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= join(home, 'browsers')
 export const { chromium } = createRequire(join(home, 'tools', 'package.json'))('playwright')
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+// Node gives the real path here, but the one that was typed there (macOS: /tmp is a link).
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   const [url, picture, width = '1440', height = '1080'] = process.argv.slice(2)
   if (!url || !/\.png$/i.test(picture || '')) { console.error('Cách dùng: node browser.mjs <địa chỉ> <ảnh.png> [rộng] [cao]'); process.exit(1) }
   const browser = await chromium.launch()
