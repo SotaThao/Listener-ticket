@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #115 · Máy trạm"
-version: "1.3.0"
+version: "1.4.0"
 status: draft
 area: platform
 created: 2026-12-27
@@ -11,8 +11,8 @@ owner: AlexChu
 # Engineering #115 · Máy trạm
 
 - **Ticket:** #115 · **Nhánh tích hợp:** `staging` · dựa trên hệ năm bot (#119)
-- **Phiên bản** v1.3.0 · **Harness** AlexChu · **Thực hiện** Claude Code
-- Đã kiểm trên một máy Windows, gồm một việc mẫu với Orca và Codex thật. Chưa chạy trên Linux, macOS hay máy trạm thật.
+- **Phiên bản** v1.4.0 · **Harness** AlexChu · **Thực hiện** Claude Code
+- Đã kiểm trên một máy Windows, gồm việc mẫu với Orca, Codex và Antigravity thật. Trên Linux và macOS mới chạy bộ kiểm thử trên GitHub (#135). Chưa chạy trên máy trạm thật.
 
 ## 1. Phạm vi
 
@@ -63,7 +63,7 @@ Owner ủy quyền theo từng ticket, bằng ba cách: nút trong ticket, nút 
 
 - **Giới hạn vẫn giữ:** một lượt sửa, hai lần chuyển máy, đủ QA và CI. Bot trả lại đề xuất tối đa hai lần và trả lời mỗi bot một lần cho mỗi lần được ủy quyền. Câu trả lời của bot không mở lại lượt sửa hay lượt chuyển máy.
 - **Cách tính lượt chuyển máy:** trong cùng một lần duyệt, đổi sang máy khác luôn tính là một lần, kể cả khi ticket đã trở lại bước sẵn sàng. Giao lại đúng máy cũ thì không tính. Hết lượt, ticket chờ máy cũ nếu máy đó chỉ đang bận. Máy cũ mất kết nối, đang nghỉ, đã gỡ hoặc chưa sẵn sàng thì Owner quyết, và Owner cho làm tiếp là mở lại lượt.
-- **Quyền tự hết** khi dừng ticket, khi merge xong hoặc merge có vấn đề, khi PR có nội dung khác bản đã nghiệm thu, và khi tiêu chí đổi hoặc người gửi bổ sung sau một lần duyệt thuộc cùng lần ủy quyền, kể cả khi đề xuất đã được lập lại. Mở lại ticket không khôi phục quyền cũ. Nâng cấp hàng chờ từ bản trước v1.3.0 cũng xóa mọi quyền đang có, Owner cấp lại.
+- **Quyền tự hết** khi dừng ticket, khi merge xong hoặc merge có vấn đề, khi PR có nội dung khác bản đã nghiệm thu, và khi tiêu chí đổi hoặc người gửi bổ sung sau một lần duyệt thuộc cùng lần ủy quyền, kể cả khi đề xuất đã được lập lại. Mở lại ticket không khôi phục quyền cũ. Nâng cấp hàng chờ từ bản trước v1.2.0 xóa mọi quyền đang có. Từ v1.2.0 chỉ giữ quyền còn đúng theo lịch sử của ticket.
 - **Lệnh nói trực tiếp:** bot chép nguyên văn lời Owner vào `--lenh`. Lệnh có hiệu lực cho đúng một thao tác. Riêng ủy quyền và dừng ticket luôn cần lệnh trực tiếp.
 - **Báo ngay:** Owner nhận tin về mỗi quyết định của bot, kèm câu được chép. Lấy lại và giao sang máy khác gộp thành một tin. Lời Owner luôn được chép đủ: phần khác rút gọn trước, còn dài thì gửi tiếp tin sau.
 - **Câu hỏi đang ở chỗ bot thì chưa gửi cho Owner.** Bot trả lời xong thì Owner chỉ nhận tin về quyết định. Bot im lặng thì câu hỏi được gửi.
@@ -168,19 +168,19 @@ node --test "agent-team/machines/test/*.test.mjs"
 
 | Bộ kiểm thử trên Windows | Đạt | Trượt | Bỏ qua |
 |---|---:|---:|---:|
-| Lõi: hàng chờ, hợp đồng, số liệu, lệnh Owner, ủy quyền | 148 | 0 | 0 |
-| Máy trạm | 109 | 0 | 0 |
+| Lõi: hàng chờ, hợp đồng, số liệu, lệnh Owner, ủy quyền | 154 | 0 | 0 |
+| Máy trạm | 113 | 0 | 0 |
 | Các bot | 45 | 0 | 0 |
 | QA & Release | 49 | 0 | 0 |
-| Nhận tin và nhật ký | 71 | 0 | 1 |
+| Nhận tin và nhật ký | 72 | 0 | 1 |
 | Bot Orca, dự án và bàn giao | 40 | 0 | 0 |
 | GitHub giả lập (Python) | 59 | 0 | 0 |
 | Admin qua HTTP (Python) | 11 | 0 | 0 |
 | Trang Admin (Python) | 37 | 0 | 0 |
 
-Bài bỏ qua kiểm quyền tệp của chủ sở hữu trên hệ POSIX.
+Bài bỏ qua kiểm quyền tệp của chủ sở hữu trên hệ POSIX. Các bộ Node cũng chạy trên Linux và macOS bằng quy trình của #135; kết quả từng lần nằm ở pull request.
 
-109 bài của máy trạm dùng tiến trình, HTTP, Git và SQLite thật; Orca và Agent là giả. Các bài gồm: tải và chạy chương trình như một máy mới, sửa một ticket trên "máy khác" từ đầu đến bước lưu, tắt máy giữa chừng, Owner dừng ticket, gỡ máy khi đang có việc, tệp độc hại, đổi tài khoản khi hết hạn mức, dọn worktree còn sót, mất phản hồi giữa chừng, đổi tên tệp, tắt ngang lúc cập nhật và chạy hai chương trình cùng lúc.
+113 bài của máy trạm dùng tiến trình, HTTP, Git và SQLite thật; Orca và Agent là giả. Các bài gồm: tải và chạy chương trình như một máy mới, sửa một ticket trên "máy khác" từ đầu đến bước lưu, tắt máy giữa chừng, Owner dừng ticket, gỡ máy khi đang có việc, tệp độc hại, đổi tài khoản khi hết hạn mức, dọn worktree còn sót, mất phản hồi giữa chừng, đổi tên tệp, tắt ngang lúc cập nhật và chạy hai chương trình cùng lúc.
 
 ### Chạy thật với Orca
 
@@ -202,7 +202,7 @@ Ngày 27/12/2026, trên một máy Windows: cổng máy, chương trình máy tr
 
 Trang Admin được bấm thử trên Chromium ngoại tuyến ở 390 và 1440 px: hướng dẫn, thêm, duyệt, gỡ máy, bật và tắt tài khoản, ủy quyền nhanh.
 
-**Chưa kiểm:** Linux, macOS, Tailscale, máy trạm ở xa, một ticket thật, đổi giữa các tài khoản thật, hãng khác Codex và Antigravity, một bot Orca thật, tự chạy sau khi khởi động lại máy.
+**Chưa kiểm:** máy Linux và macOS thật, Tailscale, máy trạm ở xa, một ticket thật, đổi giữa các tài khoản thật, hãng khác Codex và Antigravity, một bot Orca thật, tự chạy sau khi khởi động lại máy.
 
 ### Kiểm tra chéo bằng Codex (v1.2.0)
 
@@ -228,7 +228,7 @@ Hai phiên Codex đọc bản v1.2.0 với hai phạm vi riêng: máy trạm và
 |---|---|
 | Gói đến muộn trong cùng lượt ghi đè bản sửa cuối | Mỗi lần gửi có số tăng dần; cổng bỏ qua gói cũ |
 | Máy thay thế còn chờ duyệt nhận được việc của máy cũ cùng tên | Việc gắn với đúng lần đăng ký của máy |
-| Nâng cấp hàng chờ giữ quyền cũ của ticket đã dừng hoặc gặp sự cố | Nâng cấp thu hồi mọi quyền một lần, có ghi lịch sử |
+| Nâng cấp hàng chờ giữ quyền cũ của ticket đã dừng hoặc gặp sự cố | Nâng cấp từ bản trước v1.2.0 thu hồi mọi quyền một lần, có ghi lịch sử. Từ v1.2.0 xem lượt lần 3 |
 | Lập lại đề xuất rồi thì khách bổ sung không còn làm hết quyền | Ticket nhớ đã có lần duyệt trong cùng lần ủy quyền |
 
 Các mục còn lại:
@@ -239,7 +239,28 @@ Các mục còn lại:
 - **Quyền của bot:** đổi sang máy khác luôn tính một lượt; Điều phối nhường bot cả khi lấy lại việc cũ; mời lại khi có máy; tạo ticket từ Admin không kèm quyền; bot thấy lời Owner đã trả lời, tách khỏi lời khách.
 - **Tin báo và số liệu:** câu hỏi đã có trả lời thì không gửi cho Owner; lời Owner được chép đủ; mỗi yêu cầu chỉ báo bot im lặng một lần; Admin, báo cáo ngày và Số liệu dùng chung mốc chờ Owner; bot chủ động đổi máy không tính là mất máy.
 
-Người viết và phiên Codex đã sửa chung các bản này. Chưa có phiên độc lập nào đọc lại bản v1.3.0.
+Người viết và phiên Codex đã sửa chung các bản này.
+
+### Kiểm tra chéo lần 3 bằng Gemini (v1.4.0)
+
+Một phiên Gemini độc lập đọc bản v1.3.0 và chứng minh 7 mục bằng chương trình chạy được, 1 mục chặn merge. Đã sửa 6 mục, mỗi mục có bài kiểm thử:
+
+| Lỗi ở v1.3.0 | Nay |
+|---|---|
+| **Chặn merge:** nâng cấp hàng chờ v1.2.0 giữ quyền toàn bộ dù phạm vi đã đổi hoặc ticket đã dừng | Chỉ giữ quyền còn đúng theo lịch sử của ticket, phần còn lại bị thu hồi và có ghi lịch sử |
+| Máy đang nghỉ hoặc đã gỡ vẫn nhận lượt sửa, hoặc ticket được chọn từ trước | Lượt sửa về hàng chờ để máy khác nhận; lệnh giao cho máy đó bị từ chối |
+| Ticket chỉ đang chờ máy chặn câu hỏi cho Owner của ticket khác | Ticket chỉ có thể chờ được xét sau cùng |
+| Vài giây trước khi bot Orca nhận thư bị tính là chờ Owner | Không tính, nếu bot giữ việc đến lúc quyết |
+| Cài lại máy đời cũ hỏng mãi khi lần cập nhật trước để lại thư mục dở | Thư mục không chạy được thì thay bằng bản vừa tải |
+| Máy trạm nhận đường dẫn của máy chủ; máy chủ Windows giao cho Linux thì đường dẫn sai dấu | Gửi một tên thay thế, máy trạm tự điền thư mục của nó |
+
+Mục thứ 7 giữ nguyên có chủ ý: Orca không trả lời thì máy trạm vẫn xóa thư mục việc, để dữ liệu của khách không nằm lại.
+
+Trong đợt này còn sửa ba lỗi do lần chạy trên Linux và macOS và người viết tìm ra:
+
+- Chương trình không chạy, hoặc khởi động lại liên tục, khi thư mục của nó được mở qua liên kết (thư mục tạm của macOS là như vậy).
+- Nhật ký bước trên Linux và macOS có thể bỏ sót một sửa đổi cùng độ dài ngay sau một lệnh Git.
+- Bản đã chạy tốt có thể tự lùi về bản cũ khi máy tắt giữa lúc khởi động.
 
 ## Changelog
 
@@ -249,3 +270,4 @@ Người viết và phiên Codex đã sửa chung các bản này. Chưa có phi
 | v1.1.0 | 2026-12-27 | Việc trên máy trạm chạy qua Orca, nhiều tài khoản AI, bot Orca và ủy quyền toàn bộ |
 | v1.2.0 | 2026-12-27 | Sửa 28 mục từ lượt kiểm tra chéo bằng Codex; mỗi bản cập nhật một thư mục, quyền hết khi dừng hoặc merge |
 | v1.3.0 | 2026-12-27 | Sửa 30 mục từ lượt kiểm tra chéo lần 2: đồng bộ, đăng ký máy, dọn trong Orca, quyền của bot, tin báo và số liệu |
+| v1.4.0 | 2026-12-27 | Sửa 6 mục từ lượt kiểm tra chéo lần 3 và 3 lỗi gặp khi chạy trên Linux và macOS |

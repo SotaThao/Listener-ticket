@@ -110,15 +110,16 @@ test('a version that has worked stays when it once stops before its first beat',
   await until(() => f.starts.some(start => start.ban === f.offer.ban), 'new release')
   const { beats } = f
   await until(() => f.beats > beats, 'it works')
+  const stopped = process.platform === 'win32' ? null : 0 // elsewhere it hears the signal and ends by itself
   child.kill()
-  await child.end(null)
+  await child.end(stopped)
   writeFileSync(join(f.home, 'die'), '')
   const next = f.start('chay')
   await until(() => next.text.includes('dừng bất ngờ'), 'stopped before a beat')
   assert.ok(!next.text.includes('quay lại bản cũ'))
   assert.equal(f.version(), f.offer.ban)
   next.kill()
-  await next.end(null)
+  await next.end(stopped)
 })
 
 test('an older machine is installed again although an interrupted update left a broken folder', async t => {
