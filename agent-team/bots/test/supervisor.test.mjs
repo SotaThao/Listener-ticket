@@ -213,7 +213,7 @@ test('request queue handles fast reply, 15s timeout with later result on page, s
   // Supervisor stopped -> immediate refusal.
   await assert.rejects(
     sendRequest(home, { action: 'test-fast', data: {} }),
-    { code: 'supervisor', message: /Bộ chạy năm bot chưa chạy trên máy chủ/ },
+    { code: 'supervisor', message: /Bộ chạy Agent system chưa chạy trên máy chủ/ },
   )
 
   let slowRelease
@@ -363,7 +363,7 @@ test('owner.mjs never calls fetch or spawns child processes even for GitHub acti
     const out = await runIsolated({ op: 'do', action, id: null, seen: null, data, actor: 'admin' })
     assert.equal(out.ok, false)
     assert.equal(out.code, 'supervisor', `expected supervisor refusal for ${action}, got ${JSON.stringify(out)}`)
-    assert.match(out.message, /Bộ chạy năm bot chưa chạy/)
+    assert.match(out.message, /Bộ chạy Agent system chưa chạy/)
   }
 
   // With a live supervisor, owner.mjs completes gh-bat-dau using only files (no fetch, no spawn).

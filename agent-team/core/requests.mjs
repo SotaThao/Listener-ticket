@@ -116,7 +116,7 @@ export function removeRequestSecret(home, name) {
 export async function sendRequest(home, { action, data = {}, secret = null }, { waitMs = REQUEST_WAIT_MS, pollMs = 80, now = () => Date.now() } = {}) {
   const status = readSupervisorStatus(home, now())
   if (!status.chay || !status.phien) {
-    throw new Refused('supervisor', 'Bộ chạy năm bot chưa chạy trên máy chủ.')
+    throw new Refused('supervisor', 'Bộ chạy Agent system chưa chạy trên máy chủ.')
   }
   const id = randomBytes(12).toString('hex')
   const dir = reqDir(home)

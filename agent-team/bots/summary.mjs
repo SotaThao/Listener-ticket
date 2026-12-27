@@ -90,7 +90,7 @@ export function weekText(ctx, from, to) {
     ...k.model.filter(item => item.dat_lan_dau.tong).map(item => `${item.model}: đạt ngay lần đầu ${share(item.dat_lan_dau)}${item.du ? '' : ', chưa đủ 10 ticket để so sánh'}`),
     ...(k.token_moi_ticket ? [`Token mỗi ticket xong: ${k.token_moi_ticket.toLocaleString('vi-VN')}`] : []),
     ...(k.lap_lai.length ? ['Lặp lại nhiều, nên xem có cần ticket cải tiến:', ...k.lap_lai.slice(0, 5).map(item => `- ${repeatedText(item)}: ${item.ticket.length} ticket`)] : []),
-    'Xem đủ số liệu trong Admin, trang Năm bot.',
+    'Xem đủ số liệu trong Admin, trang Agent system.',
   ])
 }
 

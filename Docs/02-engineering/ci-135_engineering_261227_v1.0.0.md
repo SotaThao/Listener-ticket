@@ -168,14 +168,14 @@ Chỉ chạy được trên máy có cài sẵn gói riêng `agentfleet_common`,
 PYTHONPATH=".:listener:listener/src" TG_TRIAGE_TEST_HEADLESS="/duong-dan/toi/chromium" \
   python -B -m unittest tests.test_admin_static -v
 
-# API trang Năm bot qua HTTP + Node
+# API trang Agent system qua HTTP + Node
 PYTHONPATH=".:listener:listener/src" \
   python -B -m unittest tests.test_agent_team_admin -v
 ```
 
 ## 6. Phần 2 · Kết nối GitHub trong Admin
 
-Owner kết nối tài khoản GitHub ngay trên trang **Năm bot** (thẻ **GitHub**), không cần sửa tệp hay chạy lệnh tay trên máy chủ:
+Owner kết nối tài khoản GitHub ngay trên trang **Agent system** (thẻ **GitHub**), không cần sửa tệp hay chạy lệnh tay trên máy chủ:
 
 - **Hai cách thêm tài khoản (cùng hộp thoại, đều bắt buộc nhập mật khẩu Admin):**
   1. **Đăng nhập trình duyệt (mặc định):** chạy `gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key --insecure-storage` trong một tiến trình phụ tách rời (`agent-team/core/github-login.mjs`) với thư mục `GH_CONFIG_DIR` riêng dưới `<home>/github/` (thư mục quyền `700`, tệp quyền `600`), đã bỏ `GH_TOKEN`/`GITHUB_TOKEN` khỏi môi trường. Trang Admin hiện mã dùng một lần (có nút sao chép) cùng liên kết cố định `https://github.com/login/device`, tự chờ và thông báo dự án nào tài khoản ghi được. Thêm tài khoản mới không thay thế tài khoản cũ.

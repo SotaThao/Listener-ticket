@@ -283,14 +283,14 @@ const ASKS = {
 const [file] = process.argv.slice(2)
 let answer, team
 try {
-  if (!file || !existsSync(file)) throw new Refused('missing', 'Chưa có dữ liệu của hệ năm bot.') // openTeam would make an empty one
+  if (!file || !existsSync(file)) throw new Refused('missing', 'Chưa có dữ liệu của Agent system.') // openTeam would make an empty one
   const ask = JSON.parse(readFileSync(0, 'utf8'))
   if (!Object.hasOwn(ASKS, ask.op)) throw new Refused('data', 'Không có yêu cầu này.')
   team = openTeam(file)
   answer = { ok: true, ...await ASKS[ask.op](team, ask) }
 } catch (error) {
   if (!(error instanceof Refused)) console.error(error.stack)
-  answer = error instanceof Refused ? { ok: false, code: error.code, message: error.message } : { ok: false, code: 'failed', message: 'Không đọc được dữ liệu của hệ năm bot.' }
+  answer = error instanceof Refused ? { ok: false, code: error.code, message: error.message } : { ok: false, code: 'failed', message: 'Không đọc được dữ liệu của Agent system.' }
 } finally {
   team?.close()
 }

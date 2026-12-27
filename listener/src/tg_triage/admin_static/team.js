@@ -1,4 +1,4 @@
-// The page "Năm bot". app.js hands over the parts it is built from: controls, dialog, stepper, trace and requests.
+// The page "Agent system". app.js hands over the parts it is built from: controls, dialog, stepper, trace and requests.
 // It only shows what agent-team/core/owner.mjs says and sends what the Owner decides. No rule of a ticket is repeated here.
 window.agentTeam = parts => {
   "use strict";
@@ -192,7 +192,7 @@ window.agentTeam = parts => {
 
     const items = [
       { id: "bo-chay", ten: "Bộ chạy", bat_buoc: true, xong: Boolean(sup.chay),
-        thieu: data.chua_khoi_tao ? "Bộ chạy năm bot chưa chạy lần nào trên máy chủ." : "Bộ chạy năm bot chưa chạy trên máy chủ.",
+        thieu: data.chua_khoi_tao ? "Bộ chạy Agent system chưa chạy lần nào trên máy chủ." : "Bộ chạy Agent system chưa chạy trên máy chủ.",
         nut: "Xem tình trạng", mo: () => jumpTo("team-card-system") },
       { id: "github", ten: "GitHub", bat_buoc: true, xong: hasGitHub,
         thieu: "Chưa kết nối tài khoản GitHub để đọc và gửi mã nguồn.",
@@ -255,10 +255,10 @@ window.agentTeam = parts => {
     });
     const headParts = [
       data.chua_khoi_tao
-        ? line("Bộ chạy năm bot chưa chạy lần nào trên máy chủ. Hãy khởi động bộ chạy để tạo dữ liệu và bắt đầu cài đặt.")
+        ? line("Bộ chạy Agent system chưa chạy lần nào trên máy chủ. Hãy khởi động bộ chạy để tạo dữ liệu và bắt đầu cài đặt.")
         : line(sup.chay
           ? "Bộ chạy đang hoạt động" + (sup.nhip ? " · nhịp gần nhất lúc " + when(sup.nhip) : "") + "."
-          : "Bộ chạy năm bot chưa chạy trên máy chủ (nhịp đã quá 15 giây hoặc chưa khởi động)."),
+          : "Bộ chạy Agent system chưa chạy trên máy chủ (nhịp đã quá 15 giây hoặc chưa khởi động)."),
     ];
     if (caiDat.loi) headParts.push(quote(caiDat.loi));
     if (sysNotice) headParts.push(element("p", "agent-note team-said", sysNotice));
@@ -1249,7 +1249,7 @@ window.agentTeam = parts => {
       const answer = await response.json();
       if (turn !== asked) return;
       $("team-view-link").hidden = !onlyAgentTeam() && !answer.configured;
-      if (!answer.configured) { setStatus($("team-status"), "Hệ năm bot chưa được cài trên máy này."); return; }
+      if (!answer.configured) { setStatus($("team-status"), "Agent system chưa được cài trên máy này."); return; }
       let one = null;
       if (id !== null && shown && !answer.chua_khoi_tao) {
         const reply = await request("/api/agent-team/tickets/" + id);
@@ -1264,7 +1264,7 @@ window.agentTeam = parts => {
       if (shown) setConfirm(data.confirm_seconds);
       draw();
     } catch {
-      if (turn === asked && shown) setStatus($("team-status"), "Chưa đọc được hệ năm bot. Đang thử lại.");
+      if (turn === asked && shown) setStatus($("team-status"), "Chưa đọc được Agent system. Đang thử lại.");
     }
     const fast = shown && (["khoi-tao", "cho"].includes(data?.github?.dang_nhap?.trang_thai) || Boolean(data?.cai_dat?.bao_cao_dang_cho) || pendingReqs.size > 0);
     if (turn === asked && active()) timer = setTimeout(load, fast ? 2000 : shown ? POLL : POLL * 12);

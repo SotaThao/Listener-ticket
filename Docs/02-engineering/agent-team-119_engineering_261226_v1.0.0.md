@@ -21,7 +21,7 @@ owner: AlexChu
 | 1 | Hàng chờ ticket, quyền từng vai, tin chờ gửi | Xong |
 | 2 | DEV và QA & Release, có nhật ký từng bước (#116) | Xong |
 | 3 | Listener với bộ nối Telegram Bot, và BA | Xong |
-| 4 | Điều phối (máy, quota) và trang **Năm bot** trong Admin | Xong |
+| 4 | Điều phối (máy, quota) và trang **Agent system** trong Admin | Xong |
 | 5 | Hợp đồng giữa các vai, mã tiêu chí, trả lại đồng đội, lưu ý và bộ tài liệu từng ticket | Xong |
 
 Hệ này tách hai thứ:
@@ -232,7 +232,7 @@ Admin, thẻ **Số liệu**, đếm 7, 30 hoặc 90 ngày khi Owner bấm. Các
 ### Thêm một dự án
 
 1. **Tạo hồ sơ dự án ngay trên Admin** (thẻ **Dự án** → **Thêm dự án**): nhập mã, tên, kho GitHub rồi bấm **Đọc từ GitHub** để điền sẵn `ma_repo`, danh sách workflow và job/bước triển khai; phần kỹ thuật (mẫu tệp, lệnh, phát hành) được điền sẵn từ dự án mẫu. Admin kiểm hợp lệ theo đúng luật `readProject` trước khi lưu `<mã>.json` và `<mã>.md` vào `<home>/projects/` và ghi `nhat_ky` vào `<home>/cai-dat.json`. Vẫn có thể đặt tệp thủ công vào `agent-team/projects/` hoặc `<home>/projects/` (trùng mã thì bản trong `home` được dùng).
-2. **Thêm khóa GitHub:** mở trang **Năm bot** trong Admin, thẻ **GitHub**, bấm **Kết nối GitHub** để đăng nhập qua trình duyệt (hoặc dán khóa giới hạn quyền fine-grained). Yêu cầu được gửi qua bộ chạy `tat-ca` (Admin không tự gọi mạng). Một tài khoản phục vụ mọi dự án mà nó có quyền ghi; có thể thêm nhiều tài khoản cùng lúc. Cách cũ dùng tệp `routes` (`{ "id": <ma_repo>, "repo": "<repo>", "mode": "live", "token": "…" }`) vẫn được ưu tiên nếu có, còn không thì có thể bỏ trống `routes`. Lưu ý giới hạn: phiên trình duyệt dùng để tải ảnh bằng chứng (`GD2_GITHUB_SESSION`) vẫn dùng chung một phiên cho mọi dự án.
+2. **Thêm khóa GitHub:** mở trang **Agent system** trong Admin, thẻ **GitHub**, bấm **Kết nối GitHub** để đăng nhập qua trình duyệt (hoặc dán khóa giới hạn quyền fine-grained). Yêu cầu được gửi qua bộ chạy `tat-ca` (Admin không tự gọi mạng). Một tài khoản phục vụ mọi dự án mà nó có quyền ghi; có thể thêm nhiều tài khoản cùng lúc. Cách cũ dùng tệp `routes` (`{ "id": <ma_repo>, "repo": "<repo>", "mode": "live", "token": "…" }`) vẫn được ưu tiên nếu có, còn không thì có thể bỏ trống `routes`. Lưu ý giới hạn: phiên trình duyệt dùng để tải ảnh bằng chứng (`GD2_GITHUB_SESSION`) vẫn dùng chung một phiên cho mọi dự án.
 3. **Kết nối Telegram & gán kênh:** thêm kết nối ở thẻ **Telegram & Báo cáo** (bộ chạy kiểm token, webhook, chế độ riêng tư và tự chạy lại `listener`, `dieu-phoi`). Nhắn vào nhóm để bot nhìn thấy rồi bấm **Gán cho dự án** ngay ở danh sách nhóm chưa gán (có sẵn mã người gửi). Nếu nhập địa chỉ repo nhật ký ở bước 1, bộ chạy tự phát hiện thay đổi `nhat_ky` và chạy lại bot DEV.
 
 | Trong `<mã>.json` | Ý nghĩa |

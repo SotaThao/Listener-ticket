@@ -550,7 +550,7 @@ export async function startSupervisor(settingsFile, {
         try {
           const sent = await telegramCall(token, 'sendMessage', {
             chat_id: Number(to.den),
-            text: 'Tin thử từ hệ năm bot. Nơi nhận báo cáo đang hoạt động.',
+            text: 'Tin thử từ Agent system. Nơi nhận báo cáo đang hoạt động.',
             link_preview_options: { is_disabled: true },
           })
           return { da_gui: true, ket_noi: to.ket_noi, den: to.den, ma_tin: String(sent.message_id) }
