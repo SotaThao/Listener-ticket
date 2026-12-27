@@ -158,7 +158,8 @@ class CommentWorker:
             return
         try:
             match = self.github.get_comment(comment_id)
-            expected = f"https://api.github.com/repos/{row['repo']}/issues/{row['issue_number']}"
+            from .main_project import destination
+            expected = f"https://api.github.com/repos/{destination(self.config)}/issues/{row['issue_number']}"
             if match.get('issue_url', '').casefold() != expected.casefold():
                 raise ValueError('wrong_issue')
             user = match.get('user')

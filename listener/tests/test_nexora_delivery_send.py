@@ -12,6 +12,14 @@ from tg_triage.delivery_profiles import NEXORA
 
 
 class Sender(Release):
+    automatic = True
+
+    def enable(self):
+        super().enable()
+        if self.automatic:
+            self.command("set_policy", None, key="auto_send", value=True)
+            self.tick()
+
     def setUp(self):
         super().setUp()
         self.gates_file = self.profile.with_name('gates.toml')
@@ -38,6 +46,21 @@ class Sender(Release):
         self.deliver()
         if queue:
             self.tick()
+
+    def test_switch_off_keeps_a_verified_reply_for_manual_approval(self):
+        self.automatic = False
+        self.ready()
+        self.deliver()
+        self.tick()
+        self.assertFalse(self.telegram.sent)
+        self.assertEqual(self.view["state"], "reply_wait")
+        self.assertIn("approve_send", self.view["actions"])
+        draft = self.view["reply"]
+        self.command("approve_send", draft_revision=draft["revision"], draft_sha=draft["draft_sha"],
+                     source_sha=self.view["source"]["source_sha"])
+        self.tick()
+        self.deliver()
+        self.assertEqual(len(self.telegram.sent), 1)
 
     def test_single_reply_and_duplicate_across_activation(self):
         self.ready()

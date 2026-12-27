@@ -69,7 +69,7 @@ def repository_metadata(github):
     data, _ = github._readback_get("")
     if (not isinstance(data, dict) or type(data.get("id")) is not int or data["id"] < 1
             or not isinstance(data.get("full_name"), str)
-            or data["full_name"].casefold() != github.repo.casefold()):
+            or data["full_name"].casefold() != getattr(github, "destination", github.repo).casefold()):
         raise ProjectError("repo_mismatch")
     if data.get("has_issues") is not True or data.get("archived") or data.get("disabled"):
         raise ProjectError("issues_disabled")
@@ -251,7 +251,8 @@ class ProjectRegistry:
         old = self.find(args.get("id"))
         if old and old["repo"].casefold() != repo.casefold():
             raise ProjectError("repo_mismatch")
-        if (repo.casefold() == self.config.gh_repo.casefold() or
+        from .main_project import destination
+        if (repo.casefold() in (self.config.gh_repo.casefold(), destination(self.config).casefold()) or
                 any(p is not old and p["repo"].casefold() == repo.casefold() for p in self.state["projects"])):
             raise ProjectError("repo_taken")
         kind = args.get("credential")
@@ -271,6 +272,9 @@ class ProjectRegistry:
             raise ProjectError("freeze_first")
         if old and old["id"] != repo_id:
             raise ProjectError("repo_mismatch")
+        main = getattr(self.config, "main_project", None)
+        if main and main["choice"]["id"] == repo_id:
+            raise ProjectError("repo_taken")
         if not old and any(p["id"] == repo_id for p in self.state["projects"]):
             raise ProjectError("repo_taken")
         if not old and len(self.state["projects"]) >= LIMIT:

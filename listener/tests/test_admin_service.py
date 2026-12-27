@@ -160,7 +160,10 @@ class AdminServiceTests(unittest.TestCase):
         self.assert_headers(headers)
         cookie = self.cookie()
         status, headers, body = self.request("/api/me", cookie=cookie)
-        self.assertEqual((status, json.loads(body)), (200, {"ok": True, "server_time": NOW, "poll_ms": 1000}))
+        info = json.loads(body)
+        self.assertRegex(info.pop("csrf_token"), r"^[a-f0-9]{64}$")
+        self.assertEqual((status, info), (200, dict(ok=True, server_time=NOW, poll_ms=1000, name="Chủ",
+                                                    role="owner", projects=None, merge=[])))
         self.assert_headers(headers)
         status, headers, _ = self.request("/api/logout", method="POST", cookie=cookie)
         self.assertEqual(status, 204)
@@ -421,7 +424,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(extra["Location"], "/api/secrets/jobs/" + UI_JOB_ID)
         self.assertEqual(result["job"]["actor"], origin_actor)
-        self.assertNotEqual(calls[1][1]["actor"], origin_actor)
+        self.assertEqual(calls[1][1]["actor"], origin_actor)
         self.assertEqual(len(jobs), 1)
         jobs[UI_JOB_ID].update(phase="done", finished_at=stamp, result={
             "code": "saved_next_start", "unit_pid": None, "effective": "next_start", "raw": SECRET_SENTINEL,

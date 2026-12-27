@@ -250,7 +250,8 @@ export function createProgressTracker(item, startedAt, progressDir = PROGRESS_DI
   return {
     onAgentProgress(ev) {
       if (ev.stage) state.stage = ev.stage
-      if (ev.provider) state.provider = ev.provider
+      if (ev.provider && ev.provider !== state.provider) { state.provider = ev.provider; delete state.auth }
+      if (ev.auth === 'login' || ev.auth === 'key') state.auth = ev.auth
       if (ev.model) state.model = ev.model
       if (ev.turn != null) state.turn = Number(ev.turn) || state.turn
       if (ev.tool_calls_count != null) state.tool_calls_count = Number(ev.tool_calls_count) || 0
@@ -261,6 +262,7 @@ export function createProgressTracker(item, startedAt, progressDir = PROGRESS_DI
       recordStep(ev.action, ev.detail)
     },
     setStage(stage, action, detail, extra = {}) {
+      if (extra.provider && extra.provider !== state.provider) delete state.auth
       state.stage = stage
       Object.assign(state, extra)
       recordStep(action, detail)
@@ -429,6 +431,7 @@ async function runTicket(item, opts, { signal, guard }) {
       intent: task.intent || null,
       revision: task.revision || null,
       provider: runResult.provider,
+      auth: usage.auth,
       model: runResult.model,
       model_calls: Number(usage.model_calls || runResult.turns || 0),
       latency_ms: Math.max(0, finishedAt - startedAt),
@@ -445,6 +448,7 @@ async function runTicket(item, opts, { signal, guard }) {
     progress.finish(pub && !pub.skipped ? 'published' : 'done', {
       stage: 'done',
       provider: runResult.provider,
+      auth: usage.auth,
       model: runResult.model,
       ...(runResult.rounds ? { turn: runResult.rounds } : {}),
       ...(runResult.tool_calls_count != null ? { tool_calls_count: runResult.tool_calls_count } : {}),

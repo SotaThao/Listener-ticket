@@ -47,7 +47,7 @@ class _Client:
 
     def answer(self, request, schema, *, images=(), model, deadline, effort=None, on_turn_sent=None,
                before_turn_send=None, usage=None, **_app_server_only):
-        self.last_reasoning_text = None
+        self.last_reasoning_text = self.auth_kind = None
         ask = {"model": model, "effort": effort, "images": list(images),
                "prompt": request + _ASK + json.dumps(schema, ensure_ascii=False)}
         if not hasattr(socket, "AF_UNIX"):
@@ -66,6 +66,8 @@ class _Client:
             if on_turn_sent is not None:
                 on_turn_sent()
             reply = _object(self._read(endpoint, deadline), _REPLY_LIMIT)
+        if reply.get("auth") in ("key", "login"):
+            self.auth_kind = reply["auth"]
         if "error" in reply:
             raise RouterError(reply["error"] if reply["error"] in ("rate_limited", "auth", "unsupported") else "transient")
         if usage is not None and type(reply.get("usage")) is dict:

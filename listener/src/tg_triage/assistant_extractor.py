@@ -1008,6 +1008,13 @@ class AssistantExtractor:
                 max_rule_lookups=self.settings.max_rule_lookups if deciding and self.core_pack is not None else None,
                 clock=self.clock, wall_clock=self.wall_clock)
             usage = {'calls': 0}
+            vendor_auth = {}
+
+            def payment(link, model):
+                if link == 'vendor':
+                    return vendor_auth.get(model)
+                return {'app_server': 'login', 'deepseek': 'key', 'gemini': 'key', 'gpt': 'key'}.get(link)
+
             primary = self._primary()
             app_model, primary_vendor = primary['model'], primary['connection'] == workflow_models.VENDOR
             call_timing = None
@@ -1028,6 +1035,7 @@ class AssistantExtractor:
                 try:
                     details = dict(link=link, model=model, started_at=started_at, timeout_s=timeout,
                                    provider=model.split(':')[0] if link == 'vendor' else CALL_PROVIDERS.get(link),
+                                   auth_kind=payment(link, model),
                                    latency_ms=max(0, int((self.clock() - started_monotonic) * 1000)),
                                    error_class=error_class, schema_error_kind=schema_error_kind,
                                    finish_reason=finish_reason)
@@ -1261,6 +1269,8 @@ class AssistantExtractor:
                             raise
                         finally:
                             if started is not None:
+                                auth = getattr(reply, 'auth_kind', None)
+                                vendor_auth[model] = auth if auth in ('login', 'key') else None
                                 self._record_usage(
                                     model.split(':')[0], model, role, outcome, started, reply=reply,
                                     usage=None if not counts else dict(
@@ -1432,7 +1442,7 @@ class AssistantExtractor:
             values = dict(provider={'deepseek': 'deepseek', 'app_server': 'app_server', 'gemini': '9router', 'gpt': '9router',
                                     'vendor': (result.model or '').split(':')[0]}.get(result.link),
                 model=result.model or (self.config.model.name if result.link == 'deepseek' else None),
-                effort=answered and answered['effort'],
+                effort=answered and answered['effort'], auth_kind=payment(result.link, result.model),
                 model_calls=result.model_calls, tokens_in=result.prompt_tokens + usage.get('prompt_tokens', 0),
                 tokens_out=result.completion_tokens + usage.get('completion_tokens', 0),
                 cache_hit_tokens=result.cached_tokens + usage.get('cache_hit_tokens', 0),

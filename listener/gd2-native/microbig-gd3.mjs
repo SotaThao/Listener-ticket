@@ -195,7 +195,7 @@ function writeUsage(cfg, job, state, usage, startedAt, endedAt, model = job.mode
   if (!cfg.usage || !(usage?.tokens_in || usage?.tokens_out)) return
   recordUsage({
     ts: Math.round(endedAt / 1000), stage: 'gd3', phase: 'gd3_' + job.kind, ticket_key: job.id, ticket_ref: `${REPO}#${job.number}`,
-    intent: job.kind, ...splitModel(model), latency_ms: Math.max(0, Math.round(endedAt - startedAt)), model_calls: usage.model_calls || 0,
+    intent: job.kind, ...splitModel(model), auth: usage.auth, latency_ms: Math.max(0, Math.round(endedAt - startedAt)), model_calls: usage.model_calls || 0,
     tokens_in: usage.tokens_in || 0, cache_hit_tokens: usage.cache_hit_tokens || 0, tokens_out: usage.tokens_out || 0,
     reasoning_tokens: usage.reasoning_tokens || 0, published: false, state,
   }, cfg.usage)

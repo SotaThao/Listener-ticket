@@ -1,7 +1,7 @@
 """GĐ3 state machine and gate conditions. Pure functions: no I/O, no clock."""
 import re
 
-from .code_redact import contains_secret
+from .code_redact import contains_secret, is_denied
 
 RID = 1498903305
 REPO = "PersonalProjectJob/microbig"
@@ -268,6 +268,21 @@ def proof_status(values):
 
 NEW_TEST = re.compile(r"tests-unit/[A-Za-z0-9_.-]{1,80}\.test\.mjs")
 ASSET = re.compile(r"https://github\.com/user-attachments/assets/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def file_summary(source, paths):
+    """Exact relative names for the board. Never shorten a path into a different one."""
+    items = []
+    for repo, path in paths:
+        if (not isinstance(path, str) or not path.strip() or len(path) > 250 or is_denied(path)
+                or len(path.encode()) > 250 or contains_secret(path)):
+            continue
+        item = dict(repo=repo, path=path)
+        if item not in items:
+            items.append(item)
+            if len(items) == 12:
+                break
+    return dict(source=source, paths=items) if items else None
 
 
 def within(changed, scope):

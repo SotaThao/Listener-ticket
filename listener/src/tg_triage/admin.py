@@ -21,7 +21,6 @@ import warnings
 from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
-from functools import partial
 from heapq import merge
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,10 +28,11 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import admin_sources, microbig_models
+from . import admin_people as people, admin_sources, microbig_models
 from . import classification_log, codex_accounts, codex_quota, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
-from . import vendor_quota
+from . import price_admin, price_settings, vendor_quota
 from .admin_sources import MAIN, RUN_BASE
+from .delivery_flow import file_summary
 from .delivery_profiles import MICROBIG, NEXORA, TARGETS, profile
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
@@ -64,11 +64,10 @@ GD2_PROGRESS_DIR = Path(os.environ.get("GD2_PROGRESS_DIR", "/var/lib/tg-gd2/prog
 COST_RECENT_LIMIT = 100
 COST_RECENT_MAX = 300
 SECRET_BODY_SECONDS = 5
-CONFIRM_SECONDS = 1800
 SECRET_PREFIX = "/api/secrets/"
 CODEX_AUTH = CODEX_NAME
 SECRET_ERRORS = {
-    "accounts_changed": 409, "account_conflict": 409,
+    "settings_changed": 409, "accounts_changed": 409, "account_conflict": 409,
     "bad_request": 400, "bad_format": 400, "unknown_secret": 404,
     "job_not_found": 404, "job_expired": 410, "no_previous": 409,
     "previous_changed": 409, "previous_invalid": 409, "model_changed": 409, "idempotency_conflict": 409,
@@ -201,62 +200,60 @@ def write_password_hash(path):
 
 
 class _Sessions:
-    def __init__(self, password_hash, lifetime, clock):
+    def __init__(self, password_hash, lifetime, clock, accounts):
+        self.accounts = accounts
         self.password_hash = password_hash
         self.lifetime = lifetime
         self.clock = clock
         self.sessions = {}
-        self.confirmed = {}
         self.failures = {}
         self.recent_failures = deque(maxlen=GLOBAL_FAILURE_LIMIT)
         self.lock = threading.Lock()
         self.login_lock = threading.Lock()
 
-    def login(self, password, source):
+    def login(self, password, source, name=""):
         with self.login_lock:
-            correct, retry = self._verify_password(password, source)
+            actor, epoch, credential = people.OWNER, 0, self.password_hash
+            if name != "":
+                source = ("personal", source)
+                key = name.casefold() if isinstance(name, str) else ""
+                row = next((r for r in self.accounts.rows().values() if not r["removed"] and not r["blocked"]
+                            and r["password"] and r["name"].casefold() == key), None)
+                if row:
+                    actor, epoch = people.PREFIX + row["id"], row["epoch"]
+                    credential = _parse_password_hash(row["password"].encode())
+                else:
+                    # Same work as a real personal password, even on a missing or broken store.
+                    credential = (bytes(16), 65536, 8, 1, bytes(32))
+            correct, retry = self._verify_password(password, source, credential)
             if not correct:
                 return None, retry
+            if name != "":
+                if not row:
+                    return None, 0
+                try:
+                    self.accounts.signed_in(actor, epoch)
+                except (people.Unavailable, people.Conflict):
+                    return None, 0
             with self.lock:
                 now = self.clock()
                 self.sessions = {sid: entry for sid, entry in self.sessions.items() if entry[0] > now}
-                self.confirmed = {sid: entry for sid, entry in self.confirmed.items() if sid in self.sessions}
                 sid = secrets.token_hex(32)
-                self.sessions[sid] = (now + self.lifetime, secrets.token_hex(32),
-                                      "admin-ui." + secrets.token_hex(6))
+                self.sessions[sid] = (now + self.lifetime, secrets.token_hex(32), actor, epoch)
             return sid, 0
 
-    def reauthenticate(self, password, source):
+    def reauthenticate(self, password, source, sid=None):
         with self.login_lock:
+            if sid is not None:
+                person = self.person(sid)
+                if not person:
+                    return False, 0
+                if person["actor"] != people.OWNER:
+                    return self._verify_password(password, ("personal", source),
+                                                 _parse_password_hash(person["password"].encode()))
             return self._verify_password(password, source)
 
-    def confirm(self, sid, password, source):
-        """For the steps of a ticket. The right password counts CONFIRM_SECONDS for this session and address, from when
-        it was typed; None asks whether one still does. Keys, accounts, models and switches use reauthenticate."""
-        if password is None:
-            return self.confirm_left(sid, source) > 0, 0
-        correct, retry = self.reauthenticate(password, source)
-        if correct:
-            with self.lock:
-                if sid in self.sessions:
-                    self.confirmed[sid] = (self.clock() + CONFIRM_SECONDS, source)
-        return correct, retry
-
-    def confirm_left(self, sid, source):
-        with self.lock:
-            until, address = self.confirmed.get(sid, (0, None))
-            left = until - self.clock()
-            # More than the whole time means that the clock was set back.
-            if sid in self.sessions and address == source and 0 < left <= CONFIRM_SECONDS:
-                return math.ceil(left)
-            self.confirmed.pop(sid, None)
-            return 0
-
-    def confirm_end(self, sid):
-        with self.lock:
-            self.confirmed.pop(sid, None)
-
-    def _verify_password(self, password, source):
+    def _verify_password(self, password, source, credential=None):
         """Caller holds login_lock for the shared counter and serialized scrypt."""
         now = self.clock()
         cutoff = now - LOCK_SECONDS
@@ -268,7 +265,7 @@ class _Sessions:
             failures.popleft()
         while self.recent_failures and self.recent_failures[0] <= cutoff:
             self.recent_failures.popleft()
-        salt, n, r, p, digest = self.password_hash
+        salt, n, r, p, digest = credential or self.password_hash
         if password and hmac.compare_digest(_scrypt(password, salt, n, r, p), digest):
             self.failures.pop(source, None)
             return True, 0
@@ -283,25 +280,45 @@ class _Sessions:
             return False, max(1, math.ceil(self.recent_failures[0] + LOCK_SECONDS - now))
         return False, 0
 
-    def context(self, sid):
+    def _entry(self, sid):
         with self.lock:
             entry = self.sessions.get(sid)
             if entry is None:
                 return None
-            expiry, csrf, actor = entry
+            expiry, csrf, actor, epoch = entry
             if expiry <= self.clock():
                 del self.sessions[sid]
-                self.confirmed.pop(sid, None)
                 return None
-            return csrf, actor
+        person = self.accounts.person(actor, epoch)
+        if person is None:
+            self.logout(sid)
+            return None
+        return csrf, person
+
+    def person(self, sid):
+        entry = self._entry(sid)
+        return entry and entry[1]
+
+    def context(self, sid):
+        entry = self._entry(sid)
+        return entry and (entry[0], entry[1]["actor"])
+
+    def invalidate(self, actor):
+        with self.lock:
+            for sid in [k for k, v in self.sessions.items() if v[2] == actor]:
+                del self.sessions[sid]
 
     def valid(self, sid):
         return self.context(sid) is not None
 
+    def price_owner(self, sid):
+        """Prices and plans belong to the Owner. Keep this gate common to all price routes."""
+        person = self.person(sid)
+        return bool(person) and person["actor"] == people.OWNER
+
     def logout(self, sid):
         with self.lock:
             self.sessions.pop(sid, None)
-            self.confirmed.pop(sid, None)
 
 
 @contextmanager
@@ -463,6 +480,11 @@ def _row_get(row, key, default=None):
     return row[key] if key in row.keys() else default
 
 
+def _cost_columns(db):
+    auth = "auth_kind" if "auth_kind" in _columns(db, "classification_runs") else "NULL AS auth_kind"
+    return f"provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at, {auth}"
+
+
 def _run_cost(row):
     return pricing_catalog.estimate_cost(
         _row_get(row, "provider"),
@@ -471,7 +493,7 @@ def _run_cost(row):
         _row_get(row, "tokens_out") or 0,
         cache_hit=_row_get(row, "cache_hit_tokens") or 0,
         reasoning_tokens=_row_get(row, "reasoning_tokens") or 0,
-        ts=_row_get(row, "created_at"),
+        ts=_row_get(row, "created_at"), auth=_row_get(row, "auth_kind"),
     )
 
 
@@ -528,8 +550,7 @@ def _thread_summary(db, latest, now, key):
     result = _summary(db, latest, now)
     if round_count > 1:
         round_rows = db.execute(
-            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at "
-            f"FROM classification_runs WHERE {members}", (thread_id,)
+            f"SELECT {_cost_columns(db)} FROM classification_runs WHERE {members}", (thread_id,)
         ).fetchall()
         estimates = [_run_cost(r) for r in round_rows]
         known = [e["cost_usd"] for e in estimates if e["cost_usd"] is not None and e["billing_mode"] != "zero"]
@@ -568,6 +589,8 @@ def _project_ticket(project, ref, url=None, *, transferred=False):
         if url_link and (not label or label == url_label):
             key, label, link = url_key, url_label, url_link
     repo = project.repo
+    if link and repo and project.ledger and key == project.ledger.lower() + label:
+        return repo.lower() + label, label, f"https://github.com/{repo}/issues/{label[1:]}"
     if link and repo and key != repo.lower() + label:
         return _UNRESOLVED
     if transferred and (not repo or not link):
@@ -702,7 +725,7 @@ def _steps(models, tools):
             row["completion_tokens"] or 0,
             cache_hit=cached or 0,
             reasoning_tokens=row["reasoning_tokens"] or 0,
-            ts=row["started_at"],
+            ts=row["started_at"], auth=_row_get(row, "auth_kind"),
         )
         steps.append(dict({key: row[key] for key in MODEL_FIELDS},
                           cached_tokens=cached,
@@ -887,18 +910,34 @@ def _gd2_enrich_record(record, key=""):
     usage = record.get("usage")
     view["usage"] = {k: _count(usage[k]) for k in (*_TOKENS, "model_calls")
                      if isinstance(usage, dict) and type(usage.get(k)) is int and usage[k] >= 0}
-    view["cost_estimate"] = _progress_cost(view)
+    view["cost_estimate"] = _progress_cost(view, record.get("auth"))
     return view
 
 
 def _agent_progress_index(source):
     """What GĐ2 did, by ticket number. The numbers mean nothing outside the repository of the source."""
+    return _project_progress(source)[0]
+
+
+def _project_progress(source, missing=None):
     if source.project is None:
-        return _gd2_progress_index(usage_path=GD2_USAGE_PATH, source=source)[0]
+        return _gd2_progress_index(usage_path=GD2_USAGE_PATH, source=source, missing=missing)
     if source.agents is None:
-        return {}
+        return {}, []
     return _gd2_progress_index(None, None, source.agents / "progress" / "gd2",
-                               source.agents / "gd2-usage.jsonl", source=source)[0]
+                               source.agents / "gd2-usage.jsonl", source=source, missing=missing)
+
+
+def _progress_matches(data, repo, number, *, ledger=""):
+    # Check both original references before normalization can reduce a conflicting URL to a bare number.
+    for ref in (data.get("ticket_ref"), data.get("ticket_url")):
+        if not isinstance(ref, str) or not ref:
+            continue
+        key, label, url = pricing_catalog.normalize_ticket_ref(ref)
+        if url and (repo and key not in {repo.lower() + label, ledger.lower() + label}
+                    or number and label != f"#{number}"):
+            return False
+    return True
 
 
 def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progress_dir=GD2_PROGRESS_DIR,
@@ -908,8 +947,11 @@ def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progre
 
     def remember(record):
         number = record.get("issue_number")
-        if _project_ticket(source, record.get("ticket_ref"), record.get("ticket_url")) == _UNRESOLVED:
+        ticket = _project_ticket(source, record.get("ticket_ref"), record.get("ticket_url"))
+        if ticket == _UNRESOLVED:
             return
+        if source.ledger and source.ledger != source.repo and ticket[2]:
+            record["ticket_ref"], record["ticket_url"] = ticket[0], ticket[2]
         if number is None:
             items.append(record)
         elif type(number) is int and number > 0:
@@ -932,6 +974,8 @@ def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progre
                 loaded = json.loads(pfile.read_text(encoding="utf-8"))
                 if not isinstance(loaded, dict):
                     raise ValueError()
+                if not _progress_matches(loaded, source.repo, loaded.get("issue_number"), ledger=source.ledger):
+                    continue
                 record = _gd2_enrich_record(loaded, pfile.stem)
                 if missing is not None and (not record["issue_number"] or not record["status"]):
                     raise ValueError()
@@ -983,6 +1027,7 @@ def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progre
             "status": state,
             "stage": "done" if state == "published" else state,
             "provider": rec.get("provider"),
+            "auth": rec.get("auth"),
             "model": rec.get("model"),
             "started_at": int(rec["ts"] - (rec.get("latency_ms") or 0) / 1000.0) if rec.get("ts") else None,
             "updated_at": int(rec["ts"]),
@@ -1028,10 +1073,45 @@ def _ticket_titles(source, numbers):
             for row in db.execute(f"SELECT issue_number, issue_url, title FROM messages WHERE issue_number IN ({slots}) "
                                   "AND title IS NOT NULL ORDER BY processed_at DESC", numbers):
                 number = row["issue_number"]
-                url = f"https://github.com/{source.repo}/issues/{number}"
-                if (row["issue_url"] or "").casefold() == url.casefold() and row["title"]:
+                urls = {f"https://github.com/{r}/issues/{number}".casefold() for r in (source.repo, source.ledger) if r}
+                if (row["issue_url"] or "").casefold() in urls and row["title"]:
                     titles.setdefault(number, _bounded(row["title"], 180))
     return titles
+
+
+def _ticket_request(source, number):
+    """Only the original message of this repository and the image links recorded for that same issue."""
+    if not source or not source.db_path or not source.repo:
+        return None
+    url = f"https://github.com/{source.repo}/issues/{number}"
+    with suppress(sqlite3.Error, OSError), _read_database(source.db_path) as db:
+        row = db.execute("""SELECT chat_id,message_id,text,has_image,received_at FROM messages
+            WHERE decision='issue' AND issue_number=? AND issue_url=? COLLATE NOCASE
+            ORDER BY received_at,message_id LIMIT 1""", (number, url)).fetchone()
+        if not row:
+            return None
+        request = dict(chat_id=row["chat_id"], message_id=row["message_id"], text=_bounded(row["text"], 4096),
+                       has_image=bool(row["has_image"]), images=[])
+        if row["received_at"]:
+            request["received_at"] = row["received_at"]
+        # Older databases may predate managed attachments. Never fetch URLs or expose the surrounding context.
+        with suppress(sqlite3.Error, ValueError, TypeError, AttributeError, RecursionError):
+            root = db.execute("""SELECT context_state FROM followup_roots
+                WHERE chat_id=? AND source_message_id=? AND issue_number=? AND length(context_state)<=1048576""",
+                              (row["chat_id"], row["message_id"], number)).fetchone()
+            if root:
+                snapshot = json.loads(root["context_state"]).get("managed_snapshot", {})
+                if (snapshot.get("issue_number") == number and snapshot.get("repo", "").casefold() == source.repo.casefold()
+                        and row["message_id"] in snapshot.get("source_ids", [])):
+                    for pair in snapshot.get("images", [])[:32]:
+                        if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[1], str):
+                            continue
+                        label, link = pair
+                        if re.fullmatch(r"https://github\.com/user-attachments/assets/[a-fA-F0-9-]{36}", link) or re.fullmatch(
+                                rf"https://github\.com/{re.escape(source.repo)}/releases/download/[\w-][\w.-]*/[\w.-]+\.(png|jpg|jpeg|webp)", link, re.I):
+                            request["images"].append(dict(label=_bounded(label, 100), url=link))
+        return request
+    return None
 
 
 def _add_headline(view):
@@ -1039,6 +1119,48 @@ def _add_headline(view):
     title = view.get("title")
     if title and (headline := ticket_headline(title)) and headline != title:
         view["headline"] = headline
+
+
+def _repro_files(db_path, rows):
+    """Use only the verified change points of each ticket's latest published Nexora run."""
+    wanted = {row["number"]: row for row in rows if not row.get("files")
+              and row.get("state") not in ("invalid", "closed", "rejected", "cancelling", "cancelled")
+              and row.get("status") not in ("published", "done")}
+    if not wanted:
+        return
+    from .code_tools import GITHUB_REPOS
+    from .evidence_format import CONTRACT, MAX_FLOW
+    nx = profile(NEXORA)
+    repos = {target: r.key for target, name in GITHUB_REPOS.items() for r in nx.repositories if r.name == name}
+    # One indexed lookup per number in a single read-only statement. Missing or damaged evidence is optional.
+    slots = ",".join("(?)" for _ in wanted)
+    with suppress(sqlite3.Error, OSError), _read_database(db_path) as db:
+        for number, raw in db.execute(f"""WITH tickets(number) AS (VALUES {slots})
+            SELECT number, (SELECT CASE WHEN length(CAST(r.result AS BLOB)) <= 65536 THEN CAST(r.result AS BLOB) END
+                FROM code_repro_runs r JOIN code_repro_jobs j
+                  ON j.job_id=r.job_id AND j.worker_epoch=r.worker_epoch AND j.repo=r.repo
+                WHERE r.repo=? AND r.issue_number=tickets.number AND j.status='done' AND r.outcome='ok'
+                  AND (j.kind='create' OR (j.kind='followup' AND j.issue_number=r.issue_number))
+                  AND datetime(r.published_at) IS NOT NULL
+                ORDER BY r.published_at DESC, r.run_id DESC LIMIT 1)
+            FROM tickets""", (*wanted, nx.repository("be").name)):
+            if not raw:
+                continue
+            try:
+                record = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if (not isinstance(record, dict) or record.get("contract") != CONTRACT
+                    or record.get("conclusion") not in ("matched", "located")):
+                continue
+            points = record.get("change_points")
+            if not isinstance(points, list) or len(points) > MAX_FLOW:
+                continue
+            paths = ((repos[p["target"]], p.get("path")) for p in points
+                     if isinstance(p, dict) and isinstance(p.get("target"), str) and p["target"] in repos
+                     and type(p.get("line")) is int and p["line"] > 0)
+            if summary := file_summary("repro", paths):
+                wanted[number]["files"] = summary
 
 
 def _board_progress(sources, items):
@@ -1059,13 +1181,15 @@ def _board_progress(sources, items):
                          last_action=_bounded(item.get("last_action"), 100), last_detail=_bounded(item.get("last_detail"), 180),
                          stage=_bounded(item.get("stage"), 24), updated_at=_count(item.get("updated_at"))))
         _add_headline(rows[-1])
+    if (sources[0].ledger or sources[0].repo).casefold() == profile(NEXORA).repository("be").name:
+        _repro_files(sources[0].db_path, rows)
     return dict(projects=projects, main=main["project_name"], report_project=_REPORT_REPO_ID, items=rows, total=len(unique))
 
 
 def _gd2_progress_for_ref(ref, source, progress):
     if not ref:
         return None
-    _, label, _ = pricing_catalog.normalize_ticket_ref(ref)
+    _, label, _ = _project_ticket(source, ref)
     if not label or not label.startswith("#") or not label[1:].isdigit():
         return None
     issue_num = int(label[1:])
@@ -1197,8 +1321,8 @@ def _batch_detail(db, batch_id, source=MAIN, found=()):
     if batch_run_ids:
         placeholders = ",".join("?" for _ in batch_run_ids)
         for row in db.execute(
-            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at, ticket_ref "
-            f"FROM classification_runs WHERE run_id IN ({placeholders})", tuple(batch_run_ids),
+            f"SELECT {_cost_columns(db)}, ticket_ref FROM classification_runs WHERE run_id IN ({placeholders})",
+            tuple(batch_run_ids),
         ):
             ticket = _project_ticket(project, row["ticket_ref"], transferred=project is not source)
             if ticket[0]:
@@ -1289,6 +1413,7 @@ def _load_usage(path, cutoff, stage="gd2", project=None, missing=None, *, option
                     "stage": stage,
                     "phase": entry.get("phase") or ("gd2_qa" if stage == "gd2" else "gd3_fix"),
                     "provider": entry.get("provider"),
+                    "auth": entry.get("auth") if entry.get("auth") in ("key", "login") else None,
                     "model": entry.get("model"),
                     **counts,
                     "latency_ms": latency,
@@ -1304,9 +1429,7 @@ def _load_usage(path, cutoff, stage="gd2", project=None, missing=None, *, option
 
 
 def _turn_cost(turn):
-    return pricing_catalog.estimate_cost(
-        turn["provider"], turn["model"], turn["tokens_in"], turn["tokens_out"], cache_hit=turn["cache_hit_tokens"],
-        reasoning_tokens=turn["reasoning_tokens"], ts=turn["ts"])
+    return price_settings.estimate(turn, pricing_catalog.current())
 
 
 _COSTS = ("cost_usd", "api_cost_usd", "oauth_equivalent_usd")
@@ -1371,10 +1494,11 @@ def _known_sum(rows, field):
 def _source_turns(source, db, found, cutoff, stages):
     """The GĐ1 sessions in this database, including those of a transferred group."""
     turns = []
-    if "gd1" in stages and _columns(db, "classification_runs"):
+    if "gd1" in stages and (columns := _columns(db, "classification_runs")):
+        auth = "auth_kind" if "auth_kind" in columns else "NULL"
         where = " WHERE created_at >= ?" if cutoff is not None else ""
         for row in db.execute(
-            "SELECT run_id, created_at, phase, mode, provider, model, model_calls, latency_ms, chat_id, "
+            f"SELECT {auth} AS auth_kind, run_id, created_at, phase, mode, provider, model, model_calls, latency_ms, chat_id, "
             "id_space, message_ids, "
             "final_state, decision_rule, ticket_ref, tokens_in, cache_hit_tokens, tokens_out, reasoning_tokens "
             f"FROM classification_runs{where}", (cutoff,) if cutoff is not None else ()):
@@ -1386,6 +1510,7 @@ def _source_turns(source, db, found, cutoff, stages):
                 url = next((m["issue_url"] for m in messages if _https_url(m["issue_url"])), None)
             turns.append({
                 "id": f"gd1:{run_id}",
+                "auth": row["auth_kind"],
                 "run_id": run_id,
                 "ts": float(row["created_at"]) if row["created_at"] is not None else 0.0,
                 "stage": "gd1",
@@ -1437,10 +1562,14 @@ def _costs(found, databases, query, now, missing=()):
     by_stage = {stage: _tally(stage=stage, stage_label=pricing_catalog.STAGE_LABELS[stage]) for stage in stages}
     by_project, by_activity, by_model, by_ticket = {}, {}, {}, {}
     recent_turns = []
+    missing_prices = {}
+    catalog = pricing_catalog.current()
     for turn in turns:
         stage, act_key, act_label = pricing_catalog.activity_info(turn["phase"], turn["stage"])
         est = _turn_cost(turn)
         cost, mode = est["cost_usd"], est["billing_mode"]
+        if mode == "unclassified":
+            total["unclassified_turns"] = total.get("unclassified_turns", 0) + 1
         t_key, t_label, t_url = turn["ticket"]
         place = dict(projects[turn["project"]].identity(), project=turn["project"])
 
@@ -1477,12 +1606,14 @@ def _costs(found, databases, query, now, missing=()):
                 trow["api_cost_usd" if mode == "api" else "oauth_equivalent_usd"] += cost or 0
 
         if mode != "zero":
-            model_name = est["pricing_model"] or turn["model"] or "Chưa rõ"
+            model_name = est["pricing_model"] or pricing_catalog.normalize_model(turn["model"], turn["provider"]) or "Chưa rõ"
+            if cost is None:
+                missing_prices[model_name] = missing_prices.get(model_name, 0) + 1
             prov_name = turn["provider"] or est["platform"] or "unknown"
             mkey = (prov_name, model_name, mode)
             mrow = by_model.get(mkey)
             if mrow is None:
-                card = next((c for c in pricing_catalog.RATE_CARDS if c.canonical == est["pricing_model"]), None)
+                card = catalog.at(est["pricing_model"], turn["ts"])
                 mrow = by_model[mkey] = _tally(
                     provider=prov_name, model=model_name, platform_label=est["platform_label"] or prov_name,
                     billing_mode=mode, billing_label=est["billing_label"],
@@ -1490,6 +1621,10 @@ def _costs(found, databases, query, now, missing=()):
                     rate_cache=card.cache_hit_per_1m if card else None,
                     rate_out=card.output_per_1m if card else None,
                     off_peak_multiplier=card.off_peak_multiplier if card else 1.0)
+            elif model_name in catalog.timeline and not mrow.get("multiple_rates"):
+                rates = price_settings.card_prices(catalog.at(model_name, turn["ts"]))
+                if (rates or [None, None, None]) != [mrow["rate_in"], mrow["rate_cache"], mrow["rate_out"]]:
+                    mrow.update(multiple_rates=True, rate_in=None, rate_cache=None, rate_out=None)
             _count_turn(mrow, turn, est)
 
         if len(recent_turns) < limit:
@@ -1535,6 +1670,7 @@ def _costs(found, databases, query, now, missing=()):
         **_missing_data(unavailable),
         "summary": {
             "days": days, "stage": stage_filter, "partial": total["partial"],
+            "unclassified_turns": total.get("unclassified_turns", 0),
             "total_cost_usd": total["cost_usd"], "total_turns": total["turns"],
             "unknown_model_turns": total["unknown_model_turns"], "avg_cost_per_model_turn": total["avg_cost_usd"],
             **{name: total[name] for name in ("api_cost_usd", "oauth_equivalent_usd", "model_turns", "zero_token_turns",
@@ -1554,7 +1690,8 @@ def _costs(found, databases, query, now, missing=()):
         },
         "by_model": by_cost(by_model),
         "recent_turns": recent_turns,
-        "rate_cards": pricing_catalog.rate_cards_public(),
+        "rate_cards": pricing_catalog.rate_cards_public(now),
+        "price_note": catalog.note, "missing_prices": missing_prices,
     }
 
 
@@ -1733,7 +1870,7 @@ def _public_job(job, expected_id=None):
     actor = job["actor"]
     if not isinstance(actor, str) or not re.fullmatch(r"(admin-ui|cli)\.[0-9a-f]{12}", actor):
         raise ValueError()
-    name = _enum(job["name"], secret_ipc.WRITE_NAMES)
+    name = _enum(job["name"], secret_ipc.WRITE_NAMES | {"main-project.json"})
     action = _enum(job["action"], secret_ipc.JOB_OPS)
     stored = _bool(job["stored"])
     if action == "check" and (name not in secret_ipc.MODEL_NAMES or stored):
@@ -1775,6 +1912,12 @@ def _public_history(entries):
         raise ValueError()
     history = []
     for entry in entries[:10]:
+        if entry["name"] == "model-prices":
+            action = _enum(entry["action"], price_settings.ACTIONS)
+            history.append({"name": "model-prices", "ts": _stamp(entry["ts"]), "actor": _actor(entry["actor"]),
+                            "action": action, "action_label": price_settings.ACTIONS[action],
+                            "source": _enum(entry["source"], ("ui",)), "result": _enum(entry["result"], ("saved",))})
+            continue
         name = _enum(entry["name"], RESOURCE_LABELS)
         public = {
             "ts": _stamp(entry["ts"]), "action": _enum(entry["action"], ("set", "rollback", "migrate")),
@@ -1997,6 +2140,8 @@ LOG = logging.getLogger(__name__)
 _REPORTS = profile(MICROBIG).reports
 _REPORT_REPO = "PersonalProjectJob/microbig"
 _REPORT_REPO_ID = int(MICROBIG)
+DECISIONS = ("approve", "reject", "refresh", "answer", "cancel")
+MODEL_ACTIONS = ("check", "save", "restore")
 _REPORT_STATES = frozenset(("waiting-model", "model-blocked", "waiting-gd2", "gd2-unclear", "running", "awaiting-approval", "retry", "held", "closed", "needs-human",
                             "new", "executing", "rejected", "stale", "execution-failed", "review-ready",
                             "cancelling", "cancelled"))
@@ -2215,7 +2360,10 @@ def _progress_record(directory, number, stage, nx):
         if data["issue_number"] != number or data["ticket_ref"].casefold() != f"{nx.repository('be').name}#{number}":
             raise ValueError("wrong progress source")
         return data
-    return json.loads(_report_file(path.parent, path.name, _PROGRESS_LIMIT))
+    data = json.loads(_report_file(path.parent, path.name, _PROGRESS_LIMIT))
+    if not _progress_matches(data, _REPORT_REPO, number):
+        raise ValueError("wrong progress source")
+    return data
 
 
 def _agent_line(directory, number, data, state, nx=None):
@@ -2233,6 +2381,52 @@ def _agent_line(directory, number, data, state, nx=None):
         started = type(job) is str and _JOB.fullmatch(job) and (directory / "jobs" / (job + ".started")).exists()
         return dict(stage="gd3", running=bool(started))
     return None
+
+
+def _report_files(data, nx):
+    """Use only metadata already in this report, never a patch or a ticket detail."""
+    repos = tuple(r.key for r in nx.repositories) if nx else ("",)
+    patches = data.get("patches") if nx else {"": data}
+    if isinstance(patches, dict):
+        paths = []
+        for repo in repos:
+            part = patches.get(repo)
+            if isinstance(part, dict) and isinstance(part.get("changed"), list):
+                paths.extend((repo, path) for path in part["changed"][:12])
+        if summary := file_summary("patch", paths):
+            return summary
+    plan = data.get("plan")
+    if isinstance(plan, dict) and isinstance(plan.get("findings"), list):
+        findings = (f for f in plan["findings"][:12] if isinstance(f, dict) and (not nx or f.get("repo") in repos))
+        return file_summary("plan", ((f["repo"] if nx else "", f.get("path")) for f in findings))
+
+
+def _decision_history(folder, number):
+    """Decisions survive later report revisions. Only display the author, action and time."""
+    events = []
+    try:
+        if folder.is_symlink():
+            return []
+        names = [path.name for path in folder.glob(f"{number}-*.json")]
+    except OSError:
+        return []
+    for name in [*names, f"{number}.cancel.json"]:
+        match = re.fullmatch(rf"{number}(?:-([a-f0-9]{{64}})(\.rework)?|\.cancel)\.json", name)
+        if not match:
+            continue
+        try:
+            data = json.loads(_report_file(folder, name, 16384))
+            action = "rework" if match[2] else data["action"]
+            if (data["number"] != number or data.get("revision") != match[1]
+                    or (action == "cancel") != (match[1] is None)
+                    or not match[2] and action not in DECISIONS
+                    or not re.fullmatch(r"admin-ui\.[a-f0-9]{12}", data["actor"])
+                    or type(data["at"]) is not int or not 0 < data["at"] <= 9999999999):
+                continue
+            events.append(dict(actor=data["actor"], at=data["at"], action=action))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            continue
+    return sorted(events, key=lambda e: e["at"], reverse=True)[:100]
 
 
 def _report(directory, number, full, enabled=False, nx=None, groups=()):
@@ -2283,19 +2477,31 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
             if nx and decision["action"] == "approve" and "approve" in _decision_actions(directory, data, nx):
                 view["approved_revision"] = revision
             view["decided_at"] = integer(decision["at"])
+            view.update(decision_actor=decision.get("actor"), decision_action=decision["action"])
             view["updated_at"] = max(view["updated_at"], view["decided_at"])
     elif nx and enabled and view["state"] in ("executing", "review-ready"):
         # A stopped ticket is handed over again under the approval this work was done with.
         approved = data.get("decision") or {}
         if approved.get("action") == "approve" and re.fullmatch("[0-9a-f]{64}", str(approved.get("revision"))):
             view["approved_revision"] = approved["revision"]
+    if isinstance(data.get("decision"), dict) and "decision_actor" not in view:
+        previous = data["decision"]
+        view.update(decision_actor=previous.get("actor"), decision_action=previous.get("action"),
+                    decided_at=integer(previous.get("at")))
     stages = [stage for stage in ("gd2", "gd3") if _progress_path(directory, number, stage, nx).is_file()]
     if stages:
         view.update(progress=stages, native=True)
     _add_headline(view)
     if not full:
+        if view["state"] not in ("closed", "rejected", "cancelling", "cancelled"):
+            if summary := _report_files(data, nx):
+                view["files"] = summary
         line = _agent_line(directory, number, data, view["state"], nx)
         return dict(view, line=line) if line else view
+    if history := _decision_history(folder, number):
+        latest = history[0]
+        view.update(decision_history=history, decision_actor=latest["actor"],
+                    decision_action=latest["action"], decided_at=latest["at"])
     repo = nx.repository("be").name if nx else _REPORT_REPO
     view.update(main=sha(data.get("main")), gd2_sha=sha(data.get("gd2_sha")),
                 model=text(data.get("model"), 100), effort=text(data.get("effort"), 12),
@@ -2310,12 +2516,9 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
     elif data.get("model"):
         try:
             view["models"] = microbig_models.pinned(data)
-            view["analysis_verified"] = bool(data.get("plan"))
             view["execution_verified"] = data.get("execution_verified") is True or data["state"] == "review-ready"
         except ValueError:
             pass
-    if data.get("decision"):
-        view["decided_at"] = integer(data["decision"].get("at"))
     view["reason"] = text(data.get("reason"), 40)
     view["analysis_calls"] = len(data.get("tools", [])[:12])
     for event in data.get("tools", [])[:12] + data.get("execution_tools", [])[:17]:
@@ -2391,14 +2594,14 @@ def _progress_fields(data):
     return view
 
 
-def _progress_cost(view):
+def _progress_cost(view, auth=None):
     usage = view["usage"]
     if not all(key in usage for key in ("tokens_in", "tokens_out")):
         return None
     return pricing_catalog.estimate_cost(view["provider"], view["model"], usage["tokens_in"], usage["tokens_out"],
                                          cache_hit=usage.get("cache_hit_tokens", 0),
                                          reasoning_tokens=usage.get("reasoning_tokens", 0),
-                                         ts=view.get("updated_at") or view.get("started_at"))
+                                         ts=view.get("updated_at") or view.get("started_at"), auth=auth)
 
 
 def _agent_progress(directory, number, stage, nx=None):
@@ -2411,7 +2614,7 @@ def _agent_progress(directory, number, stage, nx=None):
         view = _progress_fields(data)
         view.update(usage={key: _count(usage.get(key)) for key in _TOKENS if type(usage.get(key)) is int},
                     trace_steps=[_progress_step(step) for step in data["trace_steps"][-150:]])
-        view["cost_estimate"] = _progress_cost(view)
+        view["cost_estimate"] = _progress_cost(view, data.get("auth"))
         view["usage"] = {key: value for key, value in view["usage"].items() if key in ("tokens_in", "tokens_out")}
         job = data["ticket_key"]
         if stage == "gd3" and view["status"] == "running" and _JOB.fullmatch(job):
@@ -2530,13 +2733,17 @@ def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=No
 class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
                  secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
-                 secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None, nexora=None):
+                 secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None, nexora=None,
+                 people_dir=None):
         host = ipaddress.IPv4Address(address[0])
         if not (host.is_loopback or host in ipaddress.IPv4Network("100.64.0.0/10")):
             raise ConfigError("admin.bind: expected a loopback or Tailscale IPv4 address and port")
         self.db_path = db_path
         self.clock = clock
-        self.sessions = _Sessions(_read_password_hash(password_hash_file), session_hours * 3600, clock)
+        self.accounts = people.Accounts(people_dir or Path(password_hash_file).parent / "people", clock,
+                                        _parse_password_hash)
+        self.password_file = password_hash_file
+        self.sessions = _Sessions(_read_password_hash(password_hash_file), session_hours * 3600, clock, self.accounts)
         self.secret_store = secrets_store
         self.required_secrets = required_secrets
         self.telegram_session_path = telegram_session_path
@@ -2615,6 +2822,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json(self, status, value, **headers):
+        if (status == 200 and self.command == "GET" and getattr(self, "person", None)
+                and people.route("GET", self._path()) == "read"):
+            people.present(value, self.person, self.server.accounts.names())
         self._respond(status, _json_bytes(value), "application/json; charset=utf-8", **headers)
 
     def _unavailable(self):
@@ -2632,35 +2842,61 @@ class _Handler(BaseHTTPRequestHandler):
         return self.path.partition("?")[0]
 
     def _authorized(self):
-        if self.server.sessions.valid(self._sid()):
+        self.person = self.server.sessions.person(self._sid())
+        if not self.person:
+            self._json(401, {"error": "unauthorized"})
+            return False
+        if not people.allowed(self.person, people.route(self.command, self._path())):
+            self._json(403, {"error": "forbidden"})
+            return False
+        return True
+
+    def _ticket_right(self, project, action, target=None):
+        # Resolve live grants before reading project files and again after receiving a command body.
+        person = self.server.sessions.person(self._sid())
+        if person is None:
+            self._json(401, {"error": "unauthorized"})
+        elif person["actor"] != people.OWNER and (project is None or not people.allowed(person, "read", project)):
+            self._json(404, {"error": "not_found"})
+        elif person["actor"] != people.OWNER and not (self.command == "GET" and action == "read") and (
+                not isinstance(action, str) or action not in people.ACTIONS["review"] | people.ACTIONS["merge"]
+                or not people.allowed(person, action, project, target)):
+            self._json(403, {"error": "forbidden"})
+        else:
+            self.person = person
             return True
-        self._json(401, {"error": "unauthorized"})
         return False
 
     def do_POST(self):
         path = self._path()
-        if path in ("/api/login", "/api/logout"):
+        if path in ("/api/login", "/api/logout", "/api/invitation"):
             origin = self.headers.get("Origin")
             if origin is not None and origin != "http://" + self.headers.get("Host", ""):
                 self._json(403, {"error": "forbidden"})
                 return
             if path == "/api/login":
                 self._login()
+            elif path == "/api/invitation":
+                self._personal_post(path)
             else:
                 self.server.sessions.logout(self._sid())
                 self._respond(204, cookie="la_sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
+        elif not self._authorized():
+            self.close_connection = True
+        elif self.path in ("/api/people", "/api/password"):
+            self._personal_post(path)
         elif match := re.fullmatch(r"/api/agent-reports/([1-9][0-9]{0,9})/decision", self.path):
             self._agent_decision(int(match[1]))
         elif self.path == "/api/agent-reports/order":
             self._agent_order()
-        elif self.path == "/api/agent-reports/confirm-end":
-            self._confirm_end()
         elif self.path == "/api/agent-reports/models":
             self._agent_decision(None)
         elif self.path == "/api/agent-reports/stages":
             self._stage_switch()
         elif self.path == "/api/agent-reports/vendors":
             self._vendor_change()
+        elif self.path in ("/api/prices", "/api/prices/preview", "/api/prices/check"):
+            price_admin.post(self)
         elif self.path == "/api/quota":
             self._read_quota()
         elif self.path == "/api/delivery/commands":
@@ -2726,7 +2962,10 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 fields = {"revision", "action"}
                 if number is not None:
-                    nx, directory, delivery = self._scope(args.pop("project", MICROBIG))
+                    project = args.pop("project", MICROBIG)
+                    if not self._ticket_right(project, args.get("action")):
+                        return
+                    nx, directory, delivery = self._scope(project)
                     if directory is None:
                         self._json(409, {"error": "disabled"})
                         return
@@ -2739,7 +2978,7 @@ class _Handler(BaseHTTPRequestHandler):
                         raise ValueError()
                     if "revision" not in args:
                         fields.remove("revision")
-                # Sent only by a page that told the Owner this approval also covers the pull request and the reply.
+                # The project decides automatic sending. Merge authority is bound to this approval.
                 deliver = number is not None and args.pop("delivery", False)
                 note = args.pop("note", None) if number is not None else None
                 if (note is not None) != (args.get("action") == "answer") or note is not None and (
@@ -2749,11 +2988,12 @@ class _Handler(BaseHTTPRequestHandler):
                 if args.keys() != fields or type(deliver) is not bool or deliver and args["action"] != "approve":
                     raise ValueError()
                 action, revision = args["action"], args.get("revision")
-                actions = ("check", "save", "restore") if number is None else ("approve", "reject", "refresh", "answer", "cancel")
+                actions = MODEL_ACTIONS if number is None else DECISIONS
                 if action not in actions or "revision" in fields and (
                         not isinstance(revision, str) or not _REPORT_ID.fullmatch(revision)):
                     raise ValueError()
-                correct, retry, problem = self._confirmed(sid, password, number is not None)
+                # Ignore old clients' password field on ticket decisions. Never pass it to the worker.
+                correct, retry = self._reauthenticate(sid, password) if number is None else (True, 0)
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):
                 self._json(400, {"error": "bad_request"})
@@ -2763,7 +3003,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif retry:
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
-                self._json(401, {"error": problem})
+                self._json(401, {"error": "reauth_failed"})
             elif number is None:
                 try:
                     if not _models_enabled(_REPORTS):
@@ -2784,6 +3024,8 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(202 if action == "check" else 200, {"accepted": True})
             else:
                 try:
+                    if not self._ticket_right(project, action):
+                        return
                     _save_decision(directory, number, revision, action, actor, self.server.clock(), note, delivery, nx)
                 except CancelRefused as error:
                     self._json(409, {"error": str(error)})
@@ -2800,23 +3042,10 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             self.server.project_posts.release()
 
-    def _confirmed(self, sid, password, ticket):
-        """(correct, retry, error). A step of one ticket may leave the password out while an earlier one still counts."""
-        if password is None and ticket:
-            return *self.server.sessions.confirm(sid, None, self.client_address[0]), "reauth_required"
+    def _reauthenticate(self, sid, password):
         if not isinstance(password, str) or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES:
             raise ValueError()
-        # Whatever it was typed for: only ticket steps make use of it, and only they start the time.
-        check = partial(self.server.sessions.confirm, sid) if ticket else self.server.sessions.reauthenticate
-        return *check(password.encode(), self.client_address[0]), "reauth_failed"
-
-    def _confirm_end(self):
-        """The Owner leaves the desk: the next step asks for the password again."""
-        self.close_connection = True
-        sid, _ = self._change_allowed()
-        if sid is not None:
-            self.server.sessions.confirm_end(sid)
-            self._respond(204)
+        return self.server.sessions.reauthenticate(password.encode(), self.client_address[0], sid=sid)
 
     def _agent_order(self):
         """Moving a waiting ticket up or down starts, approves and sends nothing, and can be undone: the session is enough."""
@@ -2828,7 +3057,10 @@ class _Handler(BaseHTTPRequestHandler):
             args = self._read_secret_body(4096)
             if args is None:
                 return
-            nx, directory, _ = self._scope(args.pop("project", MICROBIG))
+            project = args.pop("project", MICROBIG)
+            if not self._ticket_right(project, "order"):
+                return
+            nx, directory, _ = self._scope(project)
             if directory is None:
                 raise FileExistsError()
             if args.keys() != {"order", "seen"} or not all(
@@ -2873,14 +3105,14 @@ class _Handler(BaseHTTPRequestHandler):
             password = args.pop("confirm_password", None)
             if args.keys() != {"project", "stage", "on"}:
                 raise ValueError()
-            correct, retry, problem = self._confirmed(sid, password, False)
+            correct, retry = self._reauthenticate(sid, password)
             del password
             if not self.server.sessions.valid(sid):
                 self._json(401, {"error": "unauthorized"})
             elif retry:
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
-                self._json(401, {"error": problem})
+                self._json(401, {"error": "reauth_failed"})
             else:
                 common, main = self._stage_roots()
                 if not common and not main:
@@ -2912,7 +3144,7 @@ class _Handler(BaseHTTPRequestHandler):
                 password = args.pop("confirm_password", None)
                 if not isinstance(password, str) or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES:
                     raise ValueError()
-                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0])
+                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0], sid=sid)
                 del password
                 if not self.server.sessions.valid(sid):
                     self._json(401, {"error": "unauthorized"})
@@ -2961,24 +3193,25 @@ class _Handler(BaseHTTPRequestHandler):
                 if args is None:
                     return
                 password = args.pop("confirm_password", None)
-                nx, _, delivery = self._scope(args.pop("project", MICROBIG))
+                project = args.pop("project", MICROBIG)
+                payload = args.get("payload")
+                target = payload.get("target") if isinstance(payload, dict) else None
+                if not self._ticket_right(project, args.get("action"), target):
+                    return
+                nx, _, delivery = self._scope(project)
                 if args.keys() != {"action", "ticket", "revision", "payload"}:
                     raise ValueError()
+                if self.person["actor"] != people.OWNER and type(args["ticket"]) is not int:
+                    raise ValueError()
                 # Switches and resuming reach every ticket, so they always ask. Stopping only takes rights away.
-                remember = type(args["ticket"]) is int or args["action"] == "emergency_stop"
+                project_wide = args["action"] in ("set_policy", "resume") or (
+                    args["ticket"] is None and args["action"] != "emergency_stop")
                 if nx and delivery and args["action"] in ("merge", "approve_external"):
                     target = delivery.merge_target(args["ticket"], args["payload"])
                     if not target:
                         self._json(409, {"error": "revision_changed"})
                         return
-                    remember = target != "master"
-                elif nx and args["action"] == "confirm_live":
-                    # The word of the Owner about the real site opens the reply, so it is asked like a merge.
-                    remember = isinstance(args["payload"], dict) and args["payload"].get("env") == "staging"
-                if not remember and nx and args["ticket"] is not None and password is None:
-                    self._json(401, {"error": "reauth_required"})
-                    return
-                correct, retry, problem = self._confirmed(sid, password, remember)
+                correct, retry = self._reauthenticate(sid, password) if project_wide else (True, 0)
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):
                 self._json(400, {"error": "bad_request"})
@@ -2988,11 +3221,12 @@ class _Handler(BaseHTTPRequestHandler):
             elif retry:
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
-                self._json(401, {"error": problem})
+                self._json(401, {"error": "reauth_failed"})
             elif delivery is None:
                 self._json(409, {"error": "disabled"})
             else:
-                self._json(*delivery.command(args, actor))
+                if self._ticket_right(project, args["action"], target):
+                    self._json(*delivery.command(args, actor))
         finally:
             self.server.delivery_posts.release()
 
@@ -3003,6 +3237,16 @@ class _Handler(BaseHTTPRequestHandler):
         source = next((s for s in found if s.project == _REPORT_REPO_ID), None)
         return _ticket_project(source) if source else dict(project=_REPORT_REPO_ID, project_id=str(_REPORT_REPO_ID),
                                                            project_name=_REPORT_REPO.rsplit("/", 1)[-1])
+
+    def _attach_original(self, result):
+        """Resolve the source only for a detail view, never for board rows or unrelated tickets."""
+        found, _ = self._sources()
+        source = next((s for s in found if s.identity()["project_id"] == result["project_id"]), None)
+        if (source and people.allowed(self.person, "read", source.identity()["project_id"])
+                and result["issue_url"].casefold() == f"https://github.com/{source.repo}/issues/{result['number']}".casefold()):
+            original = _ticket_request(source, result["number"])
+            if original:
+                result["original"] = original
 
     def _delivery_get(self, path):
         context = self.server.sessions.context(self._sid())
@@ -3033,29 +3277,111 @@ class _Handler(BaseHTTPRequestHandler):
             elif match := re.fullmatch(r"/api/delivery/tickets/([1-9][0-9]{0,9})", path):
                 result = delivery.ticket(int(match[1]))
                 if result is not None:
+                    if nx:
+                        result["history"] = [row for row in delivery.history()["rows"] if row.get("ticket") == int(match[1])]
                     repo = nx.repository("be").name if nx else _REPORT_REPO
                     result = dict(result, **self._report_project(nx), issue_url=f"https://github.com/{repo}/issues/{match[1]}")
+                    self._attach_original(result)
                     _add_headline(result)
         if result is None:
             self._json(404, {"error": "not_found"})
         else:
             self._json(200, result)
 
+    def _personal_post(self, path):
+        self.close_connection = True
+        accounts, sessions = self.server.accounts, self.server.sessions
+        invite = path == "/api/invitation"
+        if invite:
+            if self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"].lower()]:
+                self._json(403, {"error": "forbidden"})
+                return
+        else:
+            sid, actor = self._change_allowed()
+            if not sid:
+                return
+        try:
+            args = self._read_secret_body(MAX_LOGIN_BYTES)
+            if args is None:
+                return
+            if not invite:
+                old = args.pop("confirm_password", None)
+                if not isinstance(old, str) or not 0 < len(old.encode()) <= MAX_CONFIRM_BYTES:
+                    raise ValueError()
+                valid, retry = sessions.reauthenticate(old.encode(), self.client_address[0], sid=sid)
+                if retry:
+                    self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
+                    return
+                if not valid or not sessions.valid(sid):
+                    self._json(401, {"error": "reauth_failed"})
+                    return
+            if path == "/api/people":
+                action = args.pop("action")
+                projects = {s.identity()["project_id"] for s in self._sources()[0]}
+                result = accounts.change(action, args, projects)
+                if action in ("block", "remove", "reset", "revoke"):
+                    sessions.invalidate(people.PREFIX + result["person"]["id"])
+                self._json(200, result)
+                return
+            password = args.pop("password")
+            if not isinstance(password, str) or len(password) < 12 or len(password.encode()) > MAX_CONFIRM_BYTES:
+                raise ValueError()
+            if invite:
+                if args.keys() != {"token"} or not people.TOKEN.fullmatch(args["token"]):
+                    raise ValueError()
+                # Check the high entropy token before spending a scrypt on an anonymous request.
+                if not accounts.invited(args["token"]):
+                    raise people.Conflict()
+                with sessions.login_lock:
+                    name = accounts.consume(args["token"], _encode_password_hash(password).decode())
+                self._json(200, {"name": name})
+                return
+            if args:
+                raise ValueError()
+            with sessions.login_lock:
+                if not sessions.valid(sid):
+                    raise people.Conflict()
+                if actor == people.OWNER:
+                    try:
+                        self._call_secret_helper("password", {"old": old, "new": password})
+                    finally:
+                        # Also handle a lost IPC acknowledgement after the atomic replacement.
+                        current = _read_password_hash(self.server.password_file)
+                        if current != sessions.password_hash:
+                            sessions.password_hash = current
+                            sessions.invalidate(actor)
+                    if sessions.valid(sid):
+                        raise people.Unavailable()
+                else:
+                    accounts.signed_in(actor, self.person["epoch"], _encode_password_hash(password).decode())
+                    sessions.invalidate(actor)
+            self._respond(204, cookie="la_sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
+        except people.Conflict:
+            self._json(409, {"error": "changed"})
+        except secret_ipc.RemoteError as error:
+            self._secret_error(error.code)
+        except (people.Unavailable, OSError, ConfigError):
+            self._unavailable()
+        except (ValueError, KeyError, TypeError):
+            self._json(400, {"error": "bad_request"})
+
     def _login(self):
-        password = None
+        password, name = None, ""
         try:
             size = _bounded_int(self.headers.get("Content-Length", ""), maximum=MAX_LOGIN_BYTES)
             value = json.loads(self.rfile.read(size).decode("utf-8"))
             if isinstance(value, dict) and isinstance(value.get("password"), str):
                 password = value["password"].encode("utf-8")
+                name = value.get("name", "")
         except (ValueError, RecursionError):
             pass
-        sid, retry = self.server.sessions.login(password, self.client_address[0])
+        sid, retry = self.server.sessions.login(password, self.client_address[0], name)
         if retry:
             self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
         elif sid is None:
             self._json(401, {"error": "invalid"})
         else:
+            self.server.sessions.logout(self._sid())
             self._respond(204, cookie=f"la_sid={sid}; HttpOnly; SameSite=Strict; Path=/")
 
     def _secret_error(self, code, retry_after=None, status=None):
@@ -3102,7 +3428,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if path == SECRET_PREFIX + "history":
                 data = self._call_secret_helper("history")
-                self._json(200, {"entries": _public_history(data["entries"])})
+                entries = _public_history(data["entries"])
+                if not self.server.sessions.price_owner(self._sid()):
+                    entries = [row for row in entries if row["name"] != "model-prices"]
+                self._json(200, {"entries": entries})
             elif path.startswith(SECRET_PREFIX + "codex-auth/device/"):
                 job_id = path.removeprefix(SECRET_PREFIX + "codex-auth/device/")
                 context = self.server.sessions.context(self._sid())
@@ -3183,7 +3512,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _project_post(self, sid, op):
         from . import project_ipc
 
-        if op not in project_ipc.OPERATIONS:
+        if op != "main-save" and op not in project_ipc.OPERATIONS:
             self._secret_error("bad_request")
             return
         if not self.server.project_posts.acquire(blocking=False):
@@ -3193,12 +3522,12 @@ class _Handler(BaseHTTPRequestHandler):
             args = self._read_secret_body(project_ipc.REQUEST_LIMIT - 128)
             if args is None:
                 return
-            if op in ("save", "freeze"):
+            if op in ("save", "freeze", "main-save"):
                 password = args.pop("confirm_password", None)
                 if not isinstance(password, str) or len(password.encode()) > MAX_CONFIRM_BYTES:
                     self._secret_error("bad_request")
                     return
-                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0])
+                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0], sid=sid)
                 del password
                 if retry:
                     self._secret_error("locked", retry, status=429)
@@ -3209,7 +3538,40 @@ class _Handler(BaseHTTPRequestHandler):
             if not self.server.sessions.valid(sid):
                 self._secret_error("unauthorized", status=401)
                 return
+            if op == "main-save":
+                context = self.server.sessions.context(sid)
+                if not context or context[1] != people.OWNER:
+                    self._secret_error("unauthorized", status=403)
+                    return
+                try:
+                    args["actor"] = context[1]
+                    secret_ipc.validate_args("main_project", args)
+                    ack = self._call_secret_helper("main_project", args)
+                    self._json(202, {"job": _public_job(ack["job"], args["id"])})
+                except secret_ipc.RemoteError as error:
+                    self._secret_error(error.code, error.retry_after)
+                except (ValueError, KeyError, TypeError):
+                    self._secret_error("submission_unknown")
+                return
+            store = self.server.secret_store
+            if store and op == "list":
+                from .main_project import load
+                try:
+                    state = load(store.paths.dir)
+                except ConfigError as error:
+                    self._json(409, {"error": "main_" + str(error).split(": ")[-1]})
+                    return
+                if state and state["ledger"] != os.environ.get("GH_REPO", "").strip():
+                    self._json(409, {"error": "main_mismatch"})
+                    return
+                if state and state["pending"]:
+                    self._json(409, {"error": "main_pending"})
+                    return
             payload = project_ipc.request(self.server.db_path, op, args)
+            if store and op == "list" and "error" not in payload:
+                if (payload.get("main") or {}).get("revision") != (state and state["revision"]):
+                    self._json(409, {"error": "main_mismatch"})
+                    return
             self._json(409 if "error" in payload else 200, payload)
         except (UnicodeError, secret_ipc.RemoteError):
             self._secret_error("bad_request")
@@ -3311,7 +3673,7 @@ class _Handler(BaseHTTPRequestHandler):
         correct, retry = True, None
         if not model_check and not cancel:
             try:
-                correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0])
+                correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0], sid=sid)
             finally:
                 del password
         if not self.server.sessions.valid(sid):
@@ -3354,6 +3716,10 @@ class _Handler(BaseHTTPRequestHandler):
                 args.clear()
 
     def do_GET(self):
+        with pricing_catalog.request_catalog(lambda: price_admin.available(self)[0].catalog()):
+            self._get_page()
+
+    def _get_page(self):
         path = self._path()
         if path in STATIC:
             filename, content_type = STATIC[path]
@@ -3366,6 +3732,28 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/") and not self._authorized():
             return
+        if path == "/api/people":
+            try:
+                self._json(200, {"people": self.server.accounts.listing()})
+            except (people.Unavailable, OSError):
+                self._unavailable()
+            return
+        if (path == "/api/delivery" or path.startswith("/api/delivery/")
+                or path == "/api/agent-reports" or path.startswith("/api/agent-reports/")):
+            try:
+                params = parse_qs(self.path.partition("?")[2], keep_blank_values=True, max_num_fields=3)
+                project = params.get("project", [MICROBIG])[0]
+                if not self._ticket_right(project, "read"):
+                    return
+                if len(params.get("project", [])) > 1:
+                    raise ValueError()
+                profile(project)
+            except ValueError:
+                if self.person["actor"] == people.OWNER:
+                    self._json(400, {"error": "bad_request"})
+                else:
+                    self._json(404, {"error": "not_found"})
+                return
         if path == "/api/delivery" or path.startswith("/api/delivery/"):
             self._delivery_get(path)
             return
@@ -3441,6 +3829,10 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 project = self._report_project(nx)
                 result.update(project)
+                if nx and result.get("items"):
+                    _repro_files(self.server.db_path, result["items"])
+                if result.get("issue_url"):
+                    self._attach_original(result)
                 for item in result.get("items", []):
                     item.update(project)
                 if result.get("actions") or result.get("answerable") or result.get("can_cancel") or "order" in result:
@@ -3449,12 +3841,16 @@ class _Handler(BaseHTTPRequestHandler):
                         self._json(401, {"error": "unauthorized"})
                         return
                     result["csrf_token"] = context[0]
-                    if "order" in result:
-                        result["confirm_seconds"] = self.server.sessions.confirm_left(self._sid(), self.client_address[0])
                 self._json(200, result)
             return
         if path == "/api/me":
-            self._json(200, {"ok": True, "server_time": self.server.clock(), "poll_ms": 1000})
+            entry = self.server.sessions.context(self._sid())
+            if not entry:
+                self._json(401, {"error": "unauthorized"})
+                return
+            p = self.person
+            self._json(200, dict(ok=True, server_time=self.server.clock(), poll_ms=1000, csrf_token=entry[0],
+                                 name=p["name"], role=p["role"], projects=p.get("projects"), merge=list(p.get("merge", {}))))
             return
         if path == "/api/secrets":
             self._secret_summary()
@@ -3467,12 +3863,22 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/projects":
             found, complete = self._sources()
+            if self.person["actor"] != people.OWNER:
+                found = [s for s in found if people.allowed(self.person, "read", s.identity()["project_id"])]
+                complete = True
             self._json(200, {"projects": [source.catalogue_entry() for source in found], "complete": complete})
+            return
+        if path == "/api/prices":
+            price_admin.get(self)
             return
         if path == "/api/costs":
             try:
                 with self._databases() as (found, databases, missing):
                     value = _costs(found, databases, self.path.partition("?")[2], self.server.clock(), missing)
+                value["can_manage_prices"] = self.server.sessions.price_owner(self._sid())
+                for name in price_admin.selected_models(self) if value["can_manage_prices"] else ():
+                    if not pricing_catalog.current().at(name, self.server.clock()):
+                        value["missing_prices"].setdefault(name, 0)
             except ValueError:
                 self._json(400, {"error": "bad_request"})
             except sqlite3.Error:
@@ -3482,6 +3888,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/gd2/progress":
             found, complete = self._sources()
+            if self.person["actor"] != people.OWNER:
+                self._personal_progress(found)
+                return
             if self.path == "/api/gd2/progress?board=1":
                 # A writer may still be finishing a record. Confirm the failure before warning the Owner.
                 for _ in range(2):
@@ -3507,16 +3916,23 @@ class _Handler(BaseHTTPRequestHandler):
                 if query and (set(query) != {"project"} or query["project"][0] in ("", "all")):
                     raise ValueError()
                 source = _project_filter(query, found) or found[0]
+                if not self._ticket_right(source.identity()["project_id"], "read"):
+                    return
             except ValueError:
                 self._json(404, {"error": "not_found"})
                 return
             if source.project is None:
                 source = found[0]
             item = _agent_progress_index(source).get(int(ident))
+            if item is None and self.person["actor"] != people.OWNER:
+                self._json(404, {"error": "not_found"})
+                return
             project = _ticket_project(source)
             title = _ticket_titles(source, [int(ident)]).get(int(ident)) if item else None
             view = dict(project, title=title, progress=dict(item, **project) if item else None,
-                        server_time=self.server.clock())
+                        original=_ticket_request(source, int(ident)) if item else None, server_time=self.server.clock())
+            if item and source.repo:
+                view["issue_url"] = f"https://github.com/{source.repo}/issues/{ident}"
             _add_headline(view)
             self._json(200, view)
             return
@@ -3550,11 +3966,49 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._json(200, value)
 
+    def _personal_progress(self, found):
+        """Scope before opening any files, counting or capping results. Numbers are local to one project."""
+        try:
+            params = parse_qs(self.path.partition("?")[2], keep_blank_values=True, max_num_fields=2)
+            board = params.pop("board", [])
+            project, = params.pop("project", ["all"])
+            visible = [s for s in found if people.allowed(self.person, "read", s.identity()["project_id"])
+                       and project in ("all", s.identity()["project_id"])]
+            if params or board not in ([], ["1"]) or (project != "all" and not visible):
+                raise ValueError()
+        except ValueError:
+            self._json(404, {"error": "not_found"})
+            return
+        rows, total, incomplete = [], 0, False
+        for source in visible:
+            for _ in range(2):
+                missing = []
+                _, items = _project_progress(source, missing)
+                if not missing:
+                    break
+            incomplete |= bool(missing)
+            if board:
+                result = _board_progress([source], items)
+                rows.extend(result["items"])
+                total += result["total"]
+            else:
+                rows.extend(dict(item, **_ticket_project(source)) for item in items)
+                total += len(items)
+        rows.sort(key=lambda row: row.get("updated_at") or 0, reverse=True)
+        if board:
+            self._json(200, dict(projects=[_ticket_project(s) for s in visible if s.project is not None],
+                                 main=found[0].name if found[0] in visible else "",
+                                 report_project=next((s.identity()["project_id"] for s in visible if s.agents), ""),
+                                 items=rows, total=total, complete=True, records_incomplete=incomplete))
+        else:
+            self._json(200, dict(items=rows[:50], total=total, server_time=self.server.clock()))
+
     def _sources(self):
         agents = {_REPORT_GENERATION: _REPORTS}
         if self.server.nexora:
             agents[NEXORA] = profile(NEXORA).reports
-        return admin_sources.sources(self.server.db_path, agents)
+        store = self.server.secret_store
+        return admin_sources.sources(self.server.db_path, agents, store.paths.dir if store else None)
 
     @contextmanager
     def _databases(self):
@@ -3739,9 +4193,19 @@ def serve(config, db_path):
     with AdminServer(config.address, db_path, config.password_hash_file,
                      session_hours=config.session_hours, secrets_store=SecretsStore(config.secrets),
                      required_secrets=config.required_secrets,
-                     telegram_session_path=config.telegram_session_path, delivery=delivery, nexora=nexora) as server:
+                     telegram_session_path=config.telegram_session_path, delivery=delivery, nexora=nexora,
+                     people_dir=people.ROOT) as server:
         try:
-            server.serve_forever()
+            from . import delivery_people
+            with ExitStack() as stack:
+                for target, project in ((delivery, MICROBIG), (nexora, NEXORA)):
+                    if target:
+                        target.accounts = server.accounts
+                        try:
+                            stack.enter_context(delivery_people.serve(server.accounts, target.paths, project))
+                        except (OSError, AttributeError):
+                            logging.getLogger(__name__).warning("Personal merges unavailable project=%s", project)
+                server.serve_forever()
         finally:
             if delivery is not None:
                 delivery.close()

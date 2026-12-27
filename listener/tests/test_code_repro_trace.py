@@ -194,6 +194,18 @@ class StepTests(TraceBase):
         self.assertEqual([(row['link'], row['provider']) for row in rows],
                          [('listener', None), ('router', 'router'), ('codex_app_server', 'app_server')])
 
+    def test_vendor_payment_is_stored_with_the_step_and_the_completed_run(self):
+        opened = self.open()
+        opened.model_call("gpt-x", started_at=2.0, provider="codex_app_server", error_class="rate_limited")
+        opened.model_call("claude:x", started_at=3.0, reply=reply(model="claude:x", auth_kind="login"),
+                          provider="claude")
+        opened.close("ok")
+        failed, step = self.rows("classification_model_calls")
+        self.assertIsNone(failed["auth_kind"])
+        run = self.run_row()
+        self.assertEqual((step["auth_kind"], run["auth_kind"], run["model"], run["provider"]),
+                         ("login", "login", "claude:x", "claude"))
+
     def test_a_model_call_without_a_provider_uses_the_router_link(self):
         self.open().model_call('gpt-x', started_at=1.0, reply=reply())
         self.assertEqual(self.rows('classification_model_calls')[0]['link'], 'router')

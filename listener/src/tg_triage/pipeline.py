@@ -224,7 +224,8 @@ def _legacy_analysis(value, messages):
 class Pipeline:
     @property
     def creation_source_evidence_allowed(self) -> bool:
-        return creation_source_evidence_allowed(self.config.gh_repo)
+        main = getattr(self.config, "main_project", None)
+        return creation_source_evidence_allowed(self.config.gh_repo) and not (main and main["choice"]["public"])
 
     @property
     def private_creation_chat_allowed(self) -> bool:

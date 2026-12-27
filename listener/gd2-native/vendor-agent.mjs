@@ -130,10 +130,30 @@ export const fill = (value, known) => typeof value === 'string' ? value.replace(
   : Array.isArray(value) ? value.map(item => fill(item, known))
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, fill(item, known)])) : value
 
+// Capture how this run was paid at dispatch. A later reconnect must never reclassify it.
+export function authOf(vendor, variable) {
+  if (vendor.auth === 'login' || vendor.auth === 'key') return vendor.auth
+  const login = !!vendor.login?.command, key = !!Object.keys(vendor.login?.keys || {}).length
+  if (login && key && variable) {
+    if (Object.hasOwn(vendor.login.token || {}, variable)) return 'login'
+    if (Object.hasOwn(vendor.login.keys, variable)) return 'key'
+  }
+  return login === key ? undefined : login ? 'login' : 'key'
+}
+
 export function describe(provider) {
   const file = join(vendorsFolder(), provider, 'vendor.json')
   if (!existsSync(file)) throw Object.assign(new Error(`Chưa nạp ${vendorName(provider)} trên máy chủ`), { reason: `Chưa nạp ${vendorName(provider)} trên máy chủ` })
-  return JSON.parse(readFileSync(file, 'utf8'))
+  const vendor = JSON.parse(readFileSync(file, 'utf8'))
+  // Older mixed installations did not mark the method. Only the CLI runner can see the
+  // configured variable. Record just its type on new runs, never reclassify old ones.
+  if (!authOf(vendor) && vendor.login?.command && vendor.login?.keys) {
+    try {
+      const variable = readFileSync(join(vendorsFolder(), provider, 'login', 'env'), 'utf8').split('=', 1)[0]
+      vendor.auth = authOf(vendor, variable)
+    } catch { /* no reliable type */ }
+  }
+  return vendor
 }
 
 /** How the vendor answers without tools, see vendor-chat.mjs. The newest description wins: a vendor may have been connected long ago. */
@@ -178,9 +198,13 @@ export async function runAgent(options) {
   }
   const files = Object.entries(vendor.files || {}).flatMap(([path, text]) => ['--put', path, fill(text, known)])
   const input = fill(vendor.stdin ?? '{prompt}', known)
+  const auth = authOf(vendor)
+  const report = auth && onProgress ? event => onProgress({ ...event, auth }) : onProgress
   try {
-    return await runCli({ bin: sandbox, args: ['--vendor', provider, ...files, ...passed, ...see.flatMap(path => ['--see', path]), '--', ...fill(vendor.command, known)],
-      input: typeof input === 'string' ? input : JSON.stringify(input) + '\n', env, ticketDir, provider, model, timeoutMs, onProgress, signal, translate: reader(vendor.output) })
+    const result = await runCli({ bin: sandbox, args: ['--vendor', provider, ...files, ...passed, ...see.flatMap(path => ['--see', path]), '--', ...fill(vendor.command, known)],
+      input: typeof input === 'string' ? input : JSON.stringify(input) + '\n', env, ticketDir, provider, model, timeoutMs, onProgress: report, signal, translate: reader(vendor.output) })
+    if (result.usage && auth) result.usage.auth = auth
+    return result
   } finally {
     owner.cleanup()
     staff.cleanup()

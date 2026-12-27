@@ -96,6 +96,22 @@ class EvidenceCommentTests(unittest.TestCase):
         self.github.add_comment.assert_called_once()
         self.assertEqual(self.outcome('first'), (creation.utc_timestamp(NOW), 'done', 98))
 
+    def test_verified_rename_checks_receipt_against_live_destination_only(self):
+        moved = "new-owner/moved"
+        route = dict(ledger=REPO, choice=dict(repo=moved))
+        self.worker = CommentWorker(self.store, self.github, replace(self.settings, main_project=route))
+        for job, number, repo, status in (("moved", 71, moved, "done"), ("stale", 72, REPO, "ambiguous")):
+            self.queue(job, number, number)
+            self.analyzed(job)
+
+            def comment(target, body, *, evidence):
+                self.github.get_comment.return_value = dict(id=99, body=body, user={"login": "fixture-bot"},
+                    issue_url=f"https://api.github.com/repos/{repo}/issues/{target}")
+                return 99
+            self.github.add_comment.side_effect = comment
+            self.assertTrue(self.worker.tick())
+            self.assertEqual(self.outcome(job)[1], status)
+
     def test_board_confirmation_is_optional_under_the_comment_byte_cap(self):
         job_id = 'bounded'
         self.queue(job_id, 23, 1)

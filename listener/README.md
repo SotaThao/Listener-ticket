@@ -62,11 +62,25 @@ the unit's env file without exporting variables into your shell.
 
 Các key chỉ được đọc từ `[secrets] dir` (mặc định `/etc/tg-triage/secrets`).
 Admin → **Key & cấu hình** xem trạng thái, nhắc hết hạn trong 7 ngày và xem 10
-lần đổi key gần nhất. Nếu helper sẵn sàng, chọn **Thay key** hoặc **Quay về key
+thay đổi gần nhất, kể cả giá model và gói tháng. Nếu helper sẵn sàng, chọn **Thay key** hoặc **Quay về key
 trước**, nhập lại mật khẩu Admin rồi xác nhận. Web chỉ hiện tùy chọn restart
 khi bot đang chạy. Nếu đang dừng, Web lưu key cho lần khởi động tới, Owner
 bật bot qua CLI sau GO. Đóng tab không hủy job. Khi mất kết nối hãy xem tiến độ
 hoặc lịch sử trước khi gửi lại, không chạy lại CLI trong lúc job chưa rõ kết quả.
+
+**Giá model.** Trong **AI & Provider → Giá model**, Chủ xem những lượt thiếu giá,
+so sánh đề xuất hoặc **Thêm model** bằng tay. Mỗi lần lưu tạo một mức giá mới theo
+giờ Việt Nam. Để trống ngày giờ để áp dụng khi lưu. Chọn ngày cũ để xem trước số
+lượt thay đổi và chênh lệch. Với giá đầu tiên, có thể tính bù các lượt cũ chưa có
+giá. Muốn sửa sai, mở **Lịch sử**, thu hồi mức giá đó rồi nhập lại. Mọi lần lưu
+cần mật khẩu. Mất mạng hay thiếu dịch vụ đọc giá vẫn nhập tay được.
+
+**Chi phí** tính từ token và mức giá có hiệu lực lúc chạy. Lượt thiếu giá được đếm
+riêng và bỏ khỏi tổng. Kết nối bằng key là **API trực tiếp**, bằng tài khoản là
+**Quy đổi API**. Với **Gói tháng**, chọn kết nối đăng nhập, số tài khoản và kỳ áp
+dụng. So sánh chỉ dùng các lượt của Listener còn trong nhật ký, không dự báo phần
+còn lại của tháng và không chia tiền gói cho từng ticket. Xem [cài đặt, kiểm tra và
+quay lui](../deploy/README.md#giá-model-và-gói-tháng).
 
 **Tài khoản Codex.** Owner vào **AI & Provider**, ở dòng **Codex** chọn **Thêm**,
 đặt tên và nhập lại mật khẩu Admin. Mở OpenAI, nhập mã thiết bị và cấp quyền. Sau khi
@@ -403,7 +417,8 @@ timeout_seconds = 600      # reasoning is slow on CPU; measure on the real host 
     (`ts`, `provider`, `model`, `role` = `primary` | `fallback`, `outcome` = `ok` or an error code such as
     `rate_limited`, `timeout`, `invalid_json`, `invalid_output`, token counts, `cache_hit_tokens`, `latency_ms`,
     `cost`). Rows are kept 90 days. Message text, images, prompts and keys are never stored or logged.
-  - **Price:** `[model.pricing]` (per 1M tokens at peak): `currency` (`USD`), `input_cache_hit` (`0.006`),
+  - **Price in `model_usage`:** This counter is independent of the time-based estimates on the Admin cost page.
+    `[model.pricing]` (per 1M tokens at peak): `currency` (`USD`), `input_cache_hit` (`0.006`),
     `input_cache_miss` (`0.3`), `output` (`1.2`), `offpeak_factor` (`0.5`), `peak_hours_utc`
     (`["01:00-04:00", "06:00-10:00"]`, Monday-Friday UTC; everything else is off-peak). The defaults are
     deepseek-flash (api-docs.deepseek.com/quick_start/pricing, measured 2026-10-15); openai / anthropic / compatible
@@ -429,6 +444,13 @@ supergroup the account is in is listened to (private chats and broadcast channel
 are ignored, as are outgoing messages), `chat_ids` must be empty or omitted
 (otherwise `ConfigError`), and startup replay of queued messages covers all chats.
 Enabling it stores content of every joined group in SQLite; decide deliberately.
+
+The Owner may save an explicit group list and a verified same-ID GitHub rename in
+**Dự án → Chi tiết**. If present, the root-owned `main-project.json` in the secrets
+directory overrides the group scope above. A malformed or incorrectly owned file
+stops startup. The original repository name remains the key for stored ticket
+history. Transport and displayed ticket links follow the verified name. See the
+[installation and rollback steps](../deploy/README.md#dự-án-chính-trong-listener-admin).
 
 
 Text replies and reactions are defined by [TG-11..TG-13](../Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md); live mode can send success, clarification, error and quota notices through the existing Telegram client.

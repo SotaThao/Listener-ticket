@@ -771,7 +771,9 @@ def publish(worker, conn, row, limit):
     repo, number = row["repo"], row["issue_number"]
 
     def check():
-        return (gd2_toolbox.text_granted(worker.cfg) and repo == worker.cfg.repo == worker.config.gh_repo
+        from .main_project import destination
+        return (gd2_toolbox.text_granted(worker.cfg) and repo == worker.config.gh_repo
+                and worker.cfg.repo == destination(worker.config)
                 and worker._fresh(conn, row, None))
 
     if not check():

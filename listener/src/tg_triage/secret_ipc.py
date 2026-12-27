@@ -37,7 +37,7 @@ WRITE_NAMES = frozenset((
 MODEL_NAMES = frozenset((CODEX_MODEL_NAME, *workflow_models.WORKFLOWS))
 WRITE_OPS = frozenset(("set", "rollback"))
 JOB_OPS = WRITE_OPS | {"check"}
-SUBMISSION_OPS = JOB_OPS | {"profile"}
+SUBMISSION_OPS = JOB_OPS | {"profile", "main_project"}
 # The last five are the fixed reasons a codex-auth verification can fail (`verify_failed`, or
 # `previous_invalid` on rollback).
 CODEX_CHECKS = ("auth", "network", "timeout", "unsupported", "cli_missing")
@@ -61,7 +61,12 @@ OUTCOMES = frozenset((
 ))
 MODEL_CHECK_OUTCOMES = frozenset(("model_verified", "verify_failed", "model_changed", "interrupted_no_change"))
 _FIELDS = {
+    "main_project": frozenset(("id", "actor", "kind", "ref", "public", "bot_ref")),
+    "password": frozenset(("old", "new")),
     "status": frozenset(),
+    "prices": frozenset(),
+    "price_models": frozenset(),
+    "price_change": frozenset(("actor", "revision", "change")),
     "profile": frozenset(("id", "actor", "name", "operation", "alias", "ref")),
     "device": frozenset(("id", "actor", "name")),
     "cancel": frozenset(("id", "actor", "name")),
@@ -77,7 +82,7 @@ _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 _ACTOR = re.compile(r"admin-ui\.[0-9a-f]{12}")
 _REF = re.compile(r"[0-9a-f]{32,64}")
 PUBLIC_ERRORS = frozenset((
-    "accounts_changed", "account_conflict",
+    "settings_changed", "accounts_changed", "account_conflict",
     "bad_request", "bad_format", "unknown_secret", "busy", "code_repro_busy", "bot_state_changed",
     "no_previous", "previous_changed", "previous_invalid", "model_changed", "idempotency_conflict",
     "rate_limited", "write_not_ready", "history_unavailable", "job_not_found", "job_expired",
@@ -135,10 +140,28 @@ def decode_object(raw):
 def validate_args(op, args):
     if not isinstance(op, str) or op not in _FIELDS or type(args) is not dict or args.keys() != _FIELDS[op]:
         raise RemoteError("bad_request")
-    if op in ("status", "history"):
+    if op == "price_change":
+        if (not isinstance(args["actor"], str) or not _ACTOR.fullmatch(args["actor"])
+                or not _is_ref(args["revision"]) or type(args["change"]) is not dict):
+            raise RemoteError("bad_request")
+        return
+    if op in ("status", "history", "prices", "price_models"):
+        return
+    if op == "password":
+        try:
+            if not all(isinstance(v, str) and 0 < len(v.encode()) <= 1024 for v in args.values()) or len(args["new"]) < 12:
+                raise RemoteError("bad_request")
+        except UnicodeError:
+            raise RemoteError("bad_request") from None
         return
     if not valid_id(args["id"]):
         raise RemoteError("bad_request")
+    if op == "main_project":
+        from .admin_people import OWNER
+        if (args["actor"] != OWNER or args["kind"] not in ("groups", "repo", "rollback")
+                or type(args["public"]) is not bool or not _is_ref(args["ref"]) or not _is_ref(args["bot_ref"])):
+            raise RemoteError("bad_request")
+        return
     if op == "job_status":
         return
     if op in ("profile", "device", "cancel"):
@@ -342,7 +365,7 @@ def request(op, args=None, *, path=DEFAULT_SOCKET):
             send_frame(conn, {"v": VERSION, "op": op, "args": args}, start + 1,
                        frame_limit(args.get("name")))
             try:
-                response = read_frame(conn, start + 3)
+                response = read_frame(conn, start + 3, MAX_CODEX_FRAME if op == "prices" else MAX_FRAME)
             except RemoteError:
                 if op in SUBMISSION_OPS:
                     raise RemoteError("submission_unknown") from None

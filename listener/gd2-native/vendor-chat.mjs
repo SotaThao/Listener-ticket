@@ -8,7 +8,7 @@ import { Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isLoginError, runCli, splitModel } from './codex-agent.mjs'
-import { chatOf, describe, fill, reader, vendorsFolder } from './vendor-agent.mjs'
+import { authOf, chatOf, describe, fill, reader, vendorsFolder } from './vendor-agent.mjs'
 
 const MAX_REQUEST = 48 * 1024 * 1024
 const PICTURE = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/
@@ -48,7 +48,7 @@ export async function answer({ model: name, effort = null, prompt, images = [], 
     const { usage } = await runCli({ bin: sandbox, args: ['--vendor', provider, ...files, '--', ...command],
       input: typeof input === 'string' ? input : JSON.stringify(input) + '\n', ticketDir: work, provider, model, timeoutMs: seconds * 1000, signal, translate })
     if (!said.agent_message) throw new Error('empty')
-    return { text: said.agent_message, thinking: said.reasoning || null, usage }
+    return { text: said.agent_message, thinking: said.reasoning || null, usage, auth: authOf(vendor) }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }

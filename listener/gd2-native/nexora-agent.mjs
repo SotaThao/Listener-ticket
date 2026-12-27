@@ -275,11 +275,11 @@ async function ask(dir,phase,ctx) {
   const result = await withRelay(relay,model.provider,()=>runAgent({
     ticketDir:dir,prompt,model:choice.model,effort:choice.effort,storageState:null,staffSession:null,
     codexBin:join(HERE,'nexora-agent.sh'),signal,timeoutMs:Math.max(1,Math.min(ctx.deadline-started,ctx.modelTime)),
-    onProgress:ev=>progress.onAgentProgress({stage:phase,action:phase,detail:phase,turn:ev.turn,usage:ev.usage}),
+    onProgress:ev=>progress.onAgentProgress({stage:phase,action:phase,detail:phase,turn:ev.turn,usage:ev.usage,auth:ev.auth}),
   }))
   const usage = result.usage || {}
   recordUsage({ts:Math.round(Date.now()/1000),stage:'gd3',phase:'gd3_'+job.kind,ticket_key:job.id,
-    ticket_ref:REPOS.be.name+'#'+job.number,intent:job.kind,...model,latency_ms:Date.now()-started,
+    ticket_ref:REPOS.be.name+'#'+job.number,intent:job.kind,...model,auth:usage.auth,latency_ms:Date.now()-started,
     model_calls:usage.model_calls || 0,tokens_in:usage.tokens_in || 0,tokens_out:usage.tokens_out || 0,
     cache_hit_tokens:usage.cache_hit_tokens || 0,reasoning_tokens:usage.reasoning_tokens || 0,published:false},
   join(ctx.deps.root,'gd3-usage.jsonl'))

@@ -148,7 +148,7 @@ def _notice_sender_id(store,chat_id,message_id,editing=False):
     return row['sender_id'] if row is not None else None
 
 
-def make_group_notice_sender(client, store=None):
+def make_group_notice_sender(client, store=None, *, config=None):
     """Use the existing client only, and refuse private chats and broadcast channels."""
     resolve=make_public_profile_address_resolver(client)
     async def send(chat_id, message_id, text):
@@ -159,7 +159,8 @@ def make_group_notice_sender(client, store=None):
             return False
         address=await resolve(_notice_sender_id(store,chat_id,message_id))
         LOG.info("Notice profile address source=stored_sender status=%s",resolve.last_status)
-        text=group_notices.personalize_notice(text,address)
+        from .main_project import public_link
+        text=group_notices.personalize_notice(public_link(config, text),address)
         sent = await client.send_message(entity, text, reply_to=message_id, parse_mode=None,
                                          link_preview=False)
         notice_id = getattr(sent, "id", None)
@@ -168,7 +169,7 @@ def make_group_notice_sender(client, store=None):
     return send
 
 
-def make_group_notice_editor(client, store=None):
+def make_group_notice_editor(client, store=None, *, config=None):
     """Edit only the existing notice using the same group-only Telegram client."""
     resolve=make_public_profile_address_resolver(client)
     async def edit(chat_id, message_id, text):
@@ -178,7 +179,8 @@ def make_group_notice_editor(client, store=None):
             return False
         address=await resolve(_notice_sender_id(store,chat_id,message_id,editing=True))
         LOG.info("Notice profile address source=stored_sender status=%s",resolve.last_status)
-        text=group_notices.personalize_notice(text,address)
+        from .main_project import public_link
+        text=group_notices.personalize_notice(public_link(config, text),address)
         result=await client.edit_message(entity,message_id,text,parse_mode=None,link_preview=False)
         return getattr(result,"id",None)==message_id
     return edit
@@ -1134,7 +1136,20 @@ async def run(config, pipeline):
         from .project_router import ProjectRouter
         projects = ProjectRouter(config, pipeline, client, events, react)
 
+    from . import main_project, main_routes
+    state = getattr(config, "main_project", None)
+    if state and projects is None:
+        raise ConfigError("main-project.json: incompatible listener mode")
+
     async def handler(event):
+        if not main_project.accepts(config, event):
+            return
+        if (state and state["pending"] and event.chat_id in state["choice"]["groups"]
+                and event.chat_id not in state["previous"]["groups"]):
+            # Do not strand queued messages from a group if this trial is withdrawn.
+            await projects.ready.wait()
+            if state["pending"] or stop.is_set():
+                return
         if projects is not None and not projects.is_legacy(event.chat_id):
             return
         canary = getattr(pipeline, "bug_live", None)
@@ -1143,7 +1158,8 @@ async def run(config, pipeline):
         pending = getattr(pipeline, 'rules_pending', None)
         snapshot = getattr(pipeline, 'rules_snapshot', None)
         await enqueue_event(event, queue, config.telegram.chat_ids, pipeline.store, stop=stop,
-                            react=react, listen_all_groups=config.telegram.listen_all_groups,
+                            react=None if state and state["pending"] else react,
+                            listen_all_groups=config.telegram.listen_all_groups,
                             ignored_command_prefixes=config.telegram.ignored_command_prefixes,
                             ops_chat_id=config.telegram.ops_chat_id if pending is not None else None,
                             rules_pending=pending,
@@ -1172,6 +1188,8 @@ async def run(config, pipeline):
     try:
         cleanup_signals = install_signal_handlers(stop)
         for message in pipeline.store.queued_messages():
+            if not main_project.accepts(config, message):
+                continue
             if projects is not None and not projects.is_legacy(message.chat_id):
                 continue
             pending = getattr(pipeline, 'rules_pending', None)
@@ -1197,6 +1215,10 @@ async def run(config, pipeline):
             await asyncio.gather(startup, return_exceptions=True)
             return
         startup.result()
+        if state:
+            await main_routes.trial(projects, stop)
+            if stop.is_set():
+                return
         if projects is not None:
             await projects.start()
         if getattr(config, 'delivery_enabled', False) is True and projects is not None:
@@ -1236,7 +1258,7 @@ async def run(config, pipeline):
             if assistant_runtime is not None:
                 assistant_runtime.repro_arbiter = arbiter
             await _in_thread(repro.start)
-        notice_send = make_group_notice_sender(client, pipeline.store)
+        notice_send = make_group_notice_sender(client, pipeline.store, config=config)
         ops = config.telegram.ops_chat_id
         if group_notices.is_ops_target(config.telegram, ops):
             async def send_rotation_notice(text):
@@ -1248,7 +1270,7 @@ async def run(config, pipeline):
                 timeout=group_notices.TIMEOUT_SECONDS))
         worker_task = asyncio.create_task(worker(queue, pipeline, stop, react=react,
                                                        notice_send=notice_send,
-                                                       notice_edit=make_group_notice_editor(client,pipeline.store),
+                                                       notice_edit=make_group_notice_editor(client,pipeline.store, config=config),
                                                        sweep_wake=sweep_wake))
         tasks = [worker_task, asyncio.create_task(heartbeat(queue)),
                  asyncio.create_task(client.run_until_disconnected()), stopper]

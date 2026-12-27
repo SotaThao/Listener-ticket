@@ -426,10 +426,10 @@ class ProposeCompatibilityTests(unittest.TestCase):
                     due = pipeline.close_due_cases()
                 self.assertIsNone(pipeline.assistant_runtime)
                 chat.assert_not_called()
-                added = ("code_precheck_json", "log_thread_id")
+                added = ("code_precheck_json", "log_thread_id", "auth_kind")
                 rows = []
                 for row in store.connection.execute("SELECT * FROM classification_runs ORDER BY run_id"):
-                    self.assertEqual(tuple(row[column] for column in added), (None, None))
+                    self.assertEqual(tuple(row[column] for column in added), (None, None, None))
                     rows.append({column: row[column] for column in row.keys() if column not in added})
                 self.assertTrue(rows)
                 self.assertTrue(github.calls)

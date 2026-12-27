@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tg_triage import admin
+from tg_triage.admin_people import OWNER
 from tests.helpers import FAKE_ROUTER_KEY, FAKE_SECRET_TOKEN
 from tests.test_secrets_store import SecretFixture
 
@@ -15,9 +16,11 @@ class AdminSecretStatusTests(SecretFixture):
     def handler(self, logged_in, session_path=""):
         handler = object.__new__(admin._Handler)
         handler.path = "/api/secrets"
+        handler.command = "GET"
         handler.headers = {"Cookie": "la_sid=fake"}
         handler.server = SimpleNamespace(
-            sessions=SimpleNamespace(valid=lambda sid: logged_in and sid == "fake",
+            sessions=SimpleNamespace(person=lambda sid: dict(actor=OWNER, role="owner", name="Chủ")
+                                     if logged_in and sid == "fake" else None,
                                      context=lambda sid: ("f" * 64, "admin-ui.0123456789ab")),
             secret_store=self.store, required_secrets={"gh-token", "tg-api-id", "tg-api-hash"},
             telegram_session_path=session_path, clock=lambda: datetime(2026, 11, 26, 12).timestamp(),
@@ -32,6 +35,7 @@ class AdminSecretStatusTests(SecretFixture):
             handler.do_GET()
             handler._json.assert_called_once_with(401, {"error": "unauthorized"})
         handler = self.handler(True)
+        handler.command = "POST"
         handler.do_POST()
         handler._json.assert_called_once_with(404, {"error": "not_found"})
 

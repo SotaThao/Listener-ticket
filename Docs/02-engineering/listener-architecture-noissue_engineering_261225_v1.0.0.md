@@ -51,7 +51,8 @@ Hệ thống chỉ coi là đã triển khai khi đủ năm bằng chứng: comm
 |---|---|---|---|
 | `tg-triage` | `tglistener` | Listener: giữ phiên Telegram duy nhất, phân loại, ghi issue, gửi câu trả lời GĐ3 | Telegram, GitHub, model |
 | `tg-triage-admin` | `tglistener` | Trang Admin, chỉ mở qua loopback hoặc Tailscale | Không |
-| `tg-triage-secretd` | root | Nơi duy nhất Admin nhờ để đổi key | Dịch vụ cần kiểm key |
+| `tg-triage-secretd` | root | Ghi key và cài đặt của Chủ, gồm giá model và gói tháng | Dịch vụ cần kiểm key |
+| `tg-model-prices` | Tài khoản tạm do systemd tạo | Đọc toàn bộ hai danh mục công khai mỗi ngày và khi Chủ yêu cầu | LiteLLM trên GitHub, models.dev |
 | `tg-triage-codex-app@` | `codexapp` | Chuyển tiếp câu hỏi của GĐ1 tới Codex App Server, có lọc | Codex |
 | `tg-vendor-chat@` | `tglistener` | Hỏi vendor đã chọn cho GĐ1 và Code Repro, làm model chính hoặc dự phòng | Vendor đã kết nối |
 | `tg-gd2-native` | `tglistener` | GĐ2 của Nexora | GitHub, website Nexora, model |
@@ -107,6 +108,14 @@ Mọi giai đoạn chọn được model của Codex, Claude, Antigravity hoặc
 | `/var/lib/microbig-review/` | Báo cáo, quyết định của Owner, việc giao cho Agent, token GĐ2 và GĐ3 | `microbig-review`, `microbig-gd2`, `microbig-gd3`, Admin |
 | `/var/lib/microbig-delivery/` | Lệnh, quyền, CSDL giao hàng, giấy phép gửi, biên nhận | Mỗi thư mục con có một bên ghi |
 | `/etc/tg-triage/secrets/` | Key GitHub, Telegram, model | `secretd` hoặc CLI của root |
+| `/var/lib/tg-triage-secretd/jobs.sqlite3` | Nhật ký giá, gói tháng và quyết định đề xuất trong bảng `price_audit` | `secretd` |
+| `/run/tg-model-prices/prices.json` | Hai danh mục rút gọn, giờ kiểm tra và nguồn lỗi | `tg-model-prices` |
+
+**Chi phí.** Admin nạp lịch sử một lần cho mỗi yêu cầu có tính tiền. Mức có sẵn là mốc gốc. Khi đọc, bỏ qua mức đã thu hồi rồi tìm ngày bắt đầu gần nhất không sau lượt chạy. Cùng mốc thì lần lưu sau thắng. Tính bù chỉ lấp khoảng trống trước lần lưu đầu. Múi giờ là `Asia/Ho_Chi_Minh`. Giá mới của Gemini cộng suy luận vào đầu ra. DeepSeek giữ hệ số giờ thấp điểm của từng model có sẵn, model DeepSeek mới dùng 0,5. Nhật ký GĐ1 có thêm `auth_kind` ở lượt và lần gọi. Nhật ký GĐ2 và GĐ3 ghi `auth`. Giá trị `login` là quy đổi API, `key` là API trực tiếp. Với lượt cũ chỉ dùng loại kết nối nếu xác định được từ đường gọi. Không đọc đăng nhập hiện tại để suy ra cách trả của lần trước.
+
+**Thay đổi giá.** Admin kiểm phiên Chủ, Origin, CSRF, mật khẩu và kết quả xem trước. `secretd` kiểm cấu trúc và phiên bản, dùng chung khóa và giới hạn ghi với cài đặt khác, thêm đúng một bản ghi trong giao dịch SQLite. Nhật ký riêng giới hạn 320 KiB và chứa cả người thao tác. Lịch sử chung chỉ hiện thông tin thao tác. Nếu không đọc được hoặc chuỗi phiên bản sai, Admin báo đang dùng giá có sẵn và khóa ghi. Danh mục công khai lỗi chỉ ảnh hưởng đề xuất.
+
+**Ghép tên.** Giữ nguyên chữ hoa thường, ngày, hậu tố và biến thể như `:batch`. Chỉ bỏ khoảng trắng ở hai đầu, tiền tố `vendor:` của đúng kết nối và các tiền tố định tuyến đã biết (`antigravity:`, `openai:`, `google:`, `deepseek:`, `codex:`, `cx/`, `ag/`, `openai/`, `google/`, `gemini/`, `deepseek/`). LiteLLM chỉ lấy nhà cung cấp trực tiếp `openai`, `gemini`, `deepseek`, bỏ đúng tiền tố nhà cung cấp và nhân giá với một triệu. models.dev chỉ lấy `openai`, `google`, `deepseek`. Hai mức cao điểm và thấp điểm tương ứng của DeepSeek được đối chiếu trước khi đề xuất. [Hướng dẫn vận hành](../../deploy/README.md#giá-model-và-gói-tháng).
 
 **Token GitHub ở ba nơi:** key chính của Listener (GĐ2 Nexora dùng chung), token của Microbig trong hồ sơ dự án, và token của tiến trình giao hàng. Tài liệu ghi hai token sau dùng chung một giá trị từ 24/12/2026.
 

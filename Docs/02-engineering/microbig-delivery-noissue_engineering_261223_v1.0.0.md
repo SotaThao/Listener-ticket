@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
-- **Last Updated**: 2026-12-26 18:54 (giờ Việt Nam)
-- **Current Version**: v1.0.33
+- **Last Updated**: 2026-12-27 02:14 (giờ Việt Nam)
+- **Current Version**: v1.0.34
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -50,7 +50,7 @@ Ràng buộc không được vi phạm, mỗi dòng phải có ca kiểm trong [
 |---|---|---|
 | Agent Microbig | `listener/tools/microbig_review/review.py`: `route`, `token`, `candidates(floor)`, `check_issue`, `ticket_digest`, `decision_for`, `handle_decision`, `make_patch`, `verify_patch` | Chỉ nhóm nguồn và repo Microbig, generation cố định, `start.json` giữ floor. Báo cáo `issue-{n}.json` và `issue-{n}.patch` trong `/var/lib/microbig-review` (0700, `tglistener`). `review-ready` có `main`, `patch_sha`, `changed`; chỉ sửa tệp đã có, không thêm hay xóa tệp |
 | Service Agent | `microbig-review.service` và `.timer` (60 giây, oneshot, `User=tglistener`, khóa `flock`) | Không ghi GitHub, không gửi Telegram |
-| Admin API | `listener/src/tg_triage/admin.py`: `_Sessions.context/reauthenticate`, `_Handler.do_POST`, `_agent_decision`, `_save_decision`, `_report`, `_decision_actions`, `_report_file` | Session, Origin trùng Host, `X-CSRF-Token`, xác thực lại, khóa tạm, quyết định bất biến theo `sha256` của báo cáo |
+| Admin API | `listener/src/tg_triage/admin.py`: `_Sessions.context/reauthenticate`, `_Handler.do_POST`, `_agent_decision`, `_save_decision`, `_report`, `_decision_actions`, `_report_file` | Session, Origin trùng Host, `X-CSRF-Token`, xác thực lại khi đổi thiết lập, khóa tạm, quyết định bất biến theo `sha256` của báo cáo |
 | Admin UI | `admin_static/app.js`: `request`, `renderReports`, `renderAgentReport`, `refreshAgentReports` (15 giây), `syncView`; `index.html` `#agent-dashboard` | `request()` không coi `reauth_failed` của `/api/agent-reports/` là hết phiên |
 | Telegram | `telegram_io.py`: `run`, `make_client`, `make_group_notice_sender`, `_reply_target`, `_supervise_repro_effect`, `_in_thread` | Một phiên Telethon; task nào trong danh sách `tasks` kết thúc thì `run` dừng Listener |
 | Route dự án | `project_router.py` `ProjectRouter`; `projects.py` `ProjectRegistry`, `project-routes.json` (0600) | Mỗi lần kích hoạt dự án tạo generation mới |
@@ -420,7 +420,7 @@ Quyền tay lấy vector từ `commands.ledger` (ảnh lúc Admin chấp nhận)
 **Thủ tục thu hồi (Admin)**:
 
 ```text
-kiểm phiên, Origin, CSRF, xác thực lại, schema, lệnh hợp trạng thái (dừng khẩn cấp không cần view mới)
+kiểm phiên, Origin, CSRF, xác thực lại với thiết lập và mở lại dự án, schema, lệnh hợp trạng thái (dừng khẩn cấp không cần view mới)
 khóa trong tiến trình Admin, rồi thử gate.lock tối đa 2 giây
 
 có khóa:
@@ -687,7 +687,7 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 **Hủy theo ticket.** Quyết định `cancel` độc lập với phiên bản báo cáo. Admin và tiến trình giao hàng không đóng issue. Chỉ `review.py` được dùng token sẵn có của dự án để đóng đúng issue Microbig, không đổi quyền token giao hàng.
 
-1. Admin kiểm phiên, Origin, CSRF, xác nhận mật khẩu và đọc lại ticket. Khóa nếu đã kết thúc, đã merge bất kỳ PR nào, có lần ghi chưa xác định kết quả, hoặc đang ở `pr_creating`, `pr_unknown`, `merging`, `merge_unknown`, `reply_queued`, `reply_unknown` hay các bước sau merge. Khi bắt đầu ghi GitHub, worker đánh dấu `outcome_pending` trong bản xem của ticket dưới `gate.lock` để che khoảng trống giữa lúc claim hoàn tất và lúc công bố kết quả mới.
+1. Admin kiểm phiên, Origin, CSRF và đọc lại ticket. Khóa nếu đã kết thúc, đã merge bất kỳ PR nào, có lần ghi chưa xác định kết quả, hoặc đang ở `pr_creating`, `pr_unknown`, `merging`, `merge_unknown`, `reply_queued`, `reply_unknown` hay các bước sau merge. Khi bắt đầu ghi GitHub, worker đánh dấu `outcome_pending` trong bản xem của ticket dưới `gate.lock` để che khoảng trống giữa lúc claim hoàn tất và lúc công bố kết quả mới.
 2. Nếu GĐ3 đã nhận ticket, `DeliveryAdmin.stop_for_cancel` dùng `stop_ticket` để thu hẹp quyền kể cả lúc GĐ3 tắt. Phải có `revocation=confirmed`, dữ liệu còn mới và không có claim dở dang. Đọc lại dưới `gate.lock` rồi ghi dấu dừng bền vững `revoke/{n}.cancel`. Dấu này chặn cả quyền cấp muộn và trường hợp tạo lại CSDL. Nếu chưa xác nhận được, trả lỗi và không ghi quyết định. Có thể thử lại nếu bị ngắt sau khi thu hồi.
 3. Admin công bố độc quyền `decisions/{n}.cancel.json` với `number`, `action`, `actor`, `at`. Dấu này có ưu tiên trước mọi quyết định theo phiên bản. Admin và intake hiển thị `cancelling` ngay. GĐ2 và GĐ3 kiểm trước khi nhận việc, theo dõi khi chạy, ngắt bằng `AbortSignal` và kiểm lại trước khi công bố. Intake không chuyển tiếp bản sửa hoặc ảnh mới. Worker hủy quyền chờ và không nhận lại ticket.
 4. Mỗi lượt, `review.py` xử lý yêu cầu hủy trước. Ghi bền vững `cancelling` và giữ lịch sử trong báo cáo, tạo `jobs/{job}.cancel` cho việc GĐ3 chưa có kết quả, rồi kiểm repo, nguồn GĐ1, `check_issue` và ID issue. Khi hủy trước kết quả GĐ2 đầu tiên, ghi ID trước lần PATCH đầu. Issue đã đóng là thành công. Issue đang mở phải khớp cả nhãn nguồn và dấu tin gốc, kể cả khi có nhãn `needs-human`. Chỉ ghi `PATCH /issues/{n}` với `state=closed` và `state_reason=not_planned`.
@@ -725,7 +725,7 @@ Cài bản `review.py` riêng ở `/usr/local/libexec/microbig-review.py` lúc k
 
 **Công tắc giai đoạn.** `decisions/stage-switches.json` có dạng `{"off": {"legacy": ["gd2"], "1498903305": ["gd2", "gd3"]}, "actor", "at"}`. Không có tệp thì mọi giai đoạn đều chạy; tệp hỏng thì không việc mới nào bắt đầu. Runner đọc tệp trước mỗi ticket, không cần khởi động lại. GĐ3 tắt chỉ giữ lại việc `fix` chưa bắt đầu và làm mới giờ của tệp việc để `review.py` không tính là quá hạn; `repair`, `live` và lần thử model vẫn chạy.
 
-**Owner trả lời GĐ2 trên Admin.** Báo cáo có trường `answerable` khi GĐ2 cần thêm thông tin, GĐ2 dừng vì lỗi, đề xuất đang chờ duyệt hoặc GĐ3 dừng. Admin gửi quyết định `answer` kèm `note` (1–2000 ký tự) qua cùng đường, cùng mật khẩu và cùng mã phiên bản báo cáo như duyệt. `review.py` ghi vào `answers/<số ticket>.json`. GĐ2 đưa câu trả lời vào `context/owner.md`, tính lại mã phiên bản công việc nên chạy lại cả khi đã hết lượt. `progress.json` ghi số câu trả lời đã đọc; kết quả của lượt chưa đọc câu mới nhất bị coi là chưa xong. GĐ3 nhận cùng tệp, phạm vi sửa vẫn theo đề xuất đã duyệt. Câu trả lời không gửi lên Telegram hay GitHub.
+**Owner trả lời GĐ2 trên Admin.** Báo cáo có trường `answerable` khi GĐ2 cần thêm thông tin, GĐ2 dừng vì lỗi, đề xuất đang chờ duyệt hoặc GĐ3 dừng. Admin gửi quyết định `answer` kèm `note` (1–2000 ký tự) qua cùng đường, cùng phiên đăng nhập và cùng mã phiên bản báo cáo như duyệt. `review.py` ghi vào `answers/<số ticket>.json`. GĐ2 đưa câu trả lời vào `context/owner.md`, tính lại mã phiên bản công việc nên chạy lại cả khi đã hết lượt. `progress.json` ghi số câu trả lời đã đọc; kết quả của lượt chưa đọc câu mới nhất bị coi là chưa xong. GĐ3 nhận cùng tệp, phạm vi sửa vẫn theo đề xuất đã duyệt. Câu trả lời không gửi lên Telegram hay GitHub.
 
 **Nguyên văn tin gốc.** `context/request.md` chỉ là bản GĐ1 tóm lại. Trước mỗi lượt, GĐ2 đọc issue và ghi `context/messages.md`: phần “Tin gốc” cùng các bổ sung do chính tài khoản tạo issue ghi, khôi phục liên kết như người gửi viết, tối đa 40.000 ký tự. Bình luận của người khác không được lấy. Đọc lỗi thì lượt đó hỏng và được thử lại, không chạy thiếu dữ liệu. GĐ3 dùng lại đúng tệp của GĐ2 nên không thấy tin đến sau lúc duyệt. Liên kết không mở được thì Agent nêu rõ cần cấp quyền.
 
@@ -850,12 +850,11 @@ OpenCode tự thử lại không giới hạn, nên runner dừng nó ở lần 
 | `GET /api/agent-reports/{n}/progress` | `{number, state, gd2, gd3}` | Đọc tối đa 4 MB mỗi tệp, 150 bước; chỉ trả trường đã chọn, cắt độ dài, lọc bí mật. Tệp hỏng trả `null`, không làm hỏng báo cáo. `running` mà việc đã có kết quả hoặc đã hủy thì trả `failed` |
 | `GET /api/agent-reports/{n}/before.png`, `after.png`, `live.png` | Ảnh PNG | Tên việc lấy từ báo cáo và phải đúng số ticket |
 | `POST /api/agent-reports/{n}/decision` (đang có) | Thêm `delivery: bool` trong kết quả khi yêu cầu có `delivery` | Khóa tùy chọn `delivery: true` chỉ đi với `approve`, chỉ trang đã nêu phạm vi GĐ3 mới gửi. Không có khóa: như trước |
-| `POST /api/agent-reports/{n}/decision` với `action=cancel` | `202` khi ghi được quyết định duy nhất. `409` nếu bị khóa, đã nhận hoặc chưa xác nhận được thu hồi | Cho phép `confirm_password` theo phiên 30 phút. Không cần `revision`, bỏ qua nếu gửi đúng định dạng. Không nhận `note` hoặc `delivery`. Xem mục 6.10 |
+| `POST /api/agent-reports/{n}/decision` với `action=cancel` | `202` khi ghi được quyết định duy nhất. `409` nếu bị khóa, đã nhận hoặc chưa xác nhận được thu hồi | Dùng phiên đăng nhập. Không cần `revision`, bỏ qua nếu gửi đúng định dạng. Không nhận `note` hoặc `delivery`. Xem mục 6.10 |
 | `GET /api/agent-reports` (đang có) | Thêm `order`, `csrf_token` khi Admin ghi được `decisions/`, `actions`, `answerable`, `can_cancel` khi phù hợp và `line: {stage, running}` cho ticket mà GĐ2 hoặc GĐ3 đang có việc | `stage`: `gd2`, `gd3`. `running` lấy từ tiến trình GĐ2 hoặc tệp `.started` của GĐ3 |
-| `POST /api/agent-reports/confirm-end` | `204` | Kết thúc ngay thời gian dùng lại mật khẩu của phiên này. Kiểm phiên, Origin, CSRF; không có body |
 | `POST /api/agent-reports/order` | `{order}` | Body đúng `order` và `seen` (thứ tự trang đang thấy), mỗi danh sách tối đa 100 số khác nhau, ticket phải có báo cáo. Kiểm phiên, Origin, CSRF; **không cần mật khẩu** vì không cấp quyền, không khởi chạy và hoàn tác được. `409 order_changed` khi `seen` không còn đúng |
 | `GET /api/agent-reports/stages` | `{configured, projects, csrf_token}` | `projects`: theo dự án (`legacy`, `1498903305`), mỗi giai đoạn `true` hoặc `false`. Chỉ có giai đoạn mà dự án có chương trình chạy |
-| `POST /api/agent-reports/stages` | `{projects}` sau khi ghi | Body đúng `project`, `stage`, `on`, `confirm_password`. Kiểm phiên, Origin, CSRF và luôn cần mật khẩu, không dùng thời gian xác nhận 30 phút. `GET /api/agent-reports` có thêm `off` khi có giai đoạn đang tắt |
+| `POST /api/agent-reports/stages` | `{projects}` sau khi ghi | Body đúng `project`, `stage`, `on`, `confirm_password`. Kiểm phiên, Origin, CSRF và luôn cần mật khẩu. `GET /api/agent-reports` có thêm `off` khi có giai đoạn đang tắt |
 | `GET /api/agent-reports/vendors` | `{configured, vendors, providers, job, csrf_token}` | `configured:false` khi chưa cài phần kết nối. `job` là lượt đang chạy hoặc vừa xong; trang hỏi lại 1,5 giây một lần khi lượt còn chạy |
 | `POST /api/agent-reports/vendors` | `202` và cùng nội dung | `action`: `connect` (`vendor`, `way`, `key`) và `remove` (`vendor`) cần `confirm_password`; `answer` (`job`, `turn`, `text`) và `cancel` (`job`) chỉ có tác dụng với lượt đang chạy nên không cần. Phiên, Origin và CSRF kiểm như mọi lệnh. Lỗi riêng: `400 bad_format`, `409 busy`, `job_expired`, `job_not_found`, `503 helper_unavailable` |
 | `POST /api/delivery/commands` | `202 {accepted, command_id, revocation, inflight}` (`revocation`: `confirmed`, `pending`, hoặc `null` với lệnh cấp quyền) | Body tối đa 8192 byte |
@@ -866,18 +865,18 @@ OpenCode tự thử lại không giới hạn, nên runner dừng nó ở lần 
 
 **Nhóm thẻ.** `boardSelection` chứa khóa theo dự án và số ticket. `boardGroup` lấy giao các cặp thao tác và cột đích. Một thẻ bị khóa thì cả nhóm bị khóa ở bước đó. Nếu thẻ rời bảng hoặc mất hết khả năng thao tác, bỏ lựa chọn và báo cho Owner. Chỉ xếp nhóm khi mọi thẻ cùng một hàng chờ. `placeInLine` giữ thứ tự tương đối và vị trí của các ticket ngoài hàng, gửi một yêu cầu `order` kèm `seen`.
 
-Đọc lại đúng dự án và số của từng thẻ trước khi mở một hộp xác nhận. Kiểm tra cả nhóm trước lần ghi đầu tiên, chặn PR trùng khi duyệt head hoặc merge. Gửi lần lượt qua API từng ticket với CSRF, dữ liệu và phiên bản tương ứng. Hủy vẫn theo ticket. Chỉ gửi mật khẩu đã nhập cùng lệnh đầu, các lệnh sau dùng phiên xác nhận của máy chủ. Kiểm tra lại từng bước trước khi gửi. Nếu có lỗi, dừng tại thẻ đó, nêu những lệnh đã được chấp nhận và không tự gửi lại.
+Đọc lại đúng dự án và số của từng thẻ trước khi mở một hộp xác nhận. Kiểm tra cả nhóm trước lần ghi đầu tiên, chặn PR trùng khi duyệt head hoặc merge. Gửi lần lượt qua API từng ticket với CSRF, dữ liệu và phiên bản tương ứng. Hủy vẫn theo ticket. Mỗi lệnh dùng phiên đăng nhập. Kiểm tra lại từng bước trước khi gửi. Nếu có lỗi, dừng tại thẻ đó, nêu những lệnh đã được chấp nhận và không tự gửi lại.
 
 Sáu cột dùng một hàng CSS Grid với `scroll-snap` ngang và vùng cuộn dọc từng cột. Khung hẹp cho mỗi cột 86% bề rộng. Dải trạng thái dùng `width: fit-content` và `max-width: 100%`, hỗ trợ phím mũi tên, Home, End và `aria-current`. Khi vẽ lại giữ vị trí của dải, bảng và từng danh sách. Hộp thoại menu nằm trên lớp trên cùng để thoát vùng cuộn. Chỉ hiện thanh đích thả nếu có đích khả dụng bị khuất, cuộn ngang khi kéo chuột sát mép.
 
-**Xác nhận dùng lại.** `_Sessions.confirm` giữ trong RAM, theo phiên và địa chỉ IP, giờ hết hạn = lúc nhập đúng + `CONFIRM_SECONDS` (1800). Dùng không làm kéo dài. Không có token mới ở trình duyệt: cookie phiên `HttpOnly`, Origin và `X-CSRF-Token` vẫn kiểm ở từng lệnh. Chỉ hai nơi dùng: `/decision` của một ticket và `/api/delivery/commands` có `ticket` là số hoặc là `emergency_stop`; ở đó được bỏ `confirm_password`. `set_policy`, `resume`, model, key, tài khoản, hãng AI, dự án gọi `reauthenticate`: thiếu mật khẩu là `400`, nhập đúng không mở thời gian này. Mất khi hết giờ, đăng xuất, hết phiên, khởi động lại Admin, hoặc yêu cầu tới từ IP khác. `GET /api/agent-reports` trả `confirm_seconds` (số giây còn lại) để trang biết khi nào hiện ô mật khẩu; máy chủ vẫn là nơi quyết định.
+**Phạm vi mật khẩu.** Cookie phiên `HttpOnly`, Origin và `X-CSRF-Token` được kiểm ở từng lệnh. Quyết định, lệnh của một ticket và `emergency_stop` dùng phiên đăng nhập. Bỏ qua `confirm_password` từ trình khách cũ cho các lệnh này, không kiểm, lưu hoặc ghi nhật ký giá trị. `set_policy`, `resume` toàn dự án, công tắc giai đoạn, model, key, tài khoản, hãng AI và dự án vẫn gọi `reauthenticate` mỗi lần. Thiếu mật khẩu ở đó trả `400`. Hộp xác nhận duyệt, từ chối, hủy, merge hoặc gửi cho biết cụ thể dự án, ticket và đích. Trả lời GĐ2 và phân tích lại gửi thẳng.
 
-Body POST đúng 4 trường: `action`, `ticket` (số hoặc `null`), `revision`, `payload`, cùng `confirm_password` khi cần. Kiểm theo thứ tự như `_agent_decision`: phiên, Origin, CSRF, semaphore `delivery_posts` (2), đọc body, xác thực lại (dùng chung bộ đếm khóa tạm), phiên còn hiệu lực, cờ, độ mới của view, `revision`, `action` có trong `actions[]`, schema `payload`. Sau đó mới thu hồi (mục 5.3) và ghi lệnh.
+Body POST đúng 4 trường: `action`, `ticket` (số hoặc `null`), `revision`, `payload`, cùng `confirm_password` khi cần. Kiểm theo thứ tự như `_agent_decision`: phiên, Origin, CSRF, semaphore `delivery_posts` (2), đọc body, xác thực lại nếu đổi thiết lập hoặc mở lại dự án (dùng chung bộ đếm khóa tạm), phiên còn hiệu lực, cờ, độ mới của view, `revision`, `action` có trong `actions[]`, schema `payload`. Sau đó mới thu hồi (mục 5.3) và ghi lệnh.
 
 | HTTP | `error` | Khi |
 |---|---|---|
 | 400 | `bad_request` | Thiếu, thừa trường hoặc sai kiểu |
-| 401 | `unauthorized`, `reauth_failed`, `reauth_required` | Hết phiên; sai mật khẩu; không gửi mật khẩu và không còn lần xác nhận nào có hiệu lực |
+| 401 | `unauthorized`, `reauth_failed` | Hết phiên hoặc sai mật khẩu khi thay đổi thiết lập |
 | 403 | `csrf` | Origin hoặc token sai |
 | 404 | `not_found` | Ticket không có, hoặc view thuộc CSDL đã mất |
 | 409 | `revision_changed`, `not_allowed`, `disabled`, `stopped`, `stale`, `gate_closed` | Đối tượng đổi, lệnh không hợp trạng thái, GĐ3 tắt, đang dừng, heartbeat quá 180 giây, cổng phát hành đóng |
@@ -912,7 +911,7 @@ Lệnh và `payload` (không nhận khóa khác):
 ### 8.1 Màn GĐ3
 
 - `index.html`: trong `#agent-dashboard` thêm thanh 5 khu (`role="tablist"`), `<select id="delivery-area">` có `label` cho điện thoại, nhãn trạng thái GĐ3, nút Dừng khẩn cấp, dải thông báo, `<dialog id="delivery-confirm">`. Giữ nguyên ID và cấu trúc đang có.
-- `app.js`: thêm khối hàm `delivery*` (tải, vẽ tổng quan, thẻ Việc tiếp theo, 5 bằng chứng, hộp xác nhận, công tắc). `renderReports` và `renderAgentReport` vẫn vẽ toàn bộ báo cáo ở khu **Xử lý ticket**; thẻ GĐ3 đặt cạnh, không thay nội dung cũ. Văn bản chỉ qua `textContent`.
+- `app.js` dùng `renderTicketFrame` cho cả ba khu vực khi đã chọn ticket. `nextCard` tập trung quyết định. `renderStepper` giữ 7 bước theo ticket và chỉ phát chuyển động khi dữ liệu đổi. Khi dữ liệu cũ hoặc lỗi thì dừng vệt sáng. Chỉ đưa chữ vào DOM qua `textContent`. Đọc model thực chạy từ tiến trình GĐ2, phân biệt với lựa chọn đã ghim. Giữ bản nháp, tiêu điểm, vị trí cuộn và phần đang mở qua mỗi lần đọc.
 - `request()` thêm `/api/delivery/` vào điều kiện `secretPost`.
 - `revocation: "pending"`: nói rõ **chưa xác nhận thu hồi**. `inflight` khác rỗng hoặc đang `pending`: yêu cầu đã hoặc có thể đã rời máy phải đối soát. `503 revoke_failed`: không nói là đã dừng.
 - Làm mới 15 giây cùng nhịp báo cáo; dừng khi rời màn; kết quả cũ không ghi đè (dùng bộ đếm phiên như hiện có). Vẽ lại không làm mất focus, lựa chọn đang gõ. Mỗi lượt đọc mang nhịp mới của worker nên khu GĐ3 được dựng lại; khi người dùng đang nhấn (chuột, chạm, phím Space) thì hoãn dựng tới khi thả, tối đa 10 giây, để cú bấm không bị mất.
@@ -1104,12 +1103,13 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.34 | 2026-12-27 | 02:14 | Codex / AlexChu | Tách mật khẩu cài đặt khỏi phiên thao tác từng ticket và dừng khẩn cấp. Thống nhất trang chi tiết và các bước tiến trình. | Chờ duyệt | Review |
 | v1.0.33 | 2026-12-26 | 18:54 | Codex / AlexChu | Ghi rõ cách lấy thao tác chung, xác nhận từng ticket trong nhóm và chèn nhiều thẻ vào hàng chờ bằng một lần lưu. | Chờ duyệt | Review |
 | v1.0.32 | 2026-12-26 | 09:27 | Codex / AlexChu | Mục 6.10 và 7 bổ sung quyền dừng theo ticket, kiểm đúng issue trước khi đóng, ưu tiên hủy khi có tranh chấp và bảng sáu cột lọc theo dự án. | Chờ coordinator | Review |
 | v1.0.31 | 2026-12-26 | 01:05 | Claude Code | Mục 6.10: chỉ chạy thử ô vừa đổi (`secretd._untried`, `in_use`, trường `only` của lần thử GĐ2, GĐ3). | @AlexChu (“lưu bên nào thì chỉ chạy test bên đó, không chạy cả 2”) | Review |
 | v1.0.30 | 2026-12-26 | 00:45 | Claude Code | Mục 6.10 và 7: bộ model chung của GĐ2 và GĐ3 cho mọi dự án, model dự phòng, công tắc giai đoạn theo dự án (`stage-settings.mjs`, `stage-switches.json`, `/api/agent-reports/stages`). | @AlexChu (“gom 2 phần đó thành 1 không phân chia dự án. chỉ là cờ bật tắt apply theo giai đoạn của dự án trong menu DỰ ÁN”) | Review |
 | v1.0.29 | 2026-12-25 | 23:20 | Claude Code | GĐ3 ghi token từng phiên vào `gd3-usage.jsonl`; Admin gộp batch, lượt và chi phí của mọi dự án. | @AlexChu (“Cần đồng bộ dữ liệu tính năng cho các dự án để tôi có thể overview”) | Review |
-| v1.0.28 | 2026-12-25 | 22:30 | Claude Code | Mục 7: xác nhận dùng lại 30 phút cho các bước của ticket (`_Sessions.confirm`, `confirm_seconds`, `POST /api/agent-reports/confirm-end`, lỗi `reauth_required`). | @AlexChu (“cần phải có token time để quản lý phiên”) | Review |
+| v1.0.28 | 2026-12-25 | 22:30 | Claude Code | Cơ chế xác nhận cũ ở mục 7 được thay ở v1.0.34. | @AlexChu | Review |
 | v1.0.27 | 2026-12-25 | 21:00 | Claude Code | Mục 6.10 và 7: Owner xếp thứ tự Agent nhận việc của Microbig (`queue-order.json`, `POST /api/agent-reports/order`). | @AlexChu (“triển khai kéo thả”) | Review |
 | v1.0.26 | 2026-12-25 | 17:50 | Claude Code | Tài khoản Codex và các hãng khác nằm chung một danh sách ở trang AI & Provider; đổi tên trong mục Kết nối trên Admin. Mục 6.10: mức đã dùng của tài khoản Codex (`codex_quota.py`, `tg-codex-quota`) và của các hãng khác (`vendor_quota.py`, `tg-vendor-quota`). | @AlexChu (“gom phần tài khoản CODEX vào AI & Provider”, “tham khảo bố cục của Orca”, “bổ sung thêm phần theo dõi Quota”, “các provider khác cũng cập nhật quota”, “đã có nút cập nhật thủ công chưa?”) | Review |
 | v1.0.25 | 2026-12-25 | 17:10 | Claude Code | Mục 6.10: kho model chung cho mọi ô, vendor làm model chính hoặc dự phòng cho GĐ1, GĐ2 Nexora và Code Repro; DeepSeek bằng khóa của bot (`bot`, `bot-key`, `microbig-bot-key.path`); tùy chọn `--pass`, `--see` của hộp cát; bước cài cho Nexora. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |

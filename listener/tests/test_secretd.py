@@ -59,6 +59,20 @@ class DaemonTests(SecretFixture):
             worker.join(5)
             self.assertFalse(worker.is_alive(), "credential worker did not terminate")
 
+    def test_password_requires_old_secret_and_audits_owner(self):
+        self.put("admin-password", admin._encode_password_hash("old password"))
+        args = dict(old="old password", new="new password")
+        with self.assertRaises(wire.RemoteError):
+            self.daemon.handle("password", dict(args, old="wrong"))
+        peer = Mock()
+        self.assertEqual(self.daemon.handle("password", args, peer_check=peer), {"changed": True})
+        peer.assert_called_once_with()
+        with self.assertRaises(wire.RemoteError):
+            self.daemon.handle("password", args)
+        self.assertEqual(self.store.history()[0]["actor"], "admin-ui.000000000000")
+        salt, n, r, p, digest = admin._parse_password_hash(self.store.read("admin-password").encode())
+        self.assertEqual(admin._scrypt(args["new"].encode(), salt, n, r, p), digest)
+
     def form(self, **changes):
         return {"id": str(uuid4()), "name": "gh-token", "actor": ACTOR, "value": SENTINEL,
                 "expires_at": None, "verify": False, "restart": False, "bot_ref": None,

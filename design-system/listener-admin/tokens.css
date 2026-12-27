@@ -2,6 +2,7 @@
    Listener Admin Design System — Canonical Design Tokens (v2.1.0)
    Apple Glassmorphism / Liquid Glass · apple-hig mode: web_apple_inspired
 
+   Người dùng uses the existing pane, field, pill, popover and focus tokens.
    Single source of truth. Everything between TOKENS START and TOKENS END is copied
    byte for byte into listener/src/tg_triage/admin_static/app.css. Edit it here first.
 
@@ -557,4 +558,7 @@
     --run-fg: #bfe0ff;
   }
 }
+/* Model prices share the existing field, table and dialog tokens. */
 /* TOKENS END v2.1.0 */
+
+/* Dự án chính dùng lại hàng chọn nhóm, --active-bg, --control-border và hộp thoại .delivery-confirm. */

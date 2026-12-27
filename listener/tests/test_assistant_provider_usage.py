@@ -53,6 +53,8 @@ class MigrationTests(unittest.TestCase):
         classification_log.init_store(db)
         classification_log.init_store(db)  # idempotent
         self.assertEqual(columns(db, "classification_model_calls").count("provider"), 1)
+        self.assertEqual(columns(db, "classification_model_calls").count("auth_kind"), 1)
+        self.assertEqual(db.execute("SELECT count(auth_kind) FROM classification_model_calls").fetchone()[0], 0)
         rows = db.execute("SELECT seq, link, provider FROM classification_model_calls ORDER BY seq").fetchall()
         self.assertEqual([tuple(row) for row in rows], [(1, "gemini", None), (2, "gpt", None), (3, "deepseek", None),
                                                         (4, "router", None), (5, "codex_app_server", None),
@@ -62,7 +64,7 @@ class MigrationTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         classification_log.init_store(db)
         self.assertEqual(columns(db, "classification_model_calls"),
-                         columns(self.old_db(), "classification_model_calls") + ["provider"])
+                         columns(self.old_db(), "classification_model_calls") + ["provider", "auth_kind"])
 
     def test_old_rows_get_a_display_label_and_new_ones_keep_their_provider(self):
         label = classification_log.call_provider_label

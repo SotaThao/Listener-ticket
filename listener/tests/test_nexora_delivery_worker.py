@@ -184,7 +184,7 @@ class Scenario(Setup):
         store = self.overview['store_id']
         key = files.digest('|'.join((store, action, str(ticket), str(revision), files.canonical(payload).decode())))
         files.write_json(self.paths.commands / (key + '.json'), dict(schema=1, command_id=key, action=action,
-                         payload=payload, ticket=ticket, revision=revision, store=store, actor='admin', ledger=snapshot,
+                         payload=payload, ticket=ticket, revision=revision, store=store, actor='admin-ui.000000000000', ledger=snapshot,
                          at=int(self.clock())))
 
     def enable(self):

@@ -362,6 +362,8 @@ def _reasoning_item_text(item):
 
 
 class _Rpc:
+    auth_kind = "login"
+
     def __init__(self, endpoint, cancel):
         self._endpoint = endpoint
         self._cancel = cancel
@@ -644,12 +646,13 @@ class _Chat:
         if len(request.encode("utf-8")) > _PACKET_LIMIT or self._size(packet) > self.max_request_bytes:
             raise RouterError("too_large")
         self._turns += 1
+        usage = {}
         try:
             answer = self._client.answer(
                 request, _FINAL_SCHEMA if concluding else _STEP_SCHEMA,
                 images=images, workspace=self._workspace, model=model, deadline=deadline,
                 effort=self._backup_effort if model == self._backup else self.effort,
-                require_model_match=self._require_model_match,
+                require_model_match=self._require_model_match, usage=usage,
             )
             if concluding:
                 if set(answer) != set(_FINAL_SCHEMA["required"]):
@@ -661,7 +664,10 @@ class _Chat:
         except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
             raise RouterError("schema") from None
         return RouterReply(content, calls, "tool_calls" if calls else "stop",
-                           0, 0, None, 0, model, int((time.monotonic() - started) * 1000))
+                           usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0),
+                           usage.get("reasoning_tokens"), usage.get("cached_tokens", 0),
+                           model, int((time.monotonic() - started) * 1000),
+                           auth_kind=getattr(self._client, "auth_kind", None))
 
     def _unpack(self, answer, tools):
         if set(answer) != {"calls", "result_json"} or type(answer["calls"]) is not list:

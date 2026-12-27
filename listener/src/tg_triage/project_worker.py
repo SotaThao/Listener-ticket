@@ -25,7 +25,7 @@ def project_config(base, project, directory):
     if project["mode"] not in ("shadow", "live") or live and base.mode != "live":
         raise ValueError("Inactive project")
     db = directory / "projects" / project["generation"] / "triage.sqlite3"
-    return replace(base, mode="live" if live else "dry-run", db_path=str(db), gh_repo=repo,
+    return replace(base, mode="live" if live else "dry-run", db_path=str(db), gh_repo=repo, main_project=None,
                    gh_token=token if live else "", source_path=None,
                    telegram=replace(base.telegram, chat_ids=ids, listen_all_groups=False,
                                     ops_chat_id=project.get("ops_chat_id") or base.telegram.ops_chat_id),

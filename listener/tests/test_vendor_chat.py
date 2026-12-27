@@ -113,10 +113,13 @@ class ToolProbeTests(unittest.TestCase):
         quota, seen = AppServerQuota(), []
         quota.note_limited(0.0)
         self.enterContext(patch("tg_triage.repro_app_server.SecretsStore.read", return_value="gpt-fixture | " + OPUS["model"] + " high"))
-        self.provider = Provider(self, said({"calls": [{"name": "get_messages", "arguments": {"ids": [1]}}]}))
+        self.provider = Provider(self, said({"calls": [{"name": "get_messages", "arguments": {"ids": [1]}}]},
+                                            auth="key", usage={"tokens_in": 123, "cache_hit_tokens": 5, "tokens_out": 10}))
 
         def run_turn(case, tools, *, models, chat, cancel, **_):
             reply = chat(models[0], [{"role": "user", "content": "Ca thử"}], tools=[smoke._TOOL], tool_choice="auto", timeout=120, cancel=cancel)
+            self.assertEqual((reply.prompt_tokens, reply.cached_tokens, reply.completion_tokens, reply.auth_kind),
+                             (123, 5, 10, "key"))
             seen.append((models, reply.tool_calls[0].name, chat.measure(models[0], [], [], "auto") > 0))
             return TurnOutcome("ok")
 
@@ -129,6 +132,9 @@ class ToolProbeTests(unittest.TestCase):
         self.assertEqual(seen, [((OPUS["model"],), "get_messages", True)])
         self.assertGreater(self.provider.asked[0]["seconds"], 100)  # not the 55 seconds of a Codex turn
         self.assertEqual(store.record_model_usage.call_args.args[1:5], ("claude", OPUS["model"], "repro", "ok"))
+        usage = store.record_model_usage.call_args.kwargs
+        self.assertEqual((usage["prompt_tokens"], usage["cache_hit_tokens"], usage["completion_tokens"]),
+                         (123, 5, 10))
 
 
 @linux
@@ -219,13 +225,15 @@ class FallbackTests(wiring.Base):
         self.quota.note_limited(self.clock())
 
     def test_text_goes_to_the_chosen_provider_when_codex_says_it_has_no_quota(self):
-        runtime = self.use(self.answer(thinking="Lời chào"), codex=[RouterError("rate_limited")])
+        runtime = self.use(self.answer(thinking="Lời chào", auth="login"), codex=[RouterError("rate_limited")])
         self.assertEqual(self.decide(runtime, self.job())[2], "done")
         ask, = self.provider.asked
         self.assertEqual((ask["model"], ask["effort"], ask["images"]), (NEON["model"], "medium", []))
         self.assertIn("Batch 42", ask["prompt"])
         row = self.rows()[0]
         self.assertEqual((row["provider"], row["model"], row["effort"], row["tokens_in"]), ("antigravity", NEON["model"], "medium", 100))
+        self.assertEqual(row["auth_kind"], "login")
+        self.assertEqual(self.rows("classification_model_calls")[-1]["auth_kind"], "login")
         self.deepseek.assert_not_called()
 
     def test_pictures_go_to_the_provider_chosen_for_pictures(self):
@@ -421,9 +429,13 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(sum("systemctl" in line and "tg-vendor-chat.socket" in line for line in installer.splitlines()), 2)
 
     def test_the_cost_page_never_calls_a_provider_free_because_of_a_name(self):
-        for provider, model, mode in (("openrouter", "openrouter:qwen/qwen3-coder", "unknown"), ("groq", "groq:llama-4", "unknown"),
-                                      ("antigravity", "antigravity:gemini-4-neon", "unknown"), ("ollama", "qwen3:8b", "local"), (None, "qwen3:8b", "local")):
-            self.assertEqual(pricing_catalog.estimate_cost(provider, model, 1000, 100)["billing_mode"], mode, model)
+        for provider, model, mode in (("openrouter", "openrouter:qwen/qwen3-coder", "unclassified"),
+                                      ("groq", "groq:llama-4", "unclassified"),
+                                      ("antigravity", "antigravity:gemini-4-neon", "oauth_equivalent"),
+                                      ("ollama", "qwen3:8b", "local"), (None, "qwen3:8b", "local")):
+            estimate = pricing_catalog.estimate_cost(provider, model, 1000, 100)
+            self.assertEqual(estimate["billing_mode"], mode, model)
+            self.assertEqual(estimate["cost_usd"], 0 if mode == "local" else None, model)
 
 
 if __name__ == "__main__":
