@@ -437,6 +437,11 @@
       </div>
       <p id="costs-stages-note" class="batch-note" hidden></p>
       <section id="costs-kpis" class="costs-kpis" aria-label="Tổng quan chi phí"></section>
+      <section id="costs-trend" class="card costs-card" aria-labelledby="costs-trend-title" hidden>
+        <h3 id="costs-trend-title">Xu hướng chi phí <small id="trend-unit" class="costs-card-sub"></small></h3>
+        <template id="trend-column"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg></template>
+        <div id="trend-content"></div>
+      </section>
       <section id="costs-project-card" class="card costs-card" aria-labelledby="costs-project-title" hidden>
         <h3 id="costs-project-title">Tổng chi phí theo Dự án</h3>
         <div class="costs-table-wrap">
@@ -490,6 +495,13 @@
       </section>
       <section class="card costs-card" aria-labelledby="costs-ticket-title">
         <h3 id="costs-ticket-title">Tổng chi phí theo Ticket <small id="costs-ticket-summary" class="costs-card-sub"></small></h3>
+        <div class="costs-toolbar ticket-order">
+          <div class="costs-filter-group" role="group" aria-label="Sắp xếp ticket">
+            <button type="button" class="chip" data-cost-sort="cost" aria-pressed="true">Tốn nhất</button>
+            <button type="button" class="chip" data-cost-sort="latest" aria-pressed="false">Mới nhất</button>
+          </div>
+          <small id="ticket-order-note" class="batch-note"></small>
+        </div>
         <div class="costs-table-wrap">
           <table class="costs-table" id="costs-ticket-table">
             <thead><tr>

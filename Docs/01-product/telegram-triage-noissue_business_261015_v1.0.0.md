@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.108 · **Updated**: 2026-12-27 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.109 · **Updated**: 2026-12-27 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -693,6 +693,16 @@ Chọn một dòng để đọc các tin và xem ảnh có liên kết đã xác
 Tin mới không làm đổi dòng đang đọc. Chọn **Tải mới** khi có tin mới hoặc tạm dừng cập nhật. Nếu không đọc được dữ liệu, trang giữ kết quả cũ trong cùng phạm vi, báo lần đọc gần nhất và cho **Thử lại**.
 
 **Tin nhắn** và **Chi phí** dùng chung bộ chọn dự án ở đầu menu. Mỗi dự án đánh số lượt từ 1, nên hai dự án có thể có lượt cùng số; tên dự án phân biệt chúng. Trước khi một nhóm được chuyển sang dự án riêng, các lượt của nhóm đó nằm trong dữ liệu của luồng chính và vẫn được tính cho dự án. Khi chưa đọc được dữ liệu của một dự án, trang nêu tên dự án đó và vẫn hiện phần còn lại. **Chi phí** chia theo dự án, ba giai đoạn, hoạt động, ticket và model. GĐ3 tính mọi phiên sửa mã, sửa lỗi CI và kiểm website thật có số token, kể cả phiên không đạt; phiên bị cắt trước khi Agent báo token thì không có số liệu. Dữ liệu của lần kết nối trước (dự án đổi chế độ hoặc thêm nhóm) không nằm trong các trang này.
+
+Chỉ Chủ mở được **Chi phí**. **Xu hướng chi phí** chia cột theo giờ cho 24 giờ qua, theo ngày cho 7 hoặc 30 ngày qua. **Toàn bộ** chia theo tháng, hoặc theo ngày nếu lịch sử ngắn hơn 45 ngày. Mốc giờ theo giờ Việt Nam. Kỳ đã chọn tính lùi từ lúc xem nên cột đầu và cuối có thể chỉ gồm một phần giờ hoặc ngày. Chọn cột để xem khoảng thời gian, số lượt, chi phí từng giai đoạn và mở ticket tốn nhất trong cột đó. Dấu * cho biết có lượt chưa có giá, chưa cộng vào tổng.
+
+Trên **Chi phí** và ô **Chi phí 7 ngày** của **Tổng quan**, dòng dưới số tiền so sánh với kỳ liền trước có cùng độ dài. Ví dụ **↑ 27,9% ($16.39)** nghĩa là chi phí tăng 27,9%, số tiền tăng nằm trong ngoặc. Nếu số tiền bằng nhau, dòng này ghi **Không đổi**. Khi chỉ phát sinh một trong hai khoản **API trực tiếp** và **Quy đổi API**, ô tổng chi phí chỉ hiện khoản đó.
+
+Nếu thiếu nguồn dữ liệu, một trong hai kỳ còn lượt chưa có giá hoặc lịch sử chưa đủ, dòng này ghi **Chưa so sánh được**. Nếu chi phí kỳ trước bằng 0, trang ghi **Kỳ trước $0**. Chạm vào dòng so sánh hoặc dùng phím Tab rồi Enter để xem đầy đủ kỳ so sánh và lý do không có tỷ lệ. Trình đọc màn hình đọc cùng nội dung. **Toàn bộ** không so sánh.
+
+Bảng ticket mặc định xếp **Tốn nhất** theo phần đã có giá, đưa ticket chưa có giá xuống cuối. Chủ có thể chọn **Mới nhất**. Trang giữ lựa chọn khi tải lại. Số ticket mở trang chi tiết trong Admin. Liên kết **GitHub** và tên dự án nằm cạnh số ticket. Ngày giờ và liên kết đến lượt gần nhất nằm cùng dòng bên dưới.
+
+Trong từng cột giai đoạn và cột **Tổng**, số lượt chưa có giá nằm ngay dưới số tiền **Tạm tính**. Khi chưa tính được khoản nào, bảng ghi **Chưa có giá**. Trên màn hình vừa, mỗi ticket có một hàng tổng hợp và một hàng chi phí theo giai đoạn. Trên điện thoại, từng mục hiện thành một dòng có nhãn.
 
 Quota issue tính create attempts kể cả sibling/unknown outcome; comment không tính issue quota. Upload quota riêng. Dry-run không GitHub write/upload/text notice, có thể download/validate và reaction TG-13. SQLite giữ text/context gốc được bảo vệ; logs/usage không giữ content. Usage giữ 90 ngày; test regression không phải accuracy AI hay SLA.
 
@@ -5153,13 +5163,13 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "a40de8385882463cb4231ade8a12198317edf62c3caf141ba51aa9ac918a6d91",
-    "listener/src/tg_triage/admin.py": "4228fe0ed33bd36c5307dd054ed0981036f73d5c9771da0ad427808e1ec62bc4",
+    "listener/src/tg_triage/admin.py": "f06d766797581b806536fb63d28d9dce6e3c78765b433cd6a1bb0ee93a770182",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_people.py": "59c5f757dd7d8f6159fe5e6422c8ae2b7d6798efbe9c9e1074590a8bf2dccc6e",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
-    "listener/src/tg_triage/admin_static/app.css": "ae7f99235e07d608d0935d07cac837f2e95b262bb451abbd669105265018a8c7",
-    "listener/src/tg_triage/admin_static/app.js": "f93aacc5731ef26059ca7898a85183c069531b7f62d2952b761311cfbf76c486",
-    "listener/src/tg_triage/admin_static/index.html": "06db381a05217412ebee400b58ab6c057ef2493a5a4255ba21e9b277760767d9",
+    "listener/src/tg_triage/admin_static/app.css": "23ee8022cfbd5480e3d3d5874038e95e64d9d5bc431b63861a70d07c59eb887a",
+    "listener/src/tg_triage/admin_static/app.js": "323976f1d113fdb53b51ef4a89b6ecfd4e7a3eb193863093195e6f96887a0c23",
+    "listener/src/tg_triage/admin_static/index.html": "6dea2cd7487d5bd2b3f56ecc6ba6775a50fac848c7ab311aca861338993e36a3",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5345,7 +5355,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "b4d55680aa0dbd85ef48632da26d84b217512b77bf3f6131fb0de180e665d1c1",
     "listener/tests/test_admin_service.py": "9ed659e0b09b54604df84288df92a391d0080e098e69f3ee749342c3edddf92e",
-    "listener/tests/test_admin_static.py": "d7854088bff39d89defc897495aed85f95a29873d727e332e959267856fd2bf0",
+    "listener/tests/test_admin_static.py": "63770ed4de99c5f129c0bc886e1dd89008df4bee5e9d7b8650fcfe49e991d755",
     "listener/tests/test_assistant_contract.py": "1a720d5f9bb79218d67d3f05714096e30bd2c8bcfe3e8b9b17f5c2ff0caa6c42",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5435,7 +5445,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "37d61490359bdf1ff53fefae13a1326c41f9a0731807f471e952e2b1ff43d95b"
+  "runtime_fingerprint": "e51b22f42a3788e20c1882b7b0340a83cff2a0a74e1dbe330574fc37032d73c4"
 }
 ```
 
@@ -5478,6 +5488,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.109 | 2026-12-27 12:05 | Codex / AlexChu | Chủ xem xu hướng chi phí theo giai đoạn và mở ticket tốn nhất trong từng cột. **Chi phí** và **Tổng quan** hiển thị mức thay đổi trên một dòng, chọn để xem giải thích. Bảng ticket nhóm thông tin theo từng ticket, ghi số lượt chưa có giá dưới số tiền tạm tính và cho chọn **Tốn nhất** hoặc **Mới nhất**. |
 | v1.18.108 | 2026-12-27 09:25 | Claude Code / AlexChu | Chủ duyệt, sửa hoặc bỏ qua giá đã tra được ngay trên **Chi phí**; model đã có đề xuất không còn hiện ở mục chưa có giá. Chủ đăng nhập được bằng tên `owner`. Tìm trong **Tin nhắn** không còn chậm dần theo bình phương số lượt. |
 | v1.18.107 | 2026-12-27 07:56 | Codex / AlexChu | TG-32. Chủ xem tin nhắn, kết quả và từng lượt xử lý trên cùng một trang. Có thể tìm theo nội dung, người gửi, số ticket hoặc mã đợt và mở lại bộ lọc bằng liên kết. |
 | v1.18.106 | 2026-12-27 07:55 | Codex / AlexChu | TG-17. Sau đăng nhập, Tổng quan đưa việc chờ lâu nhất lên trước theo dự án đang chọn. Người duyệt và Người xem chỉ thấy ticket và dự án được giao. Chủ xem thêm tình trạng bot, chi phí 7 ngày, hạn mức AI và việc cần xử lý về giá, key, kết nối. Số ticket cần bạn hiện trên thẻ trình duyệt. Khi đọc lỗi, trang giữ dữ liệu cũ và cho thử lại tại một chỗ. Điện thoại hiển thị chi phí theo thẻ. |

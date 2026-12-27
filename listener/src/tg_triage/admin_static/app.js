@@ -134,6 +134,7 @@
   let secretHistoryRequest = null;
   let costsDays = 7;
   let costsStage = "all";
+  let costsSort = "cost";
   let costsRequest = null;
   let costsData = null;
   const sessionStates = new Map([
@@ -643,7 +644,7 @@
 
   function saveMonitorFilters() {
     try {
-      sessionStorage.setItem(monitorKey, JSON.stringify({ project: activeProjectId, days: costsDays, stage: costsStage }));
+      sessionStorage.setItem(monitorKey, JSON.stringify({ project: activeProjectId, days: costsDays, stage: costsStage, sort: costsSort }));
     } catch { /* Filtering still works when storage is disabled. */ }
   }
 
@@ -652,7 +653,7 @@
       const saved = JSON.parse(sessionStorage.getItem(monitorKey));
       if (!saved || typeof saved.project !== "string") return null;
       return { project: saved.project, days: [0, 1, 7, 30].includes(saved.days) ? saved.days : 7,
-        stage: costStages.includes(saved.stage) ? saved.stage : "all" };
+        stage: costStages.includes(saved.stage) ? saved.stage : "all", sort: saved.sort === "latest" ? "latest" : "cost" };
     } catch {
       return null;
     }
@@ -968,7 +969,10 @@
       nodes.push(element("h3", "batch-section-title", title));
       for (const [text, link] of entries) {
         const line = element("p", "message-line", text);
-        if (link) line.append(" ", link);
+        if (link) {
+          line.classList.add("ticket-line");
+          line.append(" ", link);
+        }
         nodes.push(line);
       }
     }
@@ -1044,10 +1048,14 @@
     renderBatchTrace();
   }
 
-  function priceLabel(amount, unknown = 0, mode, partial = false) {
-    if (!Number.isFinite(amount)) return unknown ? "Chưa có giá" : "—";
+  function priceParts(amount, unknown = 0, mode, partial = false) {
+    if (!Number.isFinite(amount)) return [unknown ? "Chưa có giá" : "—"];
     const price = formatUsd(amount, mode);
-    return join(unknown || partial ? "Tạm tính " + price : price, unknown ? number(unknown) + " lượt chưa có giá" : "");
+    return [unknown || partial ? "Tạm tính " + price : price, unknown ? number(unknown) + " lượt chưa có giá" : ""];
+  }
+
+  function priceLabel(...args) {
+    return join(...priceParts(...args));
   }
 
   function turnPrice(estimate) {
@@ -5571,6 +5579,9 @@
   const costStages = ["gd1", "gd2", "gd3"];
 
   function syncCostFilters() {
+    for (const item of document.querySelectorAll("[data-cost-sort]")) {
+      item.setAttribute("aria-pressed", String(item.dataset.costSort === costsSort));
+    }
     if (costsStage !== "all" && !supportsStage(activeProjectId, costsStage)) costsStage = "all";
     for (const item of document.querySelectorAll("[data-cost-stage]")) {
       const stage = item.dataset.costStage;
@@ -5588,15 +5599,187 @@
       ? activeProject().name + " không có " + absent.map(stage => "GĐ" + stage.at(-1)).join(", ") + "." : "");
   }
 
+  function appendTicketPrice(cell, amount, unknown, turns) {
+    const [price, note] = priceParts(amount, unknown);
+    const total = turns == null;
+    cell.append(element(total ? "strong" : "span", "ticket-amount", total ? price : join(number(turns) + " lượt", price)));
+    if (note) cell.append(" ", element("small", "ticket-cost-note", note));
+  }
+
   function stageCostCell(row, stage, ticket = false) {
-    const cell = element("td", "num-col");
+    const unknown = row[stage + "_unknown_model_turns"];
+    const cell = element("td", !ticket && unknown ? "num-col unpriced" : "num-col");
     const turns = row[stage + "_turns"];
     cell.hidden = !supportsStage(activeProjectId, stage);
     if (!supportsStage(projectId(row), stage)) cell.textContent = "Không áp dụng";
     else if ((ticket && !turns) || (costsStage !== "all" && stage !== costsStage)) cell.textContent = "—";
-    else cell.textContent = (ticket ? number(turns) + " lượt · " : "") +
-      priceLabel(row[stage + "_cost_usd"], row[stage + "_unknown_model_turns"], null, row.missing_stages?.includes(stage));
+    else if (ticket) appendTicketPrice(cell, row[stage + "_cost_usd"], unknown, turns);
+    else cell.textContent = priceLabel(row[stage + "_cost_usd"], unknown, null, row.missing_stages?.includes(stage));
     return cell;
+  }
+
+  function costComparison({ reason, delta, percent }, days, unknown) {
+    const period = days === 1 ? "24 giờ trước" : days + " ngày trước";
+    let short, sentence;
+    if (reason) {
+      short = reason === "zero_previous" ? "Kỳ trước $0" : "Chưa so sánh được";
+      const why = {
+        missing_source: "chưa đọc được đủ dữ liệu",
+        unpriced: unknown ? "kỳ này còn " + number(unknown) + " lượt chưa có giá" : "còn lượt chưa có giá",
+        short_history: "chưa có đủ lịch sử",
+        zero_previous: "chi phí kỳ trước là $0"
+      };
+      sentence = "Chưa thể so sánh với " + period + " vì " + (why[reason] || "chưa đủ dữ liệu") + ".";
+    } else if (!delta) {
+      short = "Không đổi";
+      sentence = "Chi phí không đổi so với " + period + ".";
+    } else {
+      const amount = formatUsd(Math.abs(delta));
+      const rate = (percent ? number(Math.abs(percent)) : "<0,1") + "%";
+      short = (delta > 0 ? "↑ " : "↓ ") + rate + " (" + amount + ")";
+      sentence = (delta > 0 ? "Tăng " : "Giảm ") + amount + " (" + rate + ") so với " + period + ".";
+    }
+    const change = element("span", "cost-change");
+    const button = element("button", "cost-comparison", short);
+    const note = element("span", "comparison-note", sentence);
+    note.popover = "auto";
+    button.type = "button";
+    button.setAttribute("aria-label", sentence);
+    button.popoverTargetElement = note;
+    change.append(button, note);
+    return change;
+  }
+
+  function trendDate(bar, unit) {
+    const parts = ts => Object.fromEntries(priceTime.formatToParts(ts * 1000).map(p => [p.type, p.value]));
+    const start = parts(bar.start), end = parts(bar.end);
+    const clock = p => p.hour + ":" + p.minute;
+    const date = p => p.day + "/" + p.month;
+    const month = unit === "month", hour = unit === "hour";
+    const stamp = p => (month ? date(p) + " " : "") + clock(p);
+    const label = hour ? start.hour + "h" : month ? start.month + "/" + start.year : date(start);
+    const detail = join((month ? start.month : date(start)) + "/" + start.year,
+      bar.partial_start || hour ? "từ " + stamp(start) : "",
+      bar.partial_end || hour ? "đến " + stamp(end) : "");
+    return { label, detail };
+  }
+
+  function renderCostTrend(data, stages) {
+    const { bars, unit } = data.trend || {};
+    const host = $("trend-content");
+    $("costs-trend").hidden = !bars?.length;
+    if (!bars?.length) return;
+    const name = stage => "GĐ" + stage.at(-1);
+    const unitName = { day: "ngày", hour: "giờ", month: "tháng" }[unit];
+    setText($("trend-unit"), "Theo " + unitName + " · Giờ Việt Nam");
+    const legend = element("div", "trend-legend");
+    for (const stage of stages) legend.append(element("span", stage, name(stage)));
+    if (data.summary.unknown_model_turns) legend.append(element("span", "", "* Chưa đủ giá"));
+    const plot = element("div", "trend-plot");
+    const columns = element("div", "trend-columns");
+    const peak = Math.max(...bars.map(bar => bar.total_cost_usd || 0));
+    if (peak) plot.append(element("span", "trend-peak", formatUsd(peak)), element("span", "trend-half", formatUsd(peak / 2)));
+    plot.append(columns);
+    const accessible = element("div", "sr");
+    const table = element("table");
+    accessible.append(table);
+    table.append(element("caption", "", "Xu hướng chi phí theo " + unitName + " (giờ Việt Nam)"));
+    const headings = table.createTHead().insertRow();
+    for (const title of ["Thời gian", "Tổng", ...stages.map(name), "Lượt", "Ticket tốn nhất"]) {
+      headings.append(element("th", "", title));
+    }
+    const rows = table.createTBody();
+    const detail = element("div", "trend-detail");
+    detail.setAttribute("aria-live", "polite");
+    let selected = -1;
+    const last = bars.length - 1;
+    const back = actionButton("‹", "", () => show(selected - 1));
+    const next = actionButton("›", "", () => show(selected + 1));
+    back.setAttribute("aria-label", "Cột trước");
+    next.setAttribute("aria-label", "Cột sau");
+    const controls = element("div", "trend-controls");
+    controls.append(back, detail, next);
+    function show(i) {
+      if (i === selected || i < 0 || i > last) return;
+      const old = columns.children[selected];
+      if (old) {
+        old.tabIndex = -1;
+        old.setAttribute("aria-pressed", "false");
+      }
+      selected = i;
+      const button = columns.children[i];
+      button.tabIndex = 0;
+      button.setAttribute("aria-pressed", "true");
+      back.disabled = i === 0;
+      next.disabled = i === last;
+      const cells = [...rows.rows[i].cells].map(cell => cell.textContent);
+      const ticket = bars[i].top_ticket;
+      const main = element("strong");
+      main.append(element("span", "", cells[0]), " ", element("span", "", join(cells.at(-2) + " lượt", cells[1])));
+      const parts = element("span", "", join(...stages.map((stage, j) => name(stage) + " " + cells[j + 2])));
+      const top = element("span", "ticket-line", ticket ? "Tốn nhất " : cells.at(-1));
+      if (ticket) top.append(ticketLink(ticket, null, ticket.ticket_label), " · " + join(projectName(ticket), formatUsd(ticket.cost_usd)));
+      detail.replaceChildren(main, parts, top);
+    }
+    bars.forEach((bar, i) => {
+      const date = trendDate(bar, unit);
+      const ticket = bar.top_ticket;
+      const unknown = bar.total_unknown_model_turns;
+      const total = join(formatUsd(bar.total_cost_usd),
+        unknown ? "chưa gồm " + number(unknown) + " lượt chưa có giá" : "");
+      const row = rows.insertRow();
+      row.append(element("th", "", date.detail), element("td", "", total));
+      const button = element("button", "trend-bar");
+      button.type = "button";
+      button.tabIndex = -1;
+      button.dataset.label = date.label;
+      button.setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-label", join(date.detail, total, number(bar.turns) + " lượt"));
+      const svg = $("trend-column").content.firstElementChild.cloneNode(true);
+      let y = 100;
+      for (const stage of stages) {
+        const amount = bar[stage + "_cost_usd"];
+        const unpriced = bar[stage + "_unknown_model_turns"];
+        row.append(element("td", "", amount == null && unpriced ? "Chưa có giá" : formatUsd(amount) + (unpriced ? "*" : "")));
+        if (!amount) continue;
+        const rect = document.createElementNS(svg.namespaceURI, "rect");
+        const height = 100 * amount / peak;
+        y -= height;
+        rect.setAttribute("class", stage);
+        rect.setAttribute("width", "100");
+        rect.setAttribute("y", y);
+        rect.setAttribute("height", height);
+        svg.append(rect);
+      }
+      row.append(element("td", "", number(bar.turns)), element("td", "", ticket
+        ? join(ticket.ticket_label, projectName(ticket), formatUsd(ticket.cost_usd))
+        : unknown ? "Chưa xác định ticket tốn nhất" : "Không có ticket"));
+      button.append(svg);
+      if (unknown) button.append(element("span", "trend-star", "*"));
+      const middle = Math.floor(last / 2);
+      const step = Math.max(1, Math.ceil(last / 8));
+      if (!i || i === last || i === middle || (i % step === 0 && last - i >= step && Math.abs(i - middle) >= step)) {
+        const position = !i || i === last ? last > 8 ? "edge" : "" : i === middle ? "" : "secondary";
+        button.append(element("span", "trend-label " + position, date.label));
+      }
+      button.addEventListener("pointerenter", event => {
+        if (event.pointerType === "mouse") show(i);
+      });
+      button.addEventListener("focus", () => show(i));
+      button.addEventListener("click", () => show(i));
+      button.addEventListener("keydown", event => {
+        const target = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: last }[event.key];
+        if (target == null) return;
+        event.preventDefault();
+        columns.children[target]?.focus();
+      });
+      columns.append(button);
+    });
+    const kept = host.querySelector('.trend-bar:not(:last-child)[aria-pressed="true"]')?.dataset.label;
+    host.replaceChildren(legend, plot, controls, accessible);
+    if (missingNote(data)) host.prepend(priceNote(missingNote(data)));
+    const again = [...columns.children].findIndex(button => button.dataset.label === kept);
+    show(again < 0 ? last : again);  // a refresh keeps the day somebody is reading
   }
 
   function renderCosts(data) {
@@ -5622,7 +5805,7 @@
       number(summary.total_turns) + " lượt (" + number(summary.model_turns) + " gọi model, " + number(summary.zero_token_turns) + " lọc 0 token)",
       summary.unknown_model_turns ? number(summary.unknown_model_turns) + " lượt chưa có bảng giá" : "",
       summary.unclassified_turns ? number(summary.unclassified_turns) + " lượt chưa rõ cách thanh toán" : "",
-      missingNote(data)
+      data.trend ? "" : missingNote(data)
     ));
 
     const kpis = [
@@ -5630,7 +5813,7 @@
         label: partial ? "Chi phí tạm tính" : "Tổng chi phí ước tính",
         value: summary.unknown_model_turns && summary.total_cost_usd == null ? "Chưa có giá" : priceLabel(summary.total_cost_usd),
         sub: join(
-          "API trực tiếp " + priceLabel(summary.api_cost_usd),
+          summary.api_cost_usd === 0 && summary.oauth_equivalent_usd > 0 ? "" : "API trực tiếp " + priceLabel(summary.api_cost_usd),
           summary.oauth_equivalent_usd > 0 ? "Quy đổi API " + formatUsd(summary.oauth_equivalent_usd) : ""
         ),
       },
@@ -5654,11 +5837,18 @@
         sub: number(summary.model_turns - (summary.unknown_model_turns || 0)) + "/" + number(summary.model_turns) + " lượt có giá",
       },
     ];
-    $("costs-kpis").replaceChildren(...kpis.map(k => {
+    $("costs-kpis").replaceChildren(...kpis.map((k, i) => {
       const card = element("article", "cost-kpi");
-      card.append(element("span", "cost-kpi-label", k.label), element("strong", "cost-kpi-value", k.value), element("small", "batch-note", k.sub));
+      const note = element("small", "batch-note", k.sub);
+      card.append(element("span", "cost-kpi-label", k.label), element("strong", "cost-kpi-value", k.value));
+      if (!i && costsDays && data.comparison) {
+        const caption = element("div", "cost-caption");
+        caption.append(note, costComparison(data.comparison, costsDays, summary.unknown_model_turns));
+        card.append(caption);
+      } else card.append(note);
       return card;
     }));
+    renderCostTrend(data, stages.map(row => row.stage));
 
     $("costs-project-card").hidden = projects.length < 2 && !missingNote(data);
     $("costs-project-rows").replaceChildren(...projects.map(row => {
@@ -5767,6 +5957,10 @@
       setText(ticketSummaryEl, "");
     }
     const ticketBody = $("costs-ticket-rows");
+    setText($("ticket-order-note"), join(
+      ticketTotals?.ticket_count > tickets.length ? "Hiện " + number(tickets.length) + " ticket đầu" : "",
+      ticketTotals?.unknown_model_turns && costsSort === "cost" ? "Xếp theo phần đã có giá. Ticket chưa có giá xếp cuối." : ""
+    ));
     if (!tickets.length) {
       const tr = element("tr");
       const td = element("td", "batch-note", "Chưa có lượt gắn mã ticket trong khoảng thời gian này.");
@@ -5777,10 +5971,10 @@
       ticketBody.replaceChildren(...tickets.map(row => {
         const tr = element("tr");
         const tCell = element("td");
-        tCell.append(ticketLink(row, row.ticket_url, row.ticket_label));
-        if (projectName(row)) tCell.append(" ", element("span", "proj-tag", projectName(row)));
-        const subBits = element("div", "batch-note");
-        subBits.append(dateTime(row.latest_ts));
+        const links = ticketLink(row, row.ticket_url, row.ticket_label);
+        if (projectName(row)) links.append(" ", element("span", "proj-tag", projectName(row)));
+        tCell.append(links);
+        const subBits = element("div", "batch-note ticket-date", dateTime(row.latest_ts));
         if (row.latest_run_id != null) {
           subBits.append(" · ");
           const runLink = element("a", "", "lượt " + runNumber(row.latest_run_id));
@@ -5792,7 +5986,7 @@
         const tokCell = element("td", "num-col cost-mono",
           formatCompactTokens(row.total_tokens_in) + " / " + formatCompactTokens(row.total_cache_hit_tokens) + " / " + formatCompactTokens(row.total_tokens_out));
         const sumCell = element("td", "num-col");
-        sumCell.append(element("strong", "", priceLabel(row.total_cost_usd, row.unknown_model_turns)));
+        appendTicketPrice(sumCell, row.total_cost_usd, row.unknown_model_turns);
         tr.append(tCell, ...stageCells, tokCell, sumCell);
         return tr;
       }));
@@ -5848,14 +6042,16 @@
         tsCell.dataset.label = "Thời điểm";
         const actCell = element("td");
         actCell.dataset.label = "Hoạt động";
+        const activity = element("span", "ticket-line");
+        actCell.append(activity);
         if (row.run_id != null) {
           const link = element("a", "", runNumber(row.run_id) + " · " + row.activity_label);
           link.href = "#messages/r/" + row.run_id + "?project=" + projectId(row);
-          actCell.append(link);
+          activity.append(link);
         } else {
-          actCell.append(element("strong", "", row.activity_label));
+          activity.append(element("strong", "", row.activity_label));
         }
-        if (projectName(row)) actCell.append(" ", element("span", "proj-tag", projectName(row)));
+        if (projectName(row)) activity.append(" ", element("span", "proj-tag", projectName(row)));
         if (row.model_calls) actCell.append(element("div", "batch-note", join(number(row.model_calls) + " lần gọi", duration(row.latency_ms))));
         const modelCell = element("td");
         modelCell.dataset.label = "Model";
@@ -5864,14 +6060,16 @@
           element("div", "batch-note", join(row.platform_label || row.provider, row.peak === true ? "Peak" : row.peak === false ? "Off-Peak 0.5×" : ""))
         );
         const resCell = element("td");
-        if (row.stage === "gd1") resCell.append(badge(row));
+        const result = element("span", "ticket-line");
+        resCell.append(result);
+        if (row.stage === "gd1") result.append(badge(row));
         else {
           const state = String(row.final_state || "").toLowerCase();
-          resCell.append(sessionInfo({ status: state }, row.stage).label);
+          result.append(sessionInfo({ status: state }, row.stage).label);
         }
         resCell.title = join(row.final_state, row.decision_rule);
         if (row.ticket_label || row.ticket_ref) {
-          resCell.append(" ", ticketLink(row, row.ticket_url, row.ticket_label || row.ticket_ref));
+          result.append(" ", ticketLink(row, row.ticket_url, row.ticket_label || row.ticket_ref));
         }
         resCell.dataset.label = "Kết quả / Ticket";
         const tokCell = element("td", "num-col cost-mono",
@@ -5909,7 +6107,7 @@
     costsDashboard.setAttribute("aria-busy", "true");
     setStatus($("costs-status"), "Đang tải thống kê chi phí…");
     try {
-      const response = await request("/api/costs?" + scope, {
+      const response = await request("/api/costs?" + scope + "&sort=" + costsSort, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       });
       if (!response || controller.signal.aborted) return;
@@ -5917,12 +6115,12 @@
       const data = await response.json();
       if (controller.signal.aborted) return;
       const partial = missingNote(data);
-      const previous = partial && costsData?.complete;
+      const previous = partial && costsData?.sort === costsSort && costsData.complete;
       if (previous) {
         // The combined totals cannot be reconstructed from the surviving sources. Keep the last complete
         // values in those blocks, but let unaffected project rows continue to update.
         const rows = new Map((previous.by_project || []).map(row => [projectId(row), row]));
-        renderCosts({ ...previous, missing_sources: data.missing_sources, missing: data.missing,
+        renderCosts({ ...previous, comparison: data.comparison, missing_sources: data.missing_sources, missing: data.missing,
           by_project: (data.by_project || []).map(row => row.partial && rows.has(projectId(row)) ? rows.get(projectId(row)) : row) });
       } else renderCosts(data);
       // Share the desktop headings with mobile cards, including the totals and optional stage columns.
@@ -5946,12 +6144,18 @@
           block.classList.add("read-stale");
         }
       }
-      for (const section of costsDashboard.querySelectorAll("section:not(#costs-project-card)")) section.hidden = false;
-      if (!partial) costsData = { scope, at: Date.now() / 1000, complete: data };
-      else costsData ??= { scope };
+      for (const section of costsDashboard.querySelectorAll("section:not(#costs-project-card, #costs-trend)")) section.hidden = false;
+      if (!partial) costsData = { scope, sort: costsSort, at: Date.now() / 1000, complete: data };
+      else if (!previous) costsData = { scope, sort: costsSort };
     } catch (error) {
       if (!controller.signal.aborted) {
+        if (costsData && costsData.sort !== costsSort) {
+          costsSort = costsData.sort;
+          syncCostFilters();
+          saveMonitorFilters();
+        }
         readProblem($("costs-status"), [["chi phí", costsData?.at, error.reason]], refreshCosts);
+        costsDashboard.querySelector(".cost-change")?.replaceWith(costComparison({ reason: "missing_source" }, costsDays));
         for (const node of costsDashboard.querySelectorAll("section, #costs-prices")) node.classList.add("read-stale");
       }
     } finally {
@@ -11243,11 +11447,14 @@
     summary.replaceChildren();
     if (isOwner()) {
       function tile(label, href, value, note, stale) {
-        const node = element("a", "cost-kpi");
-        node.href = href;
+        const node = element("article", "cost-kpi");
+        const link = element("a");
+        link.href = href;
         node.classList.toggle("read-stale", stale);
-        node.append(element("span", "cost-kpi-label", label), element("strong", "cost-kpi-value", value || "—"),
-          element("span", "agent-note", note));
+        link.append(element("span", "cost-kpi-label", label), element("strong", "cost-kpi-value", value || "—"));
+        node.append(link);
+        if (note instanceof Node) node.append(note);
+        else link.append(element("span", "agent-note", note));
         summary.append(node);
       }
       const state = { running: "Đang chạy", stopped: "Đã dừng", transitioning: "Đang chuyển", unknown: "Chưa xác nhận" }[data.bot];
@@ -11255,13 +11462,11 @@
       tile("Bot", "#messages", state, join(data.last_message ? "Tin cuối " + dateTime(data.last_message) : missing.includes("last_message") ? "" : "Chưa có tin",
         cards.filter(running).length + " đang làm", cards.filter(card => !card.finished && !running(card) && !["cancel", "done"].includes(card.place)).length + " đang chờ"),
         ticketError || missing.includes("bot") || missing.includes("last_message"));
-      const { current, previous } = data.costs || {};
-      const delta = current?.total - previous?.total;
+      const { current, comparison } = data.costs || {};
+      const change = missing.includes("costs") ? { reason: "missing_source" }
+        : current?.unknown ? { reason: "unpriced" } : comparison;
       tile("Chi phí 7 ngày", "#costs", current?.unknown ? "Chưa đủ giá" : formatUsd(current?.total),
-        !current ? "" : current.unknown ? number(current.unknown) + " lượt chưa có giá"
-          : previous?.unknown ? "7 ngày trước còn lượt chưa có giá"
-          : join(delta === 0 ? "Không đổi" : (delta > 0 ? "Tăng " : "Giảm ") + formatUsd(Math.abs(delta)), "7 ngày trước " + formatUsd(previous?.total)),
-        missing.includes("costs"));
+        change ? costComparison(change, 7, current?.unknown) : "", missing.includes("costs"));
       const lowest = data.quota?.lowest;
       tile("Hạn mức AI", "#secrets/models", lowest ? "Còn " + number(lowest.left) + "%" : data.quota ? "Chưa có số liệu" : "",
         lowest ? join(lowest.name, lowest.resets ? "Đặt lại " + dateTime(lowest.resets) : "Chưa rõ lúc đặt lại") : "", missing.includes("quota"));
@@ -11351,6 +11556,7 @@
     } catch (error) {
       if (!fresh()) return;
       readProblem($("overview-status"), [["Tổng quan", overviewTimes.get("page"), error.reason]], watchTickets);
+      $("overview-summary").querySelector(".cost-change")?.replaceWith(costComparison({ reason: "missing_source" }, 7));
       for (const node of $("overview-dashboard").querySelectorAll("section, .cost-kpi")) node.classList.add("read-stale");
     }
   }
@@ -12542,6 +12748,7 @@
     try { sessionStorage.removeItem(monitorKey); } catch { /* Storage is optional. */ }
     costsDays = 7;
     costsStage = "all";
+    costsSort = "cost";
     document.title = "Listener Admin";
     deliveryArea = ticketProject = null;
     feeds.clear();
@@ -12696,6 +12903,7 @@
       activeProjectId = projectById(saved.project)?.id || "all";
       costsDays = saved.days;
       costsStage = saved.stage;
+      costsSort = saved.sort;
       syncCostFilters();
     }
     paused = false;
@@ -13140,6 +13348,13 @@
     else refreshBatches();
   });
   $("costs-refresh").addEventListener("click", () => refreshCosts());
+  for (const button of document.querySelectorAll("[data-cost-sort]")) {
+    button.addEventListener("click", () => {
+      costsSort = button.dataset.costSort;
+      saveMonitorFilters();
+      refreshCosts();
+    });
+  }
   for (const button of document.querySelectorAll("[data-cost-days]")) {
     button.addEventListener("click", () => {
       costsDays = Number(button.dataset.costDays);
