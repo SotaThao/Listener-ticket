@@ -21,7 +21,7 @@ import unicodedata
 import warnings
 from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from heapq import merge
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1571,7 +1571,7 @@ def _agent_logs(source):
             yield stage, source.agents / f"{stage}-usage.jsonl"
 
 
-def _load_usage(path, cutoff, stage="gd2", project=None, missing=None, *, optional=False):
+def _load_usage(path, cutoff, stage="gd2", project=None, missing=None, *, optional=False, previous=None):
     """Keep readable sessions, signalling an incomplete log once per project and stage."""
     records = []
     incomplete = False
@@ -1582,6 +1582,7 @@ def _load_usage(path, cutoff, stage="gd2", project=None, missing=None, *, option
             for line in stream:
                 if not line.strip():
                     continue
+                before = False
                 try:
                     entry = json.loads(line)
                     if not isinstance(entry, dict):
@@ -1589,17 +1590,31 @@ def _load_usage(path, cutoff, stage="gd2", project=None, missing=None, *, option
                     ts = _timestamp(entry.get("ts"))
                     if ts is None or not math.isfinite(ts):
                         raise ValueError()
-                    if cutoff is not None and ts < cutoff:
-                        continue
+                    before = cutoff is not None and ts < cutoff
+                    if before:
+                        if previous is None:
+                            continue
+                        previous["covered"] |= ts <= previous["start"]
+                        if ts < previous["start"]:
+                            continue
                     if any(entry.get(key) is not None and not isinstance(entry[key], str)
                            for key in ("provider", "model", "ticket_ref", "ticket_key", "phase")):
                         raise ValueError()
                     counts = {key: int(entry.get(key) or 0) for key in ("model_calls", *_TOKENS)}
+                    if before:
+                        _add_period(previous, pricing_catalog.estimate_cost(
+                            entry.get("provider"), entry.get("model"), counts["tokens_in"], counts["tokens_out"],
+                            cache_hit=counts["cache_hit_tokens"], reasoning_tokens=counts["reasoning_tokens"],
+                            ts=ts, auth=entry.get("auth")))
+                        continue
                     latency = entry.get("latency_ms")
                     if latency is not None:
                         latency = int(latency)
                 except (ValueError, TypeError, OverflowError, RecursionError):
-                    incomplete = True
+                    if before:
+                        previous["damaged"] = True  # the period on the page is still complete
+                    else:
+                        incomplete = True
                     continue
                 state = str(entry.get("state") or "").upper()
                 if state != "FAILED" and entry.get("published") is True:
@@ -1655,9 +1670,9 @@ def _count_turn(row, turn, est):
             row[kind] += est["cost_usd"]
 
 
-def _close_tally(row):
+def _close_tally(row, *, precision=6):
     for name in _COSTS:
-        row[name] = round(row[name], 6)
+        row[name] = round(row[name], precision)
     row["cache_hit_rate"] = round(row["cache_hit_tokens"] / row["tokens_in"] * 100.0, 1) if row["tokens_in"] else 0.0
     priced = row["model_turns"] - row["unknown_model_turns"]
     row["avg_cost_usd"] = round(row["cost_usd"] / priced, 6) if priced else None
@@ -1674,7 +1689,7 @@ def _count_stage(row, stage, est):
         row[name] = row.get(name, 0) + delta
 
 
-def _close_stages(row, stages, supported):
+def _close_stages(row, stages, supported, *, precision=6):
     for stage in stages:
         unknown = row.setdefault(stage + "_unknown_model_turns", 0)
         priced = row.setdefault(stage + "_model_turns", 0) - unknown
@@ -1683,7 +1698,7 @@ def _close_stages(row, stages, supported):
                 or (stage in row.get("missing_stages", ()) and name not in row)):
             row[name] = None
         else:
-            row[name] = round(row.get(name, 0.0), 6)
+            row[name] = round(row.get(name, 0.0), precision)
 
 
 def _known_sum(rows, field):
@@ -1727,11 +1742,93 @@ def _missing_data(sources):
     return {"missing": list(dict.fromkeys(item["project_name"] for item in sources)), "missing_sources": sources}
 
 
+def _add_period(period, estimate):
+    period["turns"] += 1
+    if estimate["cost_usd"] is None:
+        period["unknown"] += 1
+    else:
+        period["total"] += estimate["cost_usd"]
+
+
+def _comparison(total, unknown, previous, covered, missing=False):
+    if missing:
+        return {"reason": "missing_source"}
+    if unknown or previous["unknown"]:
+        return {"reason": "unpriced"}
+    if not covered:
+        return {"reason": "short_history"}
+    before = round(previous["total"], 8)
+    if not before:
+        return {"reason": "zero_previous"}
+    delta = round(total - before, 8)
+    return dict(previous=before, delta=delta, percent=round(100 * delta / before, 1))
+
+
+def _previous_runs(source, db, found, project, cutoff, previous):
+    """Only pricing inputs, never message lookups, ticket resolution or lists of past turns."""
+    if not _columns(db, "classification_runs") or (project and source.project is not None and source != project):
+        return
+
+    def visible(chat):
+        return not project or admin_sources.owner(found, source, chat) == project
+
+    if not previous["covered"]:
+        history = db.execute("SELECT DISTINCT chat_id FROM classification_runs WHERE created_at <= ?", (previous["start"],))
+        previous["covered"] = any(visible(row[0]) for row in history)
+    for provider, model, tin, tout, cache, reasoning, ts, auth, chat in db.execute(
+            f"SELECT {_cost_columns(db)}, chat_id FROM classification_runs WHERE created_at >= ? AND created_at < ?",
+            (previous["start"], cutoff)):
+        if visible(chat):
+            _add_period(previous, pricing_catalog.estimate_cost(
+                provider, model, tin, tout, cache_hit=cache, reasoning_tokens=reasoning, ts=ts, auth=auth))
+
+
+def _cost_bars(days, start, now):
+    """Calendar boundaries in Vietnam, clipped to the rolling window at both ends."""
+    unit = "hour" if days == 1 else "month" if not days and now - start >= 45 * 86400 else "day"
+    edge = datetime.fromtimestamp(start, price_settings.VN).replace(minute=0, second=0, microsecond=0)
+    if unit != "hour":
+        edge = edge.replace(hour=0)
+    if unit == "month":
+        edge = edge.replace(day=1)
+    bars = []
+    while edge.timestamp() <= now:
+        if unit == "month":
+            following = (edge + timedelta(days=32)).replace(day=1)
+        else:
+            following = edge + timedelta(hours=1 if unit == "hour" else 24)
+        bars.append(dict(start=max(start, edge.timestamp()), end=min(now, following.timestamp()),
+                         partial_start=start > edge.timestamp(), partial_end=now < following.timestamp(),
+                         turns=0, tickets={}))
+        edge = following
+    return dict(unit=unit, bars=bars)
+
+
+def _close_bars(bars, stages, unavailable, by_ticket):
+    gaps = {item.get("stage") for item in unavailable}
+    for bar in bars:
+        tickets = bar.pop("tickets")
+        bar["top_ticket"] = None
+        if tickets:
+            key = max(tickets, key=tickets.get)
+            ticket = by_ticket[key]
+            bar["top_ticket"] = dict(project_id=ticket["project_id"], project_name=ticket["project_name"],
+                                     ticket_label=ticket["ticket_label"], cost_usd=round(tickets[key], 8))
+        # Keep the estimate's precision. Rounding every bar to six places loses small turns.
+        _close_stages(bar, (*stages, "total"), stages, precision=8)
+        for stage in stages:
+            if (stage in gaps or None in gaps) and not bar[stage + "_model_turns"]:
+                bar[stage + "_cost_usd"] = None
+        if unavailable and not bar["turns"]:
+            bar["total_cost_usd"] = None
+
+
 def _costs(found, databases, query, now, missing=()):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=16)
     days = _bounded_int(params.get("days", ["7"])[0], minimum=0, maximum=3650)
     stage_filter = params.get("stage", ["all"])[0].strip().lower()
-    if stage_filter not in ("all", *pricing_catalog.STAGE_LABELS):
+    order = params.get("sort", ["cost"])[0]
+    if stage_filter not in ("all", *pricing_catalog.STAGE_LABELS) or order not in ("cost", "latest"):
         raise ValueError()
     stages = tuple(pricing_catalog.STAGE_LABELS) if stage_filter == "all" else (stage_filter,)
     limit = _bounded_int(params.get("limit", [str(COST_RECENT_LIMIT)])[0], minimum=1, maximum=COST_RECENT_MAX)
@@ -1748,15 +1845,26 @@ def _costs(found, databases, query, now, missing=()):
     unavailable = [item for item in missing if not item.get("stage") or
                    (item["stage"] in stages and (not project or affects(item, project)))]
 
+    previous = None
+    if days:
+        previous = dict(start=now - 2 * days * 86400, covered=False, damaged=False, total=0., turns=0, unknown=0)
+        if "gd1" in stages:
+            for source, db in databases:
+                _previous_runs(source, db, found, project, cutoff, previous)
     turns = [turn for source, db in databases for turn in _source_turns(source, db, found, cutoff, stages)
-             if project is None or turn["project"] == project.project]
+             if turn["ts"] <= now and (project is None or turn["project"] == project.project)]
     # Agent journals can still be read when the project's GĐ1 database is busy.
     for source in selected:
         for stage, path in _agent_logs(source):
             if stage in stages:
                 turns += [dict(turn, project=source.project, ticket=_project_ticket(source, turn["ticket_ref"]))
-                          for turn in _load_usage(path, cutoff, stage, source, unavailable)]
+                          for turn in _load_usage(path, cutoff, stage, source, unavailable, previous=previous)
+                          if turn["ts"] <= now]
     turns.sort(key=lambda turn: (turn["ts"], turn["run_id"] or 0), reverse=True)
+    start = cutoff if days else turns[-1]["ts"] if turns else now
+    trend = _cost_bars(days, start, now)
+    bars = reversed(trend["bars"])
+    bar = next(bars)
 
     total = _tally()
     by_stage = {stage: _tally(stage=stage, stage_label=pricing_catalog.STAGE_LABELS[stage]) for stage in stages}
@@ -1773,15 +1881,26 @@ def _costs(found, databases, query, now, missing=()):
         t_key, t_label, t_url = turn["ticket"]
         place = dict(projects[turn["project"]].identity(), project=turn["project"])
 
-        prow = by_project.setdefault(turn["project"], _tally(
-            **place, repo=projects[turn["project"]].repo))
+        while turn["ts"] < bar["start"]:
+            bar = next(bars)
+        bar["turns"] += 1
+        _count_stage(bar, stage, est)
+        _count_stage(bar, "total", est)
+        if turn["project"] not in by_project:
+            by_project[turn["project"]] = _tally(**place, repo=projects[turn["project"]].repo)
+        prow = by_project[turn["project"]]
         _count_stage(prow, stage, est)
-        act = by_activity.setdefault(act_key, _tally(activity_key=act_key, activity_label=act_label, stage=stage))
+        if act_key not in by_activity:
+            by_activity[act_key] = _tally(activity_key=act_key, activity_label=act_label, stage=stage)
+        act = by_activity[act_key]
         for row in (total, by_stage[stage], prow, act):
             _count_turn(row, turn, est)
 
         if t_label:
             ticket_id = (turn["project"], t_key)
+            if t_key and cost is not None and re.fullmatch(r"#[1-9]\d*", t_label):
+                tickets = bar["tickets"]
+                tickets[ticket_id] = tickets.get(ticket_id, 0.) + cost
             trow = by_ticket.get(ticket_id)
             if trow is None:
                 trow = by_ticket[ticket_id] = {
@@ -1848,7 +1967,7 @@ def _costs(found, databases, query, now, missing=()):
         return sorted(map(_close_tally, rows.values()), key=lambda row: (row["cost_usd"] or 0, row["turns"]), reverse=True)
 
     total["partial"] = bool(unavailable)
-    _close_tally(total)
+    _close_tally(total, precision=8)
     for row in by_stage.values():
         row["partial"] = any(item.get("stage") == row["stage"] for item in unavailable)
     for source in selected:
@@ -1858,16 +1977,25 @@ def _costs(found, databases, query, now, missing=()):
             row.update(missing_stages=gaps, partial=True)
     for row in by_project.values():
         _close_stages(row, pricing_catalog.STAGE_LABELS, projects[row["project"]].stages)
-    ticket_rows = sorted(by_ticket.values(), key=lambda row: (row["latest_ts"], row["total_cost_usd"]), reverse=True)
+    _close_bars(trend["bars"], stages, unavailable, by_ticket)
+    ticket_rows = list(by_ticket.values())
     for row in ticket_rows:
-        _close_stages(row, (*pricing_catalog.STAGE_LABELS, "total"), projects[row["project"]].stages)
+        _close_stages(row, (*pricing_catalog.STAGE_LABELS, "total"), projects[row["project"]].stages, precision=8)
         row["unknown_model_turns"] = row["total_unknown_model_turns"]
         for field in ("api_cost_usd", "oauth_equivalent_usd"):
             row[field] = round(row[field], 6) if row["total_cost_usd"] is not None else None
+    if order == "latest":
+        ticket_rows.sort(key=lambda row: row["latest_ts"], reverse=True)
+    else:
+        ticket_rows.sort(key=lambda row: (row["total_cost_usd"] is not None, row["total_cost_usd"], row["latest_ts"]),
+                         reverse=True)
     linked = [row for row in ticket_rows if row["ticket_key"] is not None]
     ticket_cost = _known_sum(linked, "total_cost_usd")
     return {
         **_missing_data(unavailable),
+        "trend": trend,
+        "comparison": _comparison(total["cost_usd"], total["unknown_model_turns"], previous,
+                                  previous["covered"], unavailable or previous["damaged"]) if days else None,
         "summary": {
             "days": days, "stage": stage_filter, "partial": total["partial"],
             "unclassified_turns": total.get("unclassified_turns", 0),
@@ -1901,6 +2029,7 @@ def _overview_usage(found, selected, now, settings):
     cutoff = now - 2 * week
     catalog = settings.catalog()
     periods = [dict(total=0., unknown=0, turns=0) for _ in range(2)]
+    covered = False
     used, unpriced = set(), {}
 
     def remember(name, ts, missing_rate):
@@ -1914,21 +2043,18 @@ def _overview_usage(found, selected, now, settings):
             unpriced[name] = min(ts, unpriced.get(name, ts))
 
     def count(turn):
+        nonlocal covered
         ts = turn["ts"]
         if ts > now:
             return
+        covered |= ts <= cutoff
         estimate = price_settings.estimate(turn, catalog)
         if estimate["billing_mode"] != "zero" or turn["model_calls"]:
             name = estimate["pricing_model"] or pricing_catalog.normalize_model(turn["model"], turn["provider"])
             remember(name, ts, estimate["cost_usd"] is None)
         if ts < cutoff:
             return
-        period = periods[int(ts < now - week)]
-        period["turns"] += 1
-        if estimate["cost_usd"] is None:
-            period["unknown"] += 1
-        else:
-            period["total"] += estimate["cost_usd"]
+        _add_period(periods[int(ts < now - week)], estimate)
 
     # Groups transferred to a project keep their original history in the main database.
     sources = [found[0], *(s for s in selected if s.project is not None)]
@@ -1941,6 +2067,10 @@ def _overview_usage(found, selected, now, settings):
 
             def visible(chat):
                 return source.project is not None or len(found) == len(selected) or admin_sources.owner(found, source, chat) in selected
+
+            if not covered:
+                history = db.execute("SELECT DISTINCT chat_id FROM classification_runs WHERE created_at < ?", (cutoff,))
+                covered = any(visible(row[0]) for row in history)
 
             # Old runs matter for missing rates, but only one timestamp per model and chat is needed.
             old = """SELECT chat_id, provider, model, MIN(created_at),
@@ -1963,8 +2093,9 @@ def _overview_usage(found, selected, now, settings):
     if missing:
         raise ValueError()
     for period in periods:
-        period["total"] = None if period["unknown"] else round(period["total"], 6)
-    return dict(current=periods[0], previous=periods[1]), used, unpriced
+        period["total"] = None if period["unknown"] else round(period["total"], 8)
+    comparison = _comparison(periods[0]["total"], periods[0]["unknown"], periods[1], covered)
+    return dict(current=periods[0], previous=periods[1], comparison=comparison), used, unpriced
 
 
 def _overview_last_message(found, selected):
@@ -4110,7 +4241,11 @@ class _Handler(BaseHTTPRequestHandler):
                 args.clear()
 
     def do_GET(self):
-        with pricing_catalog.request_catalog(lambda: price_admin.available(self)[0].catalog()):
+        def load_catalog():
+            settings, self._prices_available = price_admin.available(self)
+            return settings.catalog()
+
+        with pricing_catalog.request_catalog(load_catalog):
             self._get_page()
 
     def _get_page(self):
@@ -4272,6 +4407,8 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 with self._databases() as (found, databases, missing):
                     value = _costs(found, databases, self.path.partition("?")[2], self.server.clock(), missing)
+                if value["comparison"] and not self._prices_available:
+                    value["comparison"] = {"reason": "missing_source"}
                 value["can_manage_prices"] = self.server.sessions.price_owner(self._sid())
                 for name in price_admin.selected_models(self) if value["can_manage_prices"] else ():
                     if not pricing_catalog.current().at(name, self.server.clock()):

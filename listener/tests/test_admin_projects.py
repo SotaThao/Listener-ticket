@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 
 from tg_triage import admin, admin_sources
@@ -213,6 +214,10 @@ class AdminProjectTests(service.AdminServiceTests):
             self.assertEqual(row["unknown_model_turns"], 1, key)
             self.assertIsNone(row["total_cost_usd" if key == "by_ticket" else "cost_usd"], key)
         self.assertIsNone(data["summary"]["avg_cost_per_model_turn"])
+        bar = data["trend"]["bars"][-1]
+        self.assertIsNone(bar["total_cost_usd"])
+        self.assertIsNone(bar["gd1_cost_usd"])
+        self.assertEqual(bar["total_unknown_model_turns"], 1)
         self.usage(self.nexora_usage, ticket_ref="own/Nexora#12")
         data = self.read("/api/costs?project=legacy")
         self.assertEqual(data["summary"]["unknown_model_turns"], 1)
@@ -406,6 +411,107 @@ class AdminProjectTests(service.AdminServiceTests):
         self.nexora_usage.write_text("invalid")
         self.assertIsNone(self.read("/api/overview")["costs"])
         self.assertEqual(self.read(f"/api/overview?project={PROJECT}")["costs"]["current"]["turns"], 4)
+
+    def test_cost_bars_follow_vietnam_midnight_and_rolling_edges(self):
+        midnight = datetime.fromisoformat("2026-12-27T00:00:00+07:00").timestamp()
+        self.now = midnight + 10 * 3600 + 43 * 60
+        tokens = dict(provider="codex", model="gpt-6.3-astra", tokens_in=1000, model_calls=1)
+        for ts in (self.now - 7 * 86400, midnight - 60, midnight + 60, self.now + 1):
+            self.run_in(self.other, created_at=ts, chat_id=GROUP, ticket_ref="#42", **tokens)
+        self.usage(self.agents / "gd2-usage.jsonl", ts=midnight + 60, ticket_ref=REPO + "#42")
+        self.usage(self.agents / "gd3-usage.jsonl", ts=midnight + 60, ticket_ref=REPO + "#43")
+        self.add_run(**tokens)
+        path = f"/api/costs?project={PROJECT}"
+        data = self.read(path)
+        bars = data["trend"]["bars"]
+        self.assertEqual([b["turns"] for b in bars], [1, 0, 0, 0, 0, 0, 1, 3])
+        self.assertEqual((bars[0]["start"], bars[-1]["start"], bars[-1]["end"]),
+                         (self.now - 7 * 86400, midnight, self.now))
+        self.assertTrue(bars[0]["partial_start"] and bars[-1]["partial_end"])
+        self.assertAlmostEqual(sum(b["total_cost_usd"] for b in bars), data["summary"]["total_cost_usd"])
+        for bar in bars:
+            self.assertAlmostEqual(sum(bar[s + "_cost_usd"] for s in ("gd1", "gd2", "gd3")), bar["total_cost_usd"])
+        top = bars[-1]["top_ticket"]
+        self.assertEqual((top["ticket_label"], top["project_id"], top["cost_usd"]), ("#42", str(PROJECT), .02))
+        hourly = self.read(path + "&days=1&stage=gd1")["trend"]
+        self.assertEqual((hourly["unit"], len(hourly["bars"])), ("hour", 25))
+        self.assertEqual([b["start"] for b in hourly["bars"] if b["turns"]], [midnight - 3600, midnight])
+        history = self.read(path + "&days=0")
+        self.assertIsNone(history["comparison"])
+        self.assertEqual(history["trend"]["unit"], "day")
+        self.add_run(chat_id=GROUP, created_at=midnight - 90 * 86400, **tokens)
+        monthly = self.read(path + "&days=0")["trend"]
+        self.assertEqual(monthly["unit"], "month")
+        self.assertEqual([b["turns"] for b in monthly["bars"]], [1, 0, 0, 5])
+
+    def test_cost_comparison_matches_overview_and_excludes_incomplete_windows(self):
+        self.enterContext(patch.object(admin.price_admin, "available", return_value=(admin.price_settings.Settings(), True)))
+        week = 7 * 86400
+        path = "/api/costs?project=legacy"
+        tokens = dict(provider="codex", model="gpt-6.3-astra", tokens_in=1000, model_calls=1)
+        self.nexora_usage.touch()
+
+        def compare():
+            result = self.read(path)["comparison"]
+            self.assertEqual(result, self.read("/api/overview?project=legacy")["costs"]["comparison"])
+            return result
+
+        self.add_run(created_at=self.now - week, **tokens)
+        self.assertEqual(compare(), {"reason": "short_history"})
+        self.add_run(created_at=self.now - 2 * week + 1)
+        self.assertEqual(compare(), {"reason": "short_history"})
+        self.add_run(created_at=self.now - 2 * week)
+        self.assertEqual(compare(), {"reason": "zero_previous"})
+        self.usage(self.nexora_usage, ts=self.now - week - 1)
+        self.add_run(**tokens)
+        self.assertEqual(compare(), dict(previous=.012, delta=.004, percent=33.3))
+        with patch.object(admin.price_admin, "available", return_value=(admin.price_settings.Settings(), False)):
+            self.assertEqual(self.read(path)["comparison"], {"reason": "missing_source"})
+        self.usage(self.nexora_usage, ts=self.now - week - 1, model="no-rate")
+        self.assertEqual(compare(), {"reason": "unpriced"})
+        self.nexora_usage.write_text("broken")
+        self.assertEqual(self.read(path)["comparison"], {"reason": "missing_source"})
+        self.nexora_usage.write_text("")
+        self.usage(self.nexora_usage, ts=self.now - week - 1, model=7)
+        data = self.read(path)
+        self.assertEqual((data["comparison"], data["summary"]["partial"]), ({"reason": "missing_source"}, False))
+        self.nexora_usage.write_text("")
+        self.add_run(model="no-rate", tokens_in=5)
+        self.assertEqual(compare(), {"reason": "unpriced"})
+        self.assertEqual(self.read(path)["trend"]["bars"][-1]["total_unknown_model_turns"], 1)
+
+    def test_comparison_prices_each_window_at_the_turn_time_without_resolving_old_tickets(self):
+        week = 7 * 86400
+        settings = admin.price_settings.Settings()
+        catalog = admin.pricing_catalog.Catalog([
+            dict(model="timed", platform="openai", label="test", prices=[rate, 0, 0], start=ts, fill=False)
+            for ts, rate in ((self.now - 2 * week, .75), (self.now - week, .25))
+        ])
+        self.enterContext(patch.object(settings, "catalog", return_value=catalog))
+        self.enterContext(patch.object(admin.price_admin, "available", return_value=(settings, True)))
+        for age in (2 * week, week, 0):
+            self.add_run(created_at=self.now - age, model="timed", tokens_in=1, ticket_ref="#12")
+        with patch.object(admin, "_project_ticket", wraps=admin._project_ticket) as resolve:
+            data = self.read("/api/costs?project=legacy&stage=gd1")
+        self.assertEqual(resolve.call_count, 2)
+        self.assertAlmostEqual(sum(b["total_cost_usd"] for b in data["trend"]["bars"]), .0000005, places=9)
+        self.assertEqual(data["summary"]["total_cost_usd"], .0000005)
+        self.assertEqual(data["comparison"], dict(previous=.00000075, delta=-.00000025, percent=-33.3))
+
+    def test_ticket_sort_precedes_limit_and_distinguishes_unpriced_from_free(self):
+        path = "/api/costs?stage=gd1"
+        self.add_run(created_at=self.now - 200, ticket_ref="#1", model="gpt-6.3-astra", tokens_in=1000000)
+        for number in range(2, 105):
+            self.add_run(created_at=self.now - 105 + number, ticket_ref=f"#{number}")
+        self.add_run(ticket_ref="#105", model="unknown", tokens_in=100)
+        rows = self.read(path)["by_ticket"]
+        self.assertEqual((len(rows), rows[0]["ticket_label"]), (100, "#1"))
+        self.assertNotIn("#105", [row["ticket_label"] for row in rows])
+        rows = self.read(path + "&sort=latest")["by_ticket"]
+        self.assertEqual((rows[0]["ticket_label"], rows[0]["unknown_model_turns"]), ("#105", 1))
+        self.assertIsNone(rows[0]["total_cost_usd"])
+        self.assertNotIn("#1", [row["ticket_label"] for row in rows])
+        self.read(path + "&sort=other", 400)
 
     def test_costs_of_three_stages_and_every_project(self):
         tokens = dict(provider="codex", model="gpt-6.3-astra", tokens_in=1000, tokens_out=100, model_calls=1)

@@ -140,7 +140,7 @@ window.fetch = async (path, options = {}) => {
     .map((p,i) => p.owner_decisions ? {...p, reports:items, progress:[], delivery:{configured:false}}
       : {...p, progress:[{number:36,status:"running",updated_at:startNow-30}]}),
     bot:"running", last_message:startNow-132, stages:{legacy:{gd2:true}, "1498903305":{gd2:true,gd3:false}},
-    costs:{current:{total:66.8,unknown:0},previous:{total:72.4,unknown:0}},
+    costs:{current:{total:66.8,unknown:0},previous:{total:72.4,unknown:0},comparison:{delta:-5.6,percent:-7.7}},
     prices:{unpriced:{},proposals:["gpt-6.3-astra"],checked:startNow-1800},
     quota:{lowest:{name:"Codex · Nhóm QA",left:18,resets:startNow+7200},failed:[]},
     keys:[{name:"gh-token",label:"GitHub",days:8,expires:new Date((startNow+8*86400)*1000).toISOString().slice(0,10)}],
@@ -1696,13 +1696,19 @@ async function until(check, why) {
     expect($("nav-agent-count").textContent==="2" && document.title.startsWith("(2)"), "count " + document.title);
     expect(!startReads.some(([path,method])=>method!=="GET" || path.includes("/agent-reports") || path.includes("secrets")), "duplicate reads");
     expect($("overview-dashboard").scrollWidth <= innerWidth, "overflow");
-    expect([...$("overview-summary").children].map(tile=>tile.hash).join()==="#messages,#costs,#secrets/models", "tiles open their page");
+    const summary = $("overview-summary");
+    expect([...summary.querySelectorAll("a")].map(link=>link.hash).join()==="#messages,#costs,#secrets/models", "tiles open their page");
+    const change = summary.querySelector(".cost-comparison");
+    expect(change.textContent==="↓ 7,7% ($5.60)" && !change.closest("a"), "separate comparison");
+    change.click();
+    expect(location.hash==="#overview" && summary.querySelector(":popover-open").textContent.includes("7 ngày"), "comparison stays on overview");
+    change.click();
     tasksCount=10; failedParts=["costs","quota"]; $("overview-refresh").click();
     await until(()=>rows().length===8 && $("overview-more"),"cap");
     expect(!$("overview-tasks").querySelector(".read-stale"), "only a part that could not be read is dim");
     expect(rows()[1].querySelector("a").hash.endsWith("/56"),"oldest first");
     expect($("overview-status").querySelectorAll("button").length===1 && $("overview-summary").querySelectorAll(".read-stale").length===2, "shared retry");
-    expect($("overview-summary").textContent.includes("66.80"),"kept costs");
+    expect(summary.textContent.includes("66.80") && !summary.querySelector(".cost-comparison").textContent.includes("%"),"kept total only");
     $("overview-more").click(); expect(rows().length===12, "expand");
     failedParts=[]; $("overview-status").querySelector("button").click();
     await until(()=>$("overview-status").hidden && !$("overview-summary").querySelector(".read-stale"),"recovered");
@@ -1800,6 +1806,143 @@ window.fetch = async (path, options) => {
         for role in ("reviewer", "viewer"):
             with self.subTest(role=role):
                 self.assertEqual(self.headless_title(390, mock.replace("ROLE", role), flow, "overview"), "PERSONAL_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_cost_comparison_fits_and_explains_the_selected_period(self):
+        mock = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const readCosts = window.fetch, sample = costsOf(null, "all");
+sample.comparison = {delta:16.39, percent:27.9};
+Object.assign(sample.summary, {total_cost_usd:75.19, oauth_equivalent_usd:75.19});
+window.fetch = async (path, options) => path.startsWith("/api/costs?")
+  ? new Response(JSON.stringify(sample)) : readCosts(path, options);
+"""
+        flow = MONITOR_FLOW + r"""
+    const button = () => first("#costs-kpis .cost-comparison");
+    const sub = () => first("#costs-kpis .batch-note");
+    const oneLine = node => node.offsetHeight <= parseFloat(getComputedStyle(node).lineHeight) + 1;
+    const check = (short, period, reason) => {
+      const node = button(), full = node.getAttribute("aria-label");
+      expect(oneLine(node) && node.textContent===short, "compact " + short);
+      expect(full.includes(period) && full.includes(reason), "explanation " + full);
+      node.click();
+      expect(first("#costs-kpis :popover-open")?.textContent===full, "visible explanation");
+      node.click();
+    };
+    const select = async (days, comparison) => {
+      sample.comparison = comparison;
+      const old = sub();
+      first('[data-cost-days="' + days + '"]').click();
+      await until(()=>!old.isConnected && sub(), "period " + days);
+    };
+    await until(button, "comparison");
+    check("↑ 27,9% ($16.39)", "7 ngày", "$16.39");
+    expect(oneLine(sub()) && sub().textContent.includes("$75.19") && !sub().textContent.includes("$0"), "conversion only");
+    const cards = [...$("costs-kpis").children];
+    expect(cards.every(card=>card.offsetHeight===cards.find(other=>other.offsetTop===card.offsetTop).offsetHeight), "even rows");
+    Object.assign(sample.summary, {api_cost_usd:75.19, oauth_equivalent_usd:0});
+    await select(1, {delta:-1.3, percent:-10.5});
+    check("↓ 10,5% ($1.30)", "24 giờ", "$1.30");
+    expect(oneLine(sub()) && sub().textContent.includes("$75.19") && !sub().textContent.includes("$0"), "direct only");
+    Object.assign(sample.summary, {api_cost_usd:5, oauth_equivalent_usd:70.19});
+    await select(30, {delta:0, percent:0});
+    check("Không đổi", "30 ngày", "không đổi");
+    expect(sub().textContent.includes("$5.00") && sub().textContent.includes("$70.19"), "both costs");
+    await select(7, {reason:"zero_previous"});
+    check("Kỳ trước $0", "7 ngày", "$0");
+    for (const [reason, detail] of [["short_history","lịch sử"], ["missing_source","dữ liệu"], ["unpriced","chưa có giá"]]) {
+      await select(7, {reason});
+      check("Chưa so sánh được", "7 ngày", detail);
+    }
+    await select(0, null);
+    expect(!button(), "no comparison across all history");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        for width in (390, 1366):
+            with self.subTest(width=width):
+                self.assertEqual(self.headless_title(width, mock, flow, "costs"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_cost_trend_keyboard_ticket_table_and_phone_width(self):
+        mock = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const normal = window.fetch;
+window.fetch = async (path, options) => {
+  if (!path.startsWith("/api/costs?")) return normal(path, options);
+  const data = costsOf(null, "all");
+  const start = Date.parse("2026-11-27T00:00:00+07:00") / 1000;
+  data.trend = {unit:"day", bars:Array.from({length:31}, (_,i) => ({
+    start:start+i*86400, end:start+i*86400+(i===30 ? 38580 : 86400), partial_end:i===30,
+    turns:3, total_cost_usd:6, gd1_cost_usd:1, gd2_cost_usd:2, gd3_cost_usd:3,
+    total_unknown_model_turns:i===29 ? 1 : 0, top_ticket:{...inShop,ticket_label:"#"+(100+i),cost_usd:5}
+  }))};
+  data.summary.unknown_model_turns=1;
+  data.comparison={reason:"unpriced"};
+  Object.assign(data.by_ticket[0], {unknown_model_turns:1, gd2_turns:5, gd2_unknown_model_turns:1});
+  Object.assign(data.by_ticket[1], {unknown_model_turns:2, total_cost_usd:null,
+    gd1_cost_usd:null, gd1_unknown_model_turns:1, gd2_cost_usd:null, gd2_unknown_model_turns:1});
+  Object.assign(data.recent_turns[0], {stage:"gd1", run_id:41, final_state:"HOLD", activity_label:"GĐ1 · Trích xuất (Trợ lý)"});
+  return new Response(JSON.stringify(data));
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    first('[data-cost-days="30"]').click();
+    await until(()=>first(".trend-bar"), "trend");
+    const bars = [...document.querySelectorAll(".trend-bar")];
+    const cards = [...$("costs-kpis").children];
+    expect(new Set(cards.map(card=>card.offsetLeft)).size === (innerWidth < 1024 ? 2 : 4), "KPI columns");
+    expect(cards.every(card=>card.scrollWidth<=card.clientWidth), "KPI overflow");
+    const rect = node => node.getBoundingClientRect();
+    const middle = box => box.top + box.height/2;
+    const aligned = (...boxes) => boxes.every(b=>b.height>0 && Math.abs(middle(b)-middle(boxes[0]))<=1);
+    const rows = $("costs-ticket-rows").rows;
+    const [num, hub] = [...rows[0].querySelectorAll(".ticket-links a")].map(rect);
+    const tag = rect(rows[0].querySelector(".proj-tag")), date = rect(rows[0].querySelector(".batch-note"));
+    expect(aligned(tag, num, hub), "ticket links and project");
+    expect(hub.left>num.right && Math.abs((hub.left-num.right)-(tag.left-hub.right))<=1, "equal gaps");
+    if (innerWidth<768) expect([num,hub].every(b=>b.width>=44 && b.height>=44), "phone link targets");
+    const next = rect(rows[1].querySelector(".ticket-links a"));
+    expect(date.top>=num.bottom-1 && date.top-num.bottom<next.top-date.bottom, "date stays with ticket");
+    const oneLine = node => rect(node).height <= parseFloat(getComputedStyle(node).lineHeight)+1;
+    const wrap = $("costs-ticket-table").parentElement;
+    expect(wrap.scrollWidth<=wrap.clientWidth+1, "ticket table width " + wrap.scrollWidth + "/" + wrap.clientWidth);
+    expect(oneLine(rows[0].querySelector(".ticket-date")), "date and run fit");
+    for (const cell of [rows[0].cells[2], rows[0].cells[5]]) {
+      const price = cell.querySelector(".ticket-amount"), note = cell.querySelector(".ticket-cost-note");
+      expect(oneLine(price) && oneLine(note) && rect(note).top>=rect(price).bottom-1, "separate missing price note");
+      expect(price.textContent.includes("$") && !price.textContent.endsWith("·") && note.textContent.startsWith("1 "), "price and count");
+    }
+    expect(!rows[1].cells[5].textContent.includes("$") && !rows[1].querySelector(".ticket-cost-note"), "no invented price");
+    if (innerWidth===768) {
+      const [ticket, gd1, gd2, gd3, tokens, total] = [...rows[0].cells].map(rect);
+      expect(ticket.top===tokens.top && tokens.top===total.top && gd1.top>ticket.top &&
+        gd1.top===gd2.top && gd2.top===gd3.top, "ticket summary above stage amounts");
+    }
+    const turn = $("costs-turns-rows").rows[0];
+    expect(aligned(rect(turn.querySelector(".proj-tag")), rect(turn.querySelector('a[href^="#messages"]'))), "activity and project");
+    expect(aligned(rect(turn.querySelector(".badge")), ...[...turn.querySelectorAll(".ticket-links a")].map(rect)), "status and ticket");
+    expect(bars.length===31 && bars.every(b=>b.querySelectorAll("rect").length===3), "stacks");
+    const table=first("#costs-trend table");
+    expect(table.tBodies[0].rows.length===31 && table.rows[31].cells[0].textContent.includes("10:43"), "Vietnam time");
+    expect($("costs-trend").scrollWidth <= $("costs-trend").clientWidth && bars.every(b=>b.getBoundingClientRect().right<=innerWidth), "overflow");
+    const labels = [...document.querySelectorAll(".trend-label")].filter(e=>e.offsetWidth).map(e=>e.getBoundingClientRect());
+    expect(labels.length>=3 && labels.every((r,i)=>!i || r.left >= labels[i-1].right), "labels");
+    bars[30].focus();
+    bars[30].dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft"}));
+    expect(document.activeElement===bars[29] && bars[29].querySelector(".trend-star"), "focus and missing price");
+    expect(first(".trend-detail a").hash==="#agent-reports/"+shop+"/129", "ticket link");
+    bars[0].click();
+    expect(first(".trend-detail a").hash==="#agent-reports/"+shop+"/100", "first column");
+    $("costs-refresh").click();
+    await until(()=>!bars[0].isConnected && first(".trend-bar"), "refresh");
+    expect(first('.trend-bar[aria-pressed="true"]')===first(".trend-bar"), "kept column");
+    document.title="FLOW_PASS";
+  } catch (error) { document.title="FLOW_FAIL "+error.message; }
+})();
+"""
+        for width in (390, 768, 979, 1075, 1200, 1252, 1366):
+            with self.subTest(width=width):
+                self.assertEqual(self.headless_title(width, mock, flow, "costs"), "FLOW_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
     def test_costs_partial_refresh_keeps_totals_and_only_dims_incomplete_project(self):
@@ -2199,6 +2342,7 @@ const reloaded = performance.getEntriesByType("navigation")[0]?.type === "reload
       choose(String(shop));
       first('[data-cost-days="30"]').click();
       first('[data-cost-stage="gd2"]').click();
+      first('[data-cost-sort="latest"]').click();
       await until(() => $("costs-stage-rows").rows.length === 1 && $("costs-status").textContent.includes("30 ngày"), "saved filters");
       location.reload();
       return;
@@ -2210,6 +2354,7 @@ const reloaded = performance.getEntriesByType("navigation")[0]?.type === "reload
       first('[data-cost-days="30"]').getAttribute("aria-pressed") === "true", "restored controls");
     const query = new URL(called.find(path => path.startsWith("/api/costs?")), "http://admin.test").searchParams;
     expect(query.get("project") === String(shop) && query.get("days") === "30" && query.get("stage") === "gd2", "restored before fetching");
+    expect(query.get("sort") === "latest" && first('[data-cost-sort="latest"]').getAttribute("aria-pressed")==="true", "saved ticket order");
     document.title = "FLOW_PASS";
   } catch (error) { document.title = "FLOW_FAIL " + error.message; }
 })();

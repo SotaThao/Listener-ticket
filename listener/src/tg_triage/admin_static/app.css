@@ -2246,18 +2246,28 @@ div.batch-message:hover {
   background: transparent;
 }
 
+.ticket-line,
 .ticket-links {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-3);
-  flex-wrap: wrap;
+  vertical-align: middle;
+  max-width: 100%;
+  gap: var(--sp-1) var(--sp-2);
 }
 
-.ticket-links a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  min-width: 44px;
+.ticket-line > .proj-tag { flex: none; max-width: 45%; }
+.ticket-links a { flex: none; }
+.message-line.ticket-line { display: flex; flex-wrap: wrap; }
+@media (max-width: 767px), (pointer: coarse) {
+  .ticket-links a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  /* Keep the spare touch area before a short ticket number, outside the gap. */
+  .ticket-links a:has(+ a) { justify-content: flex-end; }
 }
 
 #batch-messages > li:last-child .batch-message {
@@ -5583,7 +5593,135 @@ body.is-login::before {
   font-weight: 600;
 }
 .costs-card-sub { margin-left: auto; font-size: var(--t-xs); font-weight: 400; color: var(--fg-muted); }
+.ticket-order { padding: var(--sp-3) var(--sp-4); }
+.cost-caption {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: var(--sp-2);
+}
+.cost-caption .batch-note, .cost-change { font-size: var(--t-xs); }
+.cost-change { width: fit-content; max-width: 100%; }
+.cost-comparison {
+  position: relative;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-weight: 500;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.cost-comparison::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  min-height: 44px;
+}
+.comparison-note {
+  max-width: min(22rem, 90vw);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--glass-menu);
+  color: var(--fg);
+  font-size: var(--t-sm);
+  border: 0;
+  border-radius: var(--r-sm);
+  box-shadow: var(--menu-shadow);
+}
+@supports (position-area: bottom) {
+  .comparison-note {
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin: var(--sp-3) 0;
+  }
+}
+#trend-content {
+  container-type: inline-size;
+  padding: var(--sp-3) var(--sp-4);
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+}
+#trend-content .gd1 { --stage-color: var(--s-run); }
+#trend-content .gd2 { --stage-color: var(--s-hold); }
+#trend-content .gd3 { --stage-color: var(--s-ready); }
+.trend-legend, .trend-legend span, .trend-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.trend-legend { gap: var(--sp-4); flex-wrap: wrap; }
+.trend-legend span[class]::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--stage-color);
+}
+.trend-plot {
+  position: relative;
+  margin: 26px 0 34px;
+  padding-inline-start: 5.5em;
+  font-size: var(--t-xs);
+  color: var(--fg-muted);
+}
+.trend-peak, .trend-half { position: absolute; left: 0; top: 0; transform: translateY(-50%); }
+.trend-half { top: 50%; }
+.trend-columns {
+  display: flex;
+  height: 164px;
+  border-block: 1px solid var(--border);
+  background: linear-gradient(var(--border), var(--border)) center / 100% 1px no-repeat;
+}
+.trend-bar {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.trend-bar[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 -3px var(--accent); color: var(--fg); }
+.trend-bar svg { display: block; width: 72%; max-width: 64px; height: 100%; margin: auto; border-radius: 4px 4px 0 0; }
+.trend-bar rect { fill: var(--stage-color); }
+.trend-label, .trend-star {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% + 6px);
+  white-space: nowrap;
+}
+.trend-bar:first-child .edge { left: 0; transform: none; }
+.trend-bar:last-child .edge { left: auto; right: 0; transform: none; }
+.trend-star { top: -20px; font-size: var(--t-md); font-weight: 700; color: var(--fg); }
+.trend-controls { padding-block-start: var(--sp-3); border-top: 1px solid var(--border); }
+.trend-controls .action-btn { min-width: 44px; min-height: 44px; padding: 0; font-size: var(--t-xl); }
+.trend-detail { display: grid; gap: var(--sp-1); flex: 1; min-width: 0; text-align: center; text-wrap: balance; }
+.trend-detail > span { color: var(--fg-muted); }
+.trend-detail strong { display: flex; flex-wrap: wrap; justify-content: center; column-gap: var(--sp-3); }
+.trend-detail .ticket-line { justify-content: center; flex-wrap: wrap; column-gap: var(--sp-1); }
+@container (max-width: 560px) {
+  .trend-label.secondary { display: none; }
+  .trend-bar:first-child .trend-label { left: 0; transform: none; }
+  .trend-bar:last-child .trend-label { left: auto; right: 0; transform: none; }
+  .trend-controls { align-items: flex-start; }
+  .trend-detail { font-size: var(--t-xs); }
+  .trend-columns { height: 132px; }
+}
 .costs-table .num-col { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.costs-table .num-col.unpriced { white-space: normal; text-wrap: balance; }
+.ticket-amount, .ticket-cost-note { display: block; }
+.ticket-date, .ticket-cost-note {
+  color: var(--fg-muted);
+  font-size: var(--t-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.ticket-date { white-space: nowrap; }
 #costs-project-rows td { vertical-align: middle; }
 .costs-table .cost-mono { font-size: var(--t-xs); }
 .cost-pill {
@@ -5615,6 +5753,15 @@ body.is-login::before {
 }
 @media (max-width: 767px) {
   .costs-kpis { grid-template-columns: 1fr; }
+  #costs-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+  #costs-kpis .cost-kpi {
+    padding: var(--sp-3);
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+  #costs-kpis .cost-kpi-label { text-transform: none; letter-spacing: normal; text-wrap: balance; }
+  #costs-kpis .cost-kpi-value { font-size: var(--t-xl); }
+  #costs-kpis .batch-note { font-size: var(--t-xs); text-wrap: pretty; }
   .costs-content { padding: var(--sp-3); }
 }
 
@@ -5640,7 +5787,9 @@ body.is-login::before {
 .overview-row + .overview-row, #overview-tasks footer { border-top: 1px solid var(--border); }
 .overview-row .agent-note { margin-top: var(--sp-1); }
 .overview-row .delivery-actions { margin-top: 0; }
-#overview-summary a { color: inherit; text-decoration: none; }
+#overview-summary a { display: grid; gap: var(--sp-1); color: inherit; text-decoration: none; }
+/* The card remains a link, except for the independent comparison disclosure. */
+#overview-summary a::before { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 #overview-summary a:hover .cost-kpi-value { color: var(--accent); }
 .overview-row .action-btn { max-width: 100%; white-space: normal; text-align: center; }
 .read-stale { opacity: .65; }
@@ -5650,12 +5799,21 @@ body.is-login::before {
 .costs-content { grid-template-columns: minmax(0, 1fr); }
 .costs-content > *, .cost-kpi > * { min-width: 0; overflow-wrap: anywhere; }
 .costs-card:has(td[colspan]) thead { display: none; }
+/* Six columns need room for a ticket and its date, three stages, tokens and a total. */
+.costs-table-wrap:has(> #costs-ticket-table) { container: cost-cards / inline-size; }
+@container cost-cards (58rem < width <= 64rem) {
+  #costs-ticket-table :is(th, td) { padding-inline: var(--sp-2); }
+}
 @media (max-width: 599.98px) {
   .overview-row { flex-wrap: wrap; gap: var(--sp-2); }
   .overview-row > div:first-child { flex: 1 0 100%; }
   .overview-row .delivery-actions { flex-wrap: wrap; }
   .overview-row .delivery-actions .action-btn { flex: auto; }
   #overview-dashboard .action-btn { min-height: 44px; }
+  .costs-filter-group { flex-wrap: wrap; }
+  .costs-table-wrap { container: cost-cards / inline-size; }
+}
+@container cost-cards (max-width: 58rem) {
   .costs-table, .costs-table :is(tbody, tfoot, tr, td) { display: block; min-width: 0; }
   .costs-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .costs-table tr { padding: var(--sp-2) var(--sp-3); }
@@ -5681,10 +5839,27 @@ body.is-login::before {
     text-align: left;
     font-size: var(--t-xs);
   }
-  .costs-table td > .cost-value { min-width: 0; }
-  .costs-table :is(.cost-pill, .proj-tag, button, a) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .costs-table td > .cost-value { min-width: 0; white-space: normal; }
+  .costs-table :is(.ticket-line, .ticket-links) { justify-content: flex-end; }
+  .costs-table :where(.cost-pill, .proj-tag, button, a) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .costs-table .cost-value > .batch-note { margin: 0; }
-  .costs-filter-group { flex-wrap: wrap; }
+  #costs-ticket-rows td[data-label] { grid-template-columns: fit-content(56%) minmax(0, 1fr); }
+  #costs-ticket-rows td[data-label]::before { white-space: normal; text-wrap: balance; }
+}
+@container cost-cards (36rem <= width <= 58rem) {
+  /* Keep the ticket, tokens and total together above the three stages. */
+  #costs-ticket-rows tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--sp-3);
+  }
+  #costs-ticket-rows td[data-label] { display: block; }
+  #costs-ticket-rows td[data-label]::before { display: block; text-align: inherit; }
+  #costs-ticket-rows td:is(:first-child, :nth-last-child(2), :last-child) { grid-row: 1; }
+  #costs-ticket-rows td:is(:first-child, :nth-child(2)) { text-align: left; }
+  #costs-ticket-rows td:is(:nth-child(3), :nth-last-child(2)) { text-align: center; }
+  #costs-ticket-rows td:first-child::before { display: none; }
+  #costs-ticket-rows td[colspan] { grid-column: 1 / -1; }
 }
 
 /* GĐ2 Live Progress, Animated Stepper, Proposals & Trace Rounds */
