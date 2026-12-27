@@ -347,9 +347,12 @@ class Connection:
         return self.client
 
     async def close(self):
-        for task in [*self.tasks, *self.side]:
-            task.cancel()
-        await asyncio.gather(*self.tasks, *self.side, return_exceptions=True)
+        # Before Python 3.12 `wait_for` loses a cancel that comes just when what it waits for is done, so once is not enough.
+        left = {*self.tasks, *self.side}
+        while left:
+            for task in left:
+                task.cancel()
+            left = (await asyncio.wait(left, timeout=1))[1]
         self.reader += 1
         self.news.set()
         self.inbox.close()
