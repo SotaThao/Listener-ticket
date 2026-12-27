@@ -47,7 +47,7 @@ Admin ──ghi──> machines.sqlite <──> cổng máy ──tạo──> D
 6. **Dọn:** xong việc, bị dừng hoặc chương trình mở lại sau khi tắt ngang, worktree và nhánh đều được gỡ. Mỗi worktree có dấu riêng, không khớp dấu thì không xóa.
 7. **Một Agent mỗi lúc:** Agent cũ chưa xác nhận đã dừng thì chưa mở Agent mới.
 
-Hãng chạy được: Codex, Claude, Antigravity, Copilot, Cursor và OpenCode. Đổi được tài khoản: Codex, Claude, OpenCode và Antigravity. Mới chạy thật với Codex.
+Hãng chạy được: Codex, Claude, Antigravity, Copilot, Cursor và OpenCode. Đổi được tài khoản: Codex, Claude, OpenCode và Antigravity. Mới chạy thật với Codex và Antigravity.
 
 Thẻ Máy trạm trong Admin hiện từng tài khoản (đã che địa chỉ), phần trăm đã dùng, và nút Tắt hoặc Cho dùng. Máy trạm không gửi khóa hay token về máy chủ.
 
