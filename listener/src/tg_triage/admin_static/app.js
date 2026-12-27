@@ -152,6 +152,7 @@
     ["done", "Hoàn tất"],
     ["failed", "Lỗi GĐ2"],
   ]);
+  let teamView = null;
   const secretIdKey = "listener-admin.secret-job";
   const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -2579,7 +2580,7 @@
   async function request(path, options) {
     const current = session;
     const secretPost = (path.startsWith("/api/secrets/") || path.startsWith("/api/agent-reports/")
-      || path.startsWith("/api/delivery/")) && options?.method === "POST";
+      || path.startsWith("/api/delivery/") || path.startsWith("/api/agent-team/")) && options?.method === "POST";
     const pending = fetch(path, options);
     options = null;
     const response = await pending;
@@ -9327,7 +9328,7 @@
         return;
       }
       if (reply.error === "locked") return refuse("Tạm khóa xác nhận. Vui lòng thử lại sau " + (reply.retry_after || 60) + " giây.");
-      refuse(deliveryRefusals.get(reply.error) || "Không xác nhận được. Chưa rõ kết quả, hãy làm mới.");
+      refuse(reply.error === "refused" && reply.message || deliveryRefusals.get(reply.error) || "Không xác nhận được. Chưa rõ kết quả, hãy làm mới.");
       deliveryKey = "";
       void refreshAgentReports();
     } catch {
@@ -9469,6 +9470,7 @@
     $("run-view-link")?.setAttribute("aria-current", String(runView));
     $("costs-view-link")?.setAttribute("aria-current", String(costView));
     $("agent-view-link")?.setAttribute("aria-current", String(agentView));
+    $("team-view-link")?.setAttribute("aria-current", String(view === "team"));
     $("secrets-view-link")?.setAttribute("aria-current", String(secretView && resourceTab === "all"));
     for (const link of document.querySelectorAll("[data-resource-link]")) {
       const target = link.dataset.resourceLink || (/^#secrets\/([a-z]+)$/.exec(link.getAttribute("href") || "")?.[1] ?? "all");
@@ -9485,6 +9487,7 @@
     if (view === "runs") title = "Nhật ký lượt";
     else if (view === "costs") title = "Chi phí";
     else if (view === "agents") title = "Báo cáo Agent";
+    else if (view === "team") title = "Năm bot";
     else if (view === "secrets") {
       group = "Tài nguyên & Cài đặt";
       title = (resourceMeta[resourceTab] || resourceMeta.all).title;
@@ -9514,6 +9517,7 @@
     const nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
       : location.hash === "#costs" ? "costs"
       : ticketMatch ? "agents"
+      : teamView && /^#agent-team(?:\/[1-9]\d{0,9})?$/.test(location.hash) ? "team"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
     if (narrowNav.matches) closeSidebarDrawer();
     if (nextView === view) {
@@ -9524,6 +9528,8 @@
         refreshCosts();
       } else if (view === "agents") {
         openAgentAddress(Number(ticketMatch[1]) || null);
+      } else if (view === "team") {
+        teamView.show();
       } else if (view === "secrets") {
         applyResourceTab(nextResourceTab);
         if (secretAnchor) scrollSecretAnchor(secretAnchor[1]);
@@ -9534,6 +9540,7 @@
       return;
     }
     if (view === "agents") stopAgentReports();
+    if (view === "team") teamView.hide();
     view = nextView;
     const batchView = view === "batches";
     const runView = view === "runs";
@@ -9544,8 +9551,8 @@
     costsDashboard.hidden = !costView;
     secretsDashboard.hidden = view !== "secrets";
     $("filters").hidden = !runView;
-    $("live-status").hidden = view === "secrets" || view === "agents" || costView;
-    $("pause-button").hidden = view === "secrets" || view === "agents" || costView;
+    $("live-status").hidden = view === "secrets" || view === "agents" || view === "team" || costView;
+    $("pause-button").hidden = view === "secrets" || view === "agents" || view === "team" || costView;
     if (view === "secrets") {
       applyResourceTab(nextResourceTab);
     } else {
@@ -9587,6 +9594,10 @@
       stopBatchUpdates();
       if (ticketMatch[1]) openAgentAddress(Number(ticketMatch[1]));
       else refreshAgentReports();
+    } else if (view === "team") {
+      stopRunUpdates();
+      stopBatchUpdates();
+      teamView.show();
     } else {
       stopBatchUpdates();
       stopRunUpdates();
@@ -9660,6 +9671,7 @@
     sessionCheck = null;
     dashboard.hidden = true;
     stopAgentReports();
+    teamView?.close();
     batchDashboard.hidden = true;
     costsDashboard.hidden = true;
     secretsDashboard.hidden = true;
@@ -9768,6 +9780,7 @@
     syncView();
     refreshSecrets();
     void watchTickets();
+    void teamView?.look();
   }
 
   async function checkLogin() {
@@ -10033,6 +10046,10 @@
   window.addEventListener("hashchange", () => {
     if (active) syncView();
   });
+
+  // The page of the five bots lives in team.js and is built from the parts of this one.
+  teamView = window.agentTeam?.({ $, element, setText, setStatus, reconcileRows, request, renderStepper, renderTrace, deliveryButton, deliveryTag,
+    deliveryCardBlock, pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, active: () => active });
 
   initTheme();
   initSidebar();

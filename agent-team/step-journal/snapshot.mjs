@@ -1,6 +1,7 @@
 // The code of a step, taken from and put back into the Agent's own copy of the product. The copy's own Git settings count:
 // they decide on line endings, so a patch from Windows and one from Linux are the same.
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Refused } from './note.mjs'
@@ -49,3 +50,35 @@ export function restore(dir, { base, cay, patch }) {
     await git(top, ['reset', '--quiet', '--mixed', 'HEAD']) // the changes stay, as changes the next Agent can see in `git diff`
   })
 }
+
+const DIFF = ['diff-tree', '-p', '--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color']
+const devNull = process.platform === 'win32' ? 'nul' : '/dev/null'
+/** The same from outside, for a folder an Agent has written to: Git takes everything from our own bare `store`, never the
+ *  settings or hooks the Agent may have left in that folder. */
+async function outside(store, dir, work) {
+  const own = resolve(store, `journal-${process.pid}-${randomBytes(6).toString('hex')}.index`)
+  const env = { GIT_DIR: resolve(store), GIT_WORK_TREE: resolve(dir), GIT_INDEX_FILE: own, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull }
+  const run = (args, input) => git(dir, ['-c', 'core.autocrlf=false', '-c', 'core.hooksPath=' + devNull, '-c', 'core.bare=false', ...args], { env, input })
+  try {
+    return await work(run, async (...args) => (await run(...args)).toString().trim())
+  } finally {
+    for (const file of [own, own + '.lock']) rmSync(file, { force: true })
+  }
+}
+
+export const takeFrom = (store, base, dir) => outside(store, dir, async (run, say) => {
+  await run(['read-tree', base])
+  await run(['add', '-A'])
+  const cay = await say(['write-tree'])
+  return { cay, patch: await run([...DIFF, base, cay]) }
+})
+
+/** Make the folder exactly the code of a step, whatever changes it has now. Ignored files, the libraries, stay. */
+export const putBack = (store, { base, cay, patch }, dir) => outside(store, dir, async (run, say) => {
+  await run(['read-tree', base])
+  if (patch.length) await run(['apply', '--cached', '--binary', '--whitespace=nowarn', '-'], patch)
+  if (await say(['write-tree']) !== cay) throw new Refused('patch', 'Code dựng lại không khớp bản đã lưu.')
+  await run(['read-tree', base])
+  await run(['add', '-A'])
+  await run(['read-tree', '-m', '-u', await say(['write-tree']), cay])
+})

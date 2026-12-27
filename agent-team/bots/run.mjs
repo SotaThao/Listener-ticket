@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+// Runs one bot:  node run.mjs <settings.json> <listener|ba|dev|qa|giao|dieu-phoi> [machine]
+// `dev` with a machine fixes what was given to that machine, without one it writes the proposals. Every bot is a process of
+// its own, so one that stands still holds up nobody else (MM-96). Stopping it is always safe: it goes on where it was.
+// A bot serves every project: which one it works for is written on the ticket it takes.
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { openTeam } from '../core/team.mjs'
+import { clarify } from './ba.mjs'
+import { telegramBot } from './channels/telegram-bot.mjs'
+import { context, sender } from './context.mjs'
+import { assign, lookAtMachines, report } from './coordinator.mjs'
+import { fix, propose } from './dev.mjs'
+import { receive, sendOne, sortAndMake } from './listener.mjs'
+import { accept, live, reproduce } from './qa.mjs'
+import { deliver, watch } from './release.mjs'
+import { sandboxEnv } from './tg-triage.mjs'
+
+const WORK = { 'dang-lam-ro': clarify, 'dang-tai-hien': reproduce, 'dang-de-xuat': propose, 'san-sang': assign, 'dang-chuyen': assign, 'dang-lam': fix, 'dang-kiem': accept, 'dang-giao': deliver, 'da-trien-khai': live }
+const TRIES = 3 // MM-77: the same ticket failing again and again goes to the Owner
+const PAUSE = 5000, LATER = 60000
+const KINDS = { 'telegram-bot': telegramBot }
+
+/** One ticket of this bot. Returns how long to wait before the next: 0 when there may be more to do. */
+export async function turn(ctx, by, name, { may, failures = new Map(), work = WORK, skipProjects } = {}) {
+  const { team } = ctx, claim = team.claim(by, name, { may, skipProjects })
+  if (!claim) return skipProjects?.size ? LATER : PAUSE
+  const { ticket } = claim, key = `${ticket.id} ${ticket.trang_thai}`
+  try {
+    await work[ticket.trang_thai](ctx.of(ticket.du_an), claim)
+    failures.delete(key)
+    return 0
+  } catch (error) {
+    if (['stale', 'changed', 'stopped'].includes(error.code)) return 0 // stopped by the Owner, or the customer wrote more: look at it as it is now
+    console.error(`[${name}] ${ticket.du_an}#${ticket.so} ${ticket.trang_thai}: ${error.message}`)
+    if (error.quota) {
+      if (team.holds(claim)) team.release(claim)
+      team.notice(ticket.id, 'het-quota', 'Việc dừng lại ở bước gần nhất và tự làm tiếp khi có hạn mức mới.') // EC-13
+      return LATER
+    }
+    if (error.again) {
+      if (by !== 'giao') return LATER
+      // Keep the failed ticket in its place. Try each other project before sleeping or retrying this one.
+      if (team.holds(claim)) team.release(claim)
+      skipProjects ??= new Set()
+      skipProjects.add(ticket.du_an)
+      return turn(ctx, by, name, { may, failures, work, skipProjects })
+    }
+    const count = (failures.get(key) || 0) + 1
+    failures.set(key, count)
+    if (count < TRIES) return PAUSE
+    failures.delete(key)
+    const why = `Bot ${by} không làm được sau ${TRIES} lần: ${error.message}`
+    if (team.holds(claim)) {
+      const say = sender(ctx, claim, by)
+      if (ticket.trang_thai === 'da-trien-khai') say('kiem-khong-dat', { ly_do: why, chua_ket_luan: true })
+      else say('hoi-owner', { cau_hoi: why, ly_do: why })
+    }
+    return 0
+  }
+}
+
+/** The connections of the settings: { "tg-thu": { "loai": "telegram-bot", "khoa": "<file with the token>" } }. */
+export const connect = settings => Object.fromEntries(Object.entries(settings.ket_noi || {}).map(([name, { loai, khoa }]) => {
+  if (!KINDS[loai]) throw new Error(`Không có bộ nối loại "${loai}".`)
+  return [name, KINDS[loai](name, { token: readFileSync(khoa, 'utf8').trim() })]
+}))
+
+async function main() {
+  const [file, bot, may] = process.argv.slice(2)
+  if (!file || !existsSync(file) || !['listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi'].includes(bot)) {
+    console.error('Cách dùng: node run.mjs <cài đặt.json> <listener|ba|dev|qa|giao|dieu-phoi> [tên máy]')
+    process.exit(1)
+  }
+  const settings = JSON.parse(readFileSync(file, 'utf8')), team = openTeam(join(settings.home, 'team.sqlite'))
+  const ctx = context({ home: settings.home, team, models: settings.models, routes: settings.routes, sandbox: settings.sandbox, quota: settings.quota, journals: settings.nhat_ky })
+  Object.assign(process.env, sandboxEnv(ctx))
+  const stop = new AbortController(), name = may ? `${bot}-${may}` : bot
+  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(0)) // what was saved is saved; the next start takes the ticket back
+  /** Do `body` for ever. It says how long to wait. An error of one round is written down and does not end the bot. */
+  const loop = async body => {
+    for (;;) {
+      let pause
+      try { pause = await body() } catch (error) { console.error(`[${name}] ${error.message}`); pause = error.more ? 0 : LATER }
+      if (pause) await new Promise(done => setTimeout(done, pause))
+    }
+  }
+  const failures = new Map(), tickets = () => turn(ctx, bot, name, { may, failures })
+  const more = something => something ? 0 : PAUSE
+  if (may) { const beat = () => { try { team.beat(may) } catch (error) { console.error(`[${name}] ${error.message}`) } }; beat(); setInterval(beat, 20000) }
+  if (bot === 'listener') {
+    const connections = connect(settings)
+    await Promise.all([
+      ...Object.entries(connections).map(([key, connection]) => loop(async () => { await receive(ctx, key, connection, stop.signal); return 1000 })),
+      loop(async () => { if (team.stopped('listener')) return PAUSE; return more(await sortAndMake(ctx, stop.signal)) }),
+      loop(async () => more(await sendOne(ctx, name, connections))),
+    ])
+  } else if (bot === 'giao') {
+    await Promise.all([loop(tickets), loop(async () => { await watch(ctx); return LATER })])
+  } else if (bot === 'dieu-phoi') {
+    const to = settings.bao_cao, connection = to && connect(settings)[to.ket_noi]
+    await Promise.all([loop(tickets), loop(async () => { lookAtMachines(ctx); return PAUSE }),
+      ...(connection ? [loop(async () => more(await report(ctx, name, text => connection.send(to.den, text))))] : [])])
+  } else await loop(tickets)
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await main()

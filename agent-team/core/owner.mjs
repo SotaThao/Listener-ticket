@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// What the Admin page may ask and do, one request for each start:  node owner.mjs <data file>  with JSON on stdin.
+// Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { refreshHandoff } from '../bots/context.mjs'
+import { Refused } from '../step-journal/note.mjs'
+import { notesOf, noteText } from './contracts.mjs'
+import { ROLES, STATES } from './flow.mjs'
+import { listProjects, readProject } from './projects.mjs'
+import { EVERYTHING, openTeam } from './team.mjs'
+
+const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
+/** Work is only taken for a project we know: the bots could do nothing with the rest. */
+const known = ma => readProject(dirname(file), String(ma ?? ''))
+const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen === 1, khach: nguon !== 'owner' })
+
+/** The history on the page is for looking back. Long texts in it must not keep the whole ticket from being shown. */
+const clipped = value => typeof value === 'string' ? value.length > 2000 ? value.slice(0, 2000) + '…' : value
+  : Array.isArray(value) ? value.map(clipped) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, clipped(item)])) : value
+
+const ASKS = {
+  view(team) {
+    const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
+    const groups = team.reviewGroups(10, 320)
+    const nhom_cho = groups.map(({ du_an, du_an_cu, kenh, nhom, chi_tiet }) => ({ du_an, du_an_cu, kenh, nhom, chi_tiet,
+      tin: chi_tiet.map(m => m.ma), anh: chi_tiet.reduce((sum, m) => sum + m.anh, 0), noi_dung: chi_tiet.find(m => m.noi_dung.trim())?.noi_dung || '' }))
+    return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
+      ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
+      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
+  },
+  ticket(team, { id }) {
+    const { ticket, history, tin } = team.snapshot(id)
+    refreshHandoff({ home: dirname(file), team }, ticket)
+    // Admin already displays the proposed change. Add the notes only to this view, never to the approved plan.
+    ticket.luu_y = notesOf(history)
+    if (ticket.de_xuat && ticket.luu_y.length) ticket.de_xuat.cach_sua += '\n\n' + noteText(ticket.luu_y)
+    return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, du_lieu: clipped(event.du_lieu), ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin }
+  },
+  do(team, { action, id, data = {}, seen, actor }) {
+    if (typeof data !== 'object' || data === null) throw new Refused('data', 'Dữ liệu không hợp lệ.')
+    if (EVENTS.includes(action)) {
+      if (!Number.isInteger(seen)) throw new Refused('data', 'Thiếu phiên bản đang xem.')
+      const ticket = team.event('owner', id, action, { ...data, nguoi: String(actor || '') }, undefined, seen)
+      refreshHandoff({ home: dirname(file), team }, ticket)
+    } else if (action === 'tam-dung' || action === 'chay-lai') team.setStopped('owner', data.bot, action === 'tam-dung')
+    else if (action === 'kenh') { if (data.bat !== false) known(data.du_an); team.setChannel('owner', data) }
+    else if (action === 'may-nghi') team.restMachine('owner', data.may, data.nghi)
+    else if (action === 'tin') team.settleMessage('owner', data.tin, data.da_toi, data.ma_tin)
+    else if (action === 'nhom') {
+      const ticket = team.resolveGroup('owner', data)
+      if (ticket) refreshHandoff({ home: dirname(file), team }, ticket)
+    }
+    else if (action === 'tao') { known(data.du_an); return { id: team.create('owner', data).id } }
+    else throw new Refused('data', 'Không có thao tác này.')
+    return {}
+  },
+}
+
+const [file] = process.argv.slice(2)
+let answer, team
+try {
+  if (!file || !existsSync(file)) throw new Refused('missing', 'Chưa có dữ liệu của hệ năm bot.') // openTeam would make an empty one
+  const ask = JSON.parse(readFileSync(0, 'utf8'))
+  if (!Object.hasOwn(ASKS, ask.op)) throw new Refused('data', 'Không có yêu cầu này.')
+  team = openTeam(file)
+  answer = { ok: true, ...ASKS[ask.op](team, ask) }
+} catch (error) {
+  if (!(error instanceof Refused)) console.error(error.stack)
+  answer = error instanceof Refused ? { ok: false, code: error.code, message: error.message } : { ok: false, code: 'failed', message: 'Không đọc được dữ liệu của hệ năm bot.' }
+} finally {
+  team?.close()
+}
+process.stdout.write(JSON.stringify(answer))

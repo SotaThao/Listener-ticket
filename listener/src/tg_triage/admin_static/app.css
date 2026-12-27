@@ -2673,7 +2673,8 @@ main {
   padding-inline: var(--sp-1);
 }
 
-#agent-list {
+#agent-list,
+#team-list {
   list-style: none;
   padding: 0;
   margin-top: var(--sp-3);
@@ -2681,7 +2682,8 @@ main {
   gap: var(--sp-2);
 }
 
-#agent-list button {
+#agent-list button,
+#team-list button {
   position: relative;
   display: grid;
   width: 100%;
@@ -2696,12 +2698,14 @@ main {
   cursor: pointer;
 }
 
-#agent-list button:hover {
+#agent-list button:hover,
+#team-list button:hover {
   background: var(--hover);
   border-color: var(--border-strong);
 }
 
-#agent-list button[aria-current="true"] {
+#agent-list button[aria-current="true"],
+#team-list button[aria-current="true"] {
   background: var(--glass-pill);
   border-color: transparent;
   box-shadow: var(--shadow-liquid);
@@ -5745,6 +5749,7 @@ body.is-login::before {
   padding: 0;
 }
 .gd2-stepper[data-steps="9"] { grid-template-columns: repeat(9, minmax(0, 1fr)); }
+.gd2-stepper[data-steps="8"] { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 .gd2-step { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
 .gd2-step-dot {
   position: relative;
@@ -6008,7 +6013,7 @@ body.is-login::before {
   .gd2-bar-fill[data-state="active"]::after { animation: gd2Stripes 1s linear infinite; }
 }
 @media (max-width: 900px) {
-  .gd2-stepper[data-steps="9"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .gd2-stepper:is([data-steps="8"], [data-steps="9"]) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .gd2-stepper { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
@@ -6539,4 +6544,33 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
     forced-color-adjust: none;
     background: Highlight;
   }
+}
+
+/* ==========================================================================
+   Năm bot: the parts above on a page of their own
+   ========================================================================== */
+#team-dashboard { grid-template-columns: minmax(264px, 316px) minmax(0, 1fr); }
+#team-dashboard :is(h2, h3, p) { margin: 0; }
+#team-body h2 { font-size: var(--t-xl); font-weight: 700; letter-spacing: var(--track-display); overflow-wrap: anywhere; }
+#team-dashboard h3 { font-size: var(--t-md); font-weight: 650; }
+#team-overview { min-height: 40px; width: 100%; margin-top: var(--sp-3); }
+#team-back { display: none; min-height: 40px; margin-block-end: var(--sp-3); }
+#team-body { display: grid; gap: var(--sp-3); }
+#team-list .team-line { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; justify-content: space-between; }
+.team-rows { list-style: none; margin: 0; padding: 0; display: grid; }
+.team-rows > li { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: center; padding-block: var(--sp-2); }
+.team-rows > li + li { border-top: 1px solid var(--border); }
+.team-rows .team-name { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.team-head { display: grid; gap: var(--sp-3); }
+.team-bullets { margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.team-said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-messages { max-height: 32dvh; overflow: auto; }
+.team-messages label { padding-block: var(--sp-2); cursor: pointer; }
+.team-messages label + label { border-top: 1px solid var(--border); }
+.team-messages input { flex-shrink: 0; }
+.team-messages .team-name { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  #team-dashboard { display: flex; flex-direction: column; height: auto; overflow: visible; }
+  #team-back { display: inline-flex; }
+  #team-dashboard.show-ticket .agent-sidebar, #team-dashboard:not(.show-ticket) .agent-detail { display: none; }
 }

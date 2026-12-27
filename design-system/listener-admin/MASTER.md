@@ -310,7 +310,7 @@ Mọi model của bot và Agent nằm trong một bảng (`#models-board`, `crea
 
 ## 11. Bất biến bảo mật & test
 
-- **Zero-Build & Strict CSP:** chỉ 3 file tĩnh trong `listener/src/tg_triage/admin_static/` (`index.html`, `app.css`, `app.js`); không inline `<style>` / `style=""` / `<script>` / `on*` / URL `http(s)://` / `innerHTML` / `<textarea>` trong HTML.
+- **Zero-Build & Strict CSP:** chỉ 4 file tĩnh trong `listener/src/tg_triage/admin_static/` (`index.html`, `app.css`, `app.js`, và `team.js` cho trang Năm bot, dựng từ các phần của `app.js`); không inline `<style>` / `style=""` / `<script>` / `on*` / URL `http(s)://` / `innerHTML` / `<textarea>` trong HTML.
 - Giữ selector `.action-btn.secret-primary {` (không dùng bare `.secret-primary {`).
 - Giữ `#secret-panel` `position: static` inline trong card.
 - Giữ nguyên mọi ID, nhãn và hành vi `@container detail (max-width: 560px)`.

@@ -1,0 +1,29 @@
+{
+  "ten": "Microbig",
+  "repo": "PersonalProjectJob/microbig",
+  "ma_repo": 1498903305,
+  "trang_that": "https://microbig-prototype.pages.dev/",
+  "tep": {
+    "duoc_sua": "(?:src|worker|content|public/styles|tests-unit|migrations)/[a-zA-Z0-9_./()\\[\\]-]+\\.(?:tsx?|jsx?|css|html|json|sql)|(?:scripts|tests)/[a-zA-Z0-9_./-]+\\.(?:mjs|ts)|package\\.json|next\\.config\\.mjs",
+    "khong_tu_sua": "scripts/(?:prototype/published|content-[^/]+|staff-bootstrap|lib/db)\\.mjs",
+    "kiem_thu_moi": "tests-unit/[A-Za-z0-9_.-]{1,80}\\.test\\.mjs",
+    "bo_qua": "node_modules|\\.next|out|public/media|\\.wrangler|\\.mcb-admin|\\.mcb-build|\\.content-d1|\\.parity|\\.agent-tasks|\\.e2e|test-results|playwright-report|coverage|next-env\\.d\\.ts|[^/]+\\.tsbuildinfo|[^/]+\\.log",
+    "tu_sinh": "(?:AGENTS|CLAUDE)\\.md"
+  },
+  "cai_dat": { "khoa": "package-lock.json", "can": ["package.json", "package-lock.json"], "lenh": ["npm", "ci", "--no-audit", "--no-fund"], "ra": "node_modules" },
+  "chuan_bi": [["node", "scripts/prototype/media.mjs"]],
+  "kiem_tra": [
+    { "ten": "lint", "lenh": ["npm", "run", "lint"] },
+    { "ten": "typecheck", "lenh": ["npm", "run", "typecheck"] },
+    { "ten": "test:unit", "lenh": ["npm", "run", "test:unit"], "chay_lai": true },
+    { "ten": "build", "lenh": ["npm", "run", "build"] }
+  ],
+  "phat_hanh": {
+    "workflow_id": 460593277,
+    "workflow": ".github/workflows/prototype.yml",
+    "job": "Verify prototype",
+    "buoc_dua_len": "Deploy the tested site and protected Admin to Pages",
+    "buoc_kiem": "Verify deployed commit, public routes, media and Admin authentication",
+    "phien_ban": "https://microbig-prototype.pages.dev/prototype-version.txt"
+  }
+}

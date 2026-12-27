@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import admin_sources, microbig_models
 from . import classification_log, codex_accounts, codex_quota, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
-from . import vendor_quota
+from . import agent_team_admin, vendor_quota
 from .admin_sources import MAIN, RUN_BASE
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
@@ -101,6 +101,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/team.js": ("team.js", "text/javascript; charset=utf-8"),
 }
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -2215,7 +2216,8 @@ def _agent_reports(directory, path):
 class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
                  secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
-                 secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None):
+                 secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None,
+                 agent_team=None):
         host = ipaddress.IPv4Address(address[0])
         if not (host.is_loopback or host in ipaddress.IPv4Network("100.64.0.0/10")):
             raise ConfigError("admin.bind: expected a loopback or Tailscale IPv4 address and port")
@@ -2230,6 +2232,7 @@ class AdminServer(ThreadingHTTPServer):
         self.secret_posts = threading.BoundedSemaphore(2)
         self.project_posts = threading.BoundedSemaphore(2)
         self.delivery = delivery
+        self.agent_team = agent_team
         self.delivery_posts = threading.BoundedSemaphore(2)
         self.streams = threading.BoundedSemaphore(4)
         super().__init__(address, _Handler)
@@ -2349,6 +2352,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._read_quota()
         elif self.path == "/api/delivery/commands":
             self._delivery_command()
+        elif self.path == "/api/agent-team/commands":
+            self._team_command()
         elif path.startswith(SECRET_PREFIX):
             self._secret_post(path)
         elif not path.startswith("/api/") or self._authorized():
@@ -2606,6 +2611,72 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(*self.server.delivery.command(args, actor))
         finally:
             self.server.delivery_posts.release()
+
+    def _team_command(self):
+        """Same order of checks as a delivery command. What may be done is decided by the program of the five bots."""
+        self.close_connection = True
+        sid, actor = self._change_allowed()
+        if sid is None:
+            return
+        if not self.server.delivery_posts.acquire(blocking=False):
+            self._json(429, {"error": "busy"}, retry_after=1)
+            return
+        try:
+            try:
+                args = self._read_secret_body(32768)
+                if args is None:
+                    return
+                password = args.pop("confirm_password", None)
+                if args.keys() != {"action", "id", "seen", "data"} or type(args["action"]) is not str:
+                    raise ValueError()
+                if args["action"] == "tin" and (type(args["data"]) is not dict or type(args["data"].get("da_toi")) is not bool):
+                    raise ValueError()
+                correct, retry, problem = self._confirmed(sid, password, args["action"] not in agent_team_admin.ALWAYS_ASK)
+                del password
+            except (secret_ipc.RemoteError, ValueError, TypeError):
+                self._json(400, {"error": "bad_request"})
+                return
+            if not self.server.sessions.valid(sid):
+                self._json(401, {"error": "unauthorized"})
+            elif retry:
+                self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
+            elif not correct:
+                self._json(401, {"error": problem})
+            elif self.server.agent_team is None:
+                self._json(409, {"error": "disabled"})
+            else:
+                answer = self.server.agent_team.ask(op="do", actor=actor, **args)
+                if answer["ok"]:
+                    self._json(202, {"accepted": True})
+                else:
+                    self._json(409, {"error": "refused", "message": answer["message"]})
+        except agent_team_admin.Unavailable:
+            self._unavailable()
+        finally:
+            self.server.delivery_posts.release()
+
+    def _team_get(self, path):
+        context, team = self.server.sessions.context(self._sid()), self.server.agent_team
+        if context is None:
+            self._json(401, {"error": "unauthorized"})
+        elif team is None:
+            self._json(200, {"configured": False})
+        else:
+            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9}))?", path)
+            try:
+                answer = match and team.ask(**(dict(op="ticket", id=int(match[1])) if match[1] else dict(op="view")))
+            except agent_team_admin.Unavailable:
+                self._unavailable()
+                return
+            if not answer or not answer["ok"]:
+                self._json(404, {"error": "not_found"})
+                return
+            if match[1]:
+                # What the bots write while they work has the shape of GĐ2 and GĐ3, so it is read the same way.
+                works = [_agent_progress(team.home / "projects" / answer["ticket"]["du_an"], answer["ticket"]["so"], bot) for bot in ("ba", "qa", "dev", "giao")]
+                answer["tien_do"] = max(filter(None, works), key=lambda work: work["updated_at"] or 0, default=None)
+            self._json(200, dict(answer, configured=True, csrf_token=context[0],
+                                 confirm_seconds=self.server.sessions.confirm_left(self._sid(), self.client_address[0])))
 
     def _delivery_get(self, path):
         context = self.server.sessions.context(self._sid())
@@ -2959,6 +3030,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/delivery" or path.startswith("/api/delivery/"):
             self._delivery_get(path)
             return
+        if path == "/api/agent-team" or path.startswith("/api/agent-team/"):
+            self._team_get(path)
+            return
         if self.path == "/api/agent-reports/models":
             context = self.server.sessions.context(self._sid())
             if context is None:
@@ -3275,7 +3349,8 @@ def serve(config, db_path):
     with AdminServer(config.address, db_path, config.password_hash_file,
                      session_hours=config.session_hours, secrets_store=SecretsStore(config.secrets),
                      required_secrets=config.required_secrets,
-                     telegram_session_path=config.telegram_session_path, delivery=delivery) as server:
+                     telegram_session_path=config.telegram_session_path, delivery=delivery,
+                     agent_team=agent_team_admin.configured()) as server:
         try:
             server.serve_forever()
         finally:
