@@ -302,3 +302,232 @@ class ReportApiTests(unittest.TestCase):
         self.assertEqual((status,headers["Content-Type"]),(200,"image/png"))
         self.save("issue-34.json",dict(number=34,state="running"))
         self.assertEqual(self.http.request(self.api+"/34/preview.png",cookie=self.cookie)[0],404)
+
+    def test_admin_reads_closure_strictly_and_damaged_closure_does_not_break_list(self):
+        self.save("start.json", BASE)
+        good_closure = dict(
+            at=1766664949,
+            reason="completed",
+            prs=[dict(number=100, title="hotfix/99_glass-viewer-buttons", merged_at=1766664538,
+                      url="https://evil.example/hijack")],
+        )
+        self.save("issue-99.json", dict(number=99, state="closed", title="Lỗi nút xem ảnh",
+                                        seen=1766660000, closure=good_closure, plan=PLAN))
+        self.save("issue-98.json", dict(number=98, state="closed", title="Hỏng closure",
+                                        closure={"at": True, "reason": "evil",
+                                                 "prs": ["bad", {"number": -1, "merged_at": 10},
+                                                         {"number": True, "merged_at": 10},
+                                                         {"number": 7, "merged_at": "bad"}]}))
+        self.save("issue-97.json", dict(number=97, state="closed", title="Chuỗi hỏng", closure="broken"))
+        self.save("issue-96.json", dict(number=96, state="awaiting-approval", title="Đang mở",
+                                        plan=PLAN, closure=good_closure))
+        status, _, body = self.http.request(self.api, cookie=self.cookie)
+        self.assertEqual(status, 200)
+        items = {item["number"]: item for item in json.loads(body)["items"]}
+        self.assertEqual(set(items), {99, 98, 97, 96})
+        self.assertEqual(items[99]["closure"], dict(
+            at=1766664949, reason="completed",
+            prs=[dict(number=100, title="hotfix/99_glass-viewer-buttons", merged_at=1766664538,
+                      url="https://github.com/PersonalProjectJob/microbig/pull/100")]))
+        self.assertNotIn("closure", items[98])
+        self.assertNotIn("closure", items[97])
+        self.assertNotIn("closure", items[96])
+        status, _, detail_body = self.http.request(self.api + "/99", cookie=self.cookie)
+        self.assertEqual(status, 200)
+        detail = json.loads(detail_body)
+        self.assertEqual(detail["closure"], items[99]["closure"])
+        self.assertEqual(detail["plan"]["summary"], PLAN["summary"])
+
+
+class ClosedSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(worker, "STATE", self.path))
+        self.enterContext(patch.object(worker, "FOLDERS", self.path / "folders"))
+        worker.save(self.path / "start.json", BASE)
+        (self.path / "jobs").mkdir()
+        self.enterContext(patch.object(worker, "token", return_value="test"))
+        self.enterContext(patch.object(worker, "identity"))
+        self.enterContext(patch.object(worker, "source_index", return_value=("a" * 40, {FILE: "b" * 40})))
+        self.now = 1766670000
+        self.enterContext(patch.object(worker.time, "time", side_effect=lambda: self.now))
+
+    def issue(self, number, *, state="closed", state_reason="completed", closed_at="2026-12-25T12:15:49Z", msg=77):
+        return dict(
+            number=number, id=10000 + number, title=f"Ticket {number}", state=state,
+            state_reason=state_reason, closed_at=closed_at,
+            html_url=f"{worker.WEB}/issues/{number}", repository_url=worker.API,
+            user=dict(id=worker.ACTOR), labels=[dict(name=n) for n in ("source:telegram", "task")],
+            body=f"<!-- tg:{worker.GROUP}:{msg} -->\nChi tiết {number}.",
+        )
+
+    def pr_event(self, pr_num, *, merged_at="2026-12-25T12:08:58Z", repo_id=worker.RID,
+                 user_id=worker.ACTOR, event="cross-referenced", title="hotfix/99_glass-viewer-buttons"):
+        return dict(
+            event=event,
+            source=dict(
+                type="issue",
+                issue=dict(
+                    number=pr_num, title=title,
+                    user=dict(id=user_id),
+                    repository=dict(id=repo_id, full_name=worker.REPO if repo_id == worker.RID else "other/repo"),
+                    pull_request=dict(merged_at=merged_at),
+                ),
+            ),
+        )
+
+    def github(self, issues, timelines=None, calls=None):
+        """GitHub with these issues. An exception in `timelines` is raised instead of answered."""
+        def get(path):
+            if calls is not None:
+                calls.append(path)
+            if path.startswith("/issues?state=open"):
+                return [i for i in issues if i["state"] == "open"]
+            number = int(path.split("/")[2].split("?")[0])
+            if "/timeline" in path:
+                answer = (timelines or {}).get(number, [])
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return next(i for i in issues if i["number"] == number)
+        return patch.object(worker, "get", side_effect=get)
+
+    def test_closed_after_proposal_leaves_owner_queue_and_filters_prs_and_throttles(self):
+        worker.save(self.path / "issue-34.json", dict(number=34, message=77, issue_id=10034, state="awaiting-approval",
+                                                      attempts=1, seen=1000, title="Ticket 34", plan=PLAN))
+        worker.save(self.path / "issue-35.json", dict(number=35, message=78, issue_id=10035, state="gd2-unclear",
+                                                      attempts=1, seen=1000, title="Ticket 35", plan=PLAN))
+        worker.save(self.path / "issue-36.json", dict(number=36, message=79, issue_id=10036, state="awaiting-approval",
+                                                      attempts=1, seen=1000, title="Ticket 36", plan=PLAN))
+        roots = [(34, 77, "task"), (35, 78, "task"), (36, 79, "task")]
+        calls = []
+        issues = [
+            self.issue(34, state_reason="completed", closed_at="2026-12-25T12:15:49Z", msg=77),
+            self.issue(35, state_reason="not_planned", closed_at="2026-12-25T12:20:00Z", msg=78),
+            self.issue(36, state="open", state_reason=None, closed_at=None, msg=79),
+        ]
+        timelines = {
+            34: [
+                self.pr_event(100, merged_at="2026-12-25T12:08:58Z"),
+                self.pr_event(101, merged_at=None, title="unmerged"),
+                self.pr_event(102, repo_id=999, title="other repo"),
+                self.pr_event(103, user_id=999, title="untrusted account"),
+                self.pr_event(104, event="mentioned", title="not cross-referenced"),
+            ],
+            35: [],
+        }
+
+        with patch.object(worker, "candidates", return_value=roots), self.github(issues, timelines, calls):
+            self.assertEqual(worker.tick(), "closed")
+            doc34 = worker.load(self.path / "issue-34.json")
+            doc35 = worker.load(self.path / "issue-35.json")
+            doc36 = worker.load(self.path / "issue-36.json")
+            self.assertEqual(doc34["state"], "closed")
+            self.assertEqual(doc34["closure"]["reason"], "completed")
+            self.assertEqual([p["number"] for p in doc34["closure"]["prs"]], [100])
+            self.assertEqual(doc34["plan"], PLAN)
+            self.assertEqual(doc35["state"], "closed")
+            self.assertEqual(doc35["closure"]["reason"], "not_planned")
+            self.assertEqual(doc35["closure"]["prs"], [])
+            self.assertEqual(doc36["state"], "awaiting-approval")
+            self.assertFalse([c for c in calls if c.startswith("/issues/36")])
+            # Within 5 minutes: no GitHub calls at all.
+            calls.clear()
+            self.now += 60
+            self.assertEqual(worker.tick(), "idle")
+            self.assertEqual(calls, [])
+            # After 5 minutes: one list request for the ticket that is still open.
+            self.now += 300
+            self.assertEqual(worker.tick(), "idle")
+            self.assertEqual(len(calls), 1)
+
+    def test_a_ticket_missed_once_is_found_later(self):
+        """Its history could not be read, or it was closed while the Agent worked on it."""
+        for number, state in ((34, "gd2-unclear"), (35, "review-ready")):
+            worker.save(self.path / f"issue-{number}.json", dict(number=number, message=77, issue_id=10000 + number,
+                        state=state, attempts=1, seen=1000, title="T", plan=PLAN))
+        state = lambda n: worker.load(self.path / f"issue-{n}.json")["state"]
+        timelines = {34: TimeoutError()}
+        roots = [(34, 77, "task"), (35, 77, "task")]
+        with patch.object(worker, "candidates", return_value=roots), self.github([self.issue(34), self.issue(35)], timelines):
+            worker.tick()
+            self.assertEqual((state(34), state(35)), ("gd2-unclear", "review-ready"))
+            timelines.clear()
+            worker.save(self.path / "issue-35.json", dict(worker.load(self.path / "issue-35.json"), state="execution-failed"))
+            self.now += 86400
+            worker.tick()
+            self.assertEqual((state(34), state(35)), ("closed", "closed"))
+
+    def test_an_open_issue_missing_in_the_list_stays(self):
+        worker.save(self.path / "issue-34.json", dict(number=34, message=77, issue_id=10034, state="awaiting-approval",
+                                                      attempts=1, seen=1000, title="T", plan=PLAN))
+        before = (self.path / "issue-34.json").read_bytes()
+        answers = lambda path: [] if "?state=open" in path else self.issue(34, state="open")
+        with patch.object(worker, "candidates", return_value=[(34, 77, "task")]), patch.object(worker, "get", side_effect=answers):
+            self.assertEqual(worker.tick(), "idle")
+        self.assertEqual((self.path / "issue-34.json").read_bytes(), before)
+
+    def test_already_closed_99_gets_closure_once_and_not_asked_again(self):
+        worker.save(self.path / "issue-99.json", dict(number=99, message=77, issue_id=10099, state="closed",
+                                                      attempts=1, seen=1000, title="Glass viewer buttons"))
+        calls = []
+        issue99 = self.issue(99, state_reason="completed", closed_at="2026-12-25T12:15:49Z", msg=77)
+
+        with patch.object(worker, "candidates", return_value=[(99, 77, "bug")]), \
+                self.github([issue99], {99: [self.pr_event(100)]}, calls):
+            self.assertEqual(worker.tick(), "closed")
+            doc99 = worker.load(self.path / "issue-99.json")
+            self.assertEqual(doc99["closure"]["reason"], "completed")
+            self.assertEqual([p["number"] for p in doc99["closure"]["prs"]], [100])
+            calls.clear()
+            self.now += 600
+            self.assertEqual(worker.tick(), "idle")
+            self.assertEqual(calls, [])
+
+    def test_github_error_changes_nothing_and_stops_no_other_ticket(self):
+        worker.save(self.path / "issue-34.json", dict(number=34, message=77, issue_id=10034, state="awaiting-approval",
+                                                      attempts=1, seen=1000, title="Ticket 34", plan=PLAN))
+        worker.save(self.path / "issue-35.json", dict(number=35, message=78, issue_id=10035, state="awaiting-approval",
+                                                      attempts=1, seen=1000, title="Ticket 35", plan=PLAN))
+        roots = [(34, 77, "task"), (35, 78, "task")]
+        with patch.object(worker, "candidates", return_value=roots), patch.object(worker, "get", side_effect=TimeoutError()):
+            self.assertEqual(worker.tick(), "idle")
+            self.assertEqual(worker.load(self.path / "issue-34.json")["state"], "awaiting-approval")
+            self.assertEqual(worker.load(self.path / "issue-35.json")["state"], "awaiting-approval")
+
+        self.now += 300
+        issues = [self.issue(34, msg=77), self.issue(35, msg=78)]
+        with patch.object(worker, "candidates", return_value=roots), self.github(issues, {34: TimeoutError()}):
+            self.assertEqual(worker.tick(), "closed")
+            self.assertEqual(worker.load(self.path / "issue-34.json")["state"], "awaiting-approval")
+            self.assertEqual(worker.load(self.path / "issue-35.json")["state"], "closed")
+
+    def test_protected_states_and_recorded_owner_decision_are_untouched(self):
+        protected = ("executing", "review-ready", "rejected", "cancelling", "cancelled")
+        roots = []
+        closed_list = []
+        for idx, st in enumerate(protected, start=40):
+            doc = dict(number=idx, message=idx + 10, issue_id=10000 + idx, state=st, attempts=1, seen=1000, title=st)
+            if st == "executing":
+                doc["job"] = f"{idx}-fix-" + "a" * 16
+                doc["authority"] = None
+                worker.save(self.path / "jobs" / f"{doc['job']}.json", dict(id=doc["job"]))
+            worker.save(self.path / f"issue-{idx}.json", doc)
+            roots.append((idx, idx + 10, "task"))
+            closed_list.append(self.issue(idx, msg=idx + 10))
+        # Ticket 50 has an already recorded reject decision on this exact report revision.
+        dest50 = self.path / "issue-50.json"
+        worker.save(dest50, dict(number=50, message=60, issue_id=10050, state="awaiting-approval",
+                                 attempts=1, seen=1000, title="T50", plan=PLAN))
+        rev50 = worker.hashlib.sha256(dest50.read_bytes()).hexdigest()
+        (self.path / "decisions").mkdir(mode=0o700, exist_ok=True)
+        worker.save(self.path / "decisions" / f"50-{rev50}.json",
+                    dict(number=50, revision=rev50, action="reject", actor="admin-ui.0123456789ab", at=self.now))
+        roots.append((50, 60, "task"))
+        closed_list.append(self.issue(50, msg=60))
+
+        with patch.object(worker, "candidates", return_value=roots), self.github(closed_list):
+            self.assertEqual(worker.tick(), "rejected")
+            for idx, st in enumerate(protected, start=40):
+                self.assertEqual(worker.load(self.path / f"issue-{idx}.json")["state"], st)
+            self.assertEqual(worker.load(dest50)["state"], "rejected")

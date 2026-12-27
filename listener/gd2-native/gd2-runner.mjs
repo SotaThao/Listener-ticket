@@ -521,6 +521,11 @@ export async function sweepOnce(opts = {}) {
       if (opts.cancelled?.(item)) {
         // The installer pairs each Processing line with a terminal status before restarting an idle loop.
         console.log(`[gd2-native] Done ${item.key}: cancelled`)
+      } else if (err.skipped) {
+        state.done[item.key] = item.task.revSha
+        delete state.failed[item.key]
+        saveState(state, stateFile)
+        console.log(`[gd2-native] Done ${item.key}: skipped (${err.code || err.message})`)
       } else if (err.quota) {
         // Not the ticket's fault: it keeps its attempts and starts again later.
         const now = Date.now(), wait = opts.quotaWaitMs ?? QUOTA_WAIT_MS

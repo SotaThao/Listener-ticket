@@ -663,6 +663,7 @@ code {
   border: 1px solid var(--border);
   border-radius: var(--r-xs);
   padding: 1px 6px;
+  overflow-wrap: anywhere;
 }
 
 pre {
@@ -1893,9 +1894,21 @@ main {
 
 .step {
   position: relative;
+  min-width: 0;
   margin-left: 7px;
   padding: 0 0 var(--sp-4) var(--sp-4);
   border-left: 2px solid var(--border-strong);
+  overflow-wrap: anywhere;
+}
+
+.step details {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.step pre {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .step:last-child {
@@ -2529,7 +2542,6 @@ div.batch-message:hover {
   margin-block-end: var(--sp-2);
 }
 
-#agent-dashboard h2 + .agent-line,
 #agent-dashboard p + p,
 #agent-dashboard p + h3 {
   margin-block-start: var(--sp-3);
@@ -2574,8 +2586,51 @@ div.batch-message:hover {
   padding: var(--sp-4) var(--sp-3);
 }
 
+.agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: 36px;
+}
+
 .agent-sidebar h2 {
   font-size: var(--t-md);
+  margin: 0;
+  min-width: 0;
+  padding-inline: var(--sp-1);
+}
+
+#agent-dashboard #agent-refresh {
+  width: 36px;
+  height: 36px;
+}
+
+#agent-refresh[data-loading="true"] {
+  opacity: 0.72;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .agent-head {
+    min-height: 44px;
+  }
+  #agent-dashboard #agent-refresh {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes agentRefreshSpin {
+    to { transform: rotate(360deg); }
+  }
+  #agent-refresh[data-loading="true"] svg {
+    animation: agentRefreshSpin calc(var(--dur-slow) * 3) linear infinite;
+  }
+}
+
+#agent-status {
+  margin-block: var(--sp-2) 0;
   padding-inline: var(--sp-1);
 }
 
@@ -5898,6 +5953,7 @@ button.gd2-step-body { cursor: pointer; }
 button.gd2-step-body:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 button.gd2-step-body:is(:hover, :focus-visible) { background: var(--hover); color: var(--link); }
 .gd2-step-short { display: none; }
+.gd2-step-sub { display: block; font-size: var(--t-2xs); color: var(--fg-muted); font-weight: 500; }
 .gd2-step-dot {
   width: 26px;
   height: 26px;
@@ -6090,11 +6146,12 @@ button.gd2-step-body:is(:hover, :focus-visible) { background: var(--hover); colo
 }
 .proposal-reason { margin: 0; color: var(--fg); font-size: var(--t-sm); line-height: 1.55; white-space: pre-wrap; }
 .proposal-kv { padding-top: var(--sp-2); border-top: 1px solid var(--border); font-size: var(--t-sm); }
-.gd2-trace { margin-top: var(--sp-3); display: grid; gap: var(--sp-2); }
-.gd2-trace-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.gd2-trace { margin-top: var(--sp-3); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); min-width: 0; }
+.gd2-trace-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
 .gd2-trace-filters { display: flex; gap: var(--sp-1); flex-wrap: wrap; }
 .gd2-filter-chip { min-height: 30px; padding: 0 11px; font-size: var(--t-xs); }
 .gd2-round {
+  min-width: 0;
   background: var(--well);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -6105,6 +6162,7 @@ button.gd2-step-body:is(:hover, :focus-visible) { background: var(--hover); colo
   align-items: center;
   gap: var(--sp-2);
   flex-wrap: wrap;
+  min-width: 0;
   margin: 0;
   min-height: 36px;
   color: var(--fg);
@@ -6123,8 +6181,8 @@ button.gd2-step-body:is(:hover, :focus-visible) { background: var(--hover); colo
   white-space: nowrap;
 }
 .gd2-round-meta.has-error { background: var(--err-bg); border-color: var(--err-bd); color: var(--err-fg); }
-.gd2-round-preview { color: var(--fg-muted); font-size: var(--t-xs); flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gd2-round-steps { margin-top: var(--sp-1); }
+.gd2-round-preview { color: var(--fg-muted); font-size: var(--t-xs); flex: 1 1 160px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gd2-round-steps { margin-top: var(--sp-1); min-width: 0; }
 .step.msg-step::before { background: var(--s-ready); }
 .step.tool-fail::before { background: var(--s-esc); }
 .step.tool-run::before { background: var(--s-run); }
@@ -6149,8 +6207,26 @@ button.gd2-step-body:is(:hover, :focus-visible) { background: var(--hover); colo
   color: var(--fg);
   font-size: var(--t-sm);
   line-height: 1.55;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.gd2-panel { margin-block-end: var(--sp-4); }
+.gd2-panel { margin-block-end: var(--sp-4); min-width: 0; }
+.gd2-progress-card, .gd2-progress-card .c { min-width: 0; }
+.gd2-late-note { margin-block: var(--sp-1) var(--sp-2); }
+.ticket-closure {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--well);
+  color: var(--fg);
+  font-size: var(--t-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ticket-closure[data-tone="ok"] { background: var(--ok-bg); border-color: var(--ok-bd); }
+#agent-dashboard .ticket-closure a.delivery-link { display: inline; min-height: 0; font-weight: 600; }
+#agent-dashboard .ticket-closure a.delivery-link:hover { text-decoration: underline; }
 .gd2-panel p { margin: 0; }
 .gd2-result { display: grid; gap: var(--sp-3); margin: var(--sp-2) 0 0; }
 .gd2-result dt { margin-bottom: 2px; color: var(--fg-muted); font-size: var(--t-xs); font-weight: 600; }
@@ -6204,7 +6280,7 @@ button.gd2-step-body:is(:hover, :focus-visible) { background: var(--hover); colo
 .ticket-content > *, .ticket-results > * { margin-block: 0; }
 .ticket-content .agent-block { animation: none; }
 .ticket-results:empty { display: none; }
-.ticket-session { container: detail / inline-size; }
+.ticket-session { container: detail / inline-size; min-width: 0; }
 .ticket-session + .ticket-session { padding-top: var(--sp-3); margin-top: var(--sp-3); border-top: 1px solid var(--border); }
 .ticket-content details.delivery-card { padding-block: var(--sp-1); }
 .ticket-content details.delivery-card[open] { padding-block-end: var(--sp-3); }

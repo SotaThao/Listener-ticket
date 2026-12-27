@@ -2171,7 +2171,7 @@ def _overview_reports(source):
     rows = []
     for item in reports["items"]:
         row = _overview_fields(item, "number", "state", "headline", "title", "updated_at", "actions",
-                               "answerable", "gd2_state", "idle", "native")
+                               "answerable", "gd2_state", "idle", "native", "closure")
         if item.get("approved_revision"):
             row["approved_revision"] = True
         if item.get("line"):
@@ -2678,6 +2678,36 @@ _PATCH_LIMIT = 65536
 _PROGRESS_LIMIT = 4 << 20
 _JOB = re.compile(r"[1-9][0-9]{0,9}-(?:fix|repair|live)-[0-9a-f]{16}")
 _JOB_IMAGES = ("before", "after", "live")
+_CLOSURE_REASONS = frozenset(("completed", "not_planned", "duplicate"))
+
+
+def _report_closure(data, repo):
+    raw = data.get("closure")
+    if not isinstance(raw, dict):
+        return None
+    at = raw.get("at")
+    at = at if type(at) is int and 0 < at <= 9999999999 else 0
+    reason = raw.get("reason")
+    reason = reason if type(reason) is str and reason in _CLOSURE_REASONS else ""
+    prs = []
+    seen = set()
+    raw_prs = raw.get("prs")
+    if isinstance(raw_prs, list):
+        for pr in raw_prs[:5]:
+            if not isinstance(pr, dict):
+                continue
+            num = pr.get("number")
+            merged_at = pr.get("merged_at")
+            if type(num) is not int or num <= 0 or num in seen:
+                continue
+            if type(merged_at) is not int or not 0 < merged_at <= 9999999999:
+                continue
+            seen.add(num)
+            prs.append(dict(number=num, title=_bounded(pr.get("title"), 240), merged_at=merged_at,
+                            url=f"https://github.com/{repo}/pull/{num}"))
+    if not at and not reason and not prs:
+        return None
+    return dict(at=at, reason=reason, prs=prs)
 
 
 def _review_start(directory, nx):
@@ -3013,6 +3043,12 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
         previous = data["decision"]
         view.update(decision_actor=previous.get("actor"), decision_action=previous.get("action"),
                     decided_at=integer(previous.get("at")))
+    repo = nx.repository("be").name if nx else _REPORT_REPO
+    if data["state"] == "closed":
+        closure = _report_closure(data, repo)
+        if closure:
+            view["closure"] = closure
+            view["updated_at"] = max(view["updated_at"], closure["at"])
     stages = [stage for stage in ("gd2", "gd3") if _progress_path(directory, number, stage, nx).is_file()]
     if stages:
         view.update(progress=stages, native=True)
@@ -3027,7 +3063,6 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
         latest = history[0]
         view.update(decision_history=history, decision_actor=latest["actor"],
                     decision_action=latest["action"], decided_at=latest["at"])
-    repo = nx.repository("be").name if nx else _REPORT_REPO
     view.update(main=sha(data.get("main")), gd2_sha=sha(data.get("gd2_sha")),
                 model=text(data.get("model"), 100), effort=text(data.get("effort"), 12),
                 issue_url=f"https://github.com/{repo}/issues/{number}", tools=[],
@@ -3055,7 +3090,7 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
                                       start=integer(event.get("start")), end=integer(event.get("end"))))
     view.update(_agent_work(directory, number, data, nx))
     if (data["state"] in ("awaiting-approval", "executing", "stale", "execution-failed", "review-ready", "rejected", "gd2-unclear")
-            or data["state"] in ("cancelling", "cancelled") and data.get("plan")):
+            or data["state"] in ("cancelling", "cancelled", "closed") and isinstance(data.get("plan"), dict)):
         plan = data["plan"]
         findings = [dict(path=text(f.get("path"), 250), observation=text(f.get("observation")),
                          **({"repo": text(f.get("repo"), 2)} if nx else {}))

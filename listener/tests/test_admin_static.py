@@ -3420,7 +3420,7 @@ tickets.push(gd3(79, "Không thấy kết quả merge", "merge_hold", 5, 1, { ac
     expect($("delivery-card").querySelector('a[href="https://github.com/own/nexora/issues/47"]') && $("agent-body").textContent.includes("0.0125"), "cost and link");
     find('details[data-key="technical"]').open = true;
     const filter = find('#agent-body [data-mode="message"]');
-    expect(filter.textContent === "Kết luận (1)" && find('#agent-body [data-mode="thinking"]').textContent === "Suy luận (0)", "types");
+    expect(filter.textContent === "Kết luận (1)" && !find('#agent-body [data-mode="thinking"]'), "types");
     filter.focus(); filter.click();
     const opened = () => find('#agent-body details[data-key="gd2-round-2"]');
     expect(opened().open, "conclusion open");
@@ -4304,6 +4304,137 @@ window.fetch = async (path, options) => {
         self.assertEqual(ids["res-models-link"][1].get("href"), "#secrets/models")
         self.assertEqual(ids["res-keys-link"][1].get("href"), "#secrets/keys")
         self.assertEqual(ids["res-history-link"][1].get("href"), "#secrets/history")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_closed_ticket_and_trace_layout_and_refresh_icon_in_browser(self):
+        mock = TICKET_HTTP + r"""
+const tClosed = 1766664949, tMerged = 1766664538, tGd2Late = 1766686440;
+const closed99 = {
+  ...gd1(99, "Lỗi nút xem ảnh trong trình xem kính", "closed", 5),
+  progress: ["gd2"],
+  closure: {
+    at: tClosed,
+    reason: "completed",
+    prs: [{ number: 100, title: "hotfix/99_glass-viewer-buttons", merged_at: tMerged,
+      url: "https://github.com/PersonalProjectJob/microbig/pull/100" }],
+  },
+};
+const notPlanned98 = {
+  ...gd1(98, "Đổi màu nền không thực hiện", "closed", 15),
+  closure: { at: tClosed, reason: "not_planned", prs: [] },
+};
+reports.push(closed99, notPlanned98);
+const prog99 = {
+  number: 99, state: "closed",
+  gd2: {
+    status: "published", stage: "done", provider: "antigravity", model: "gemini-helium",
+    started_at: tGd2Late, updated_at: tGd2Late + 126, finished_at: tGd2Late + 126,
+    turn: 2, tool_calls_count: 2, thinking_count: 0, evidence_count: 4,
+    verdict: "Không tái hiện được",
+    result_summary: "- **Kết luận:** Không tái hiện được lỗi nút xem ảnh trên bản hiện tại.",
+    usage: { tokens_in: 933900, tokens_out: 13200 },
+    cost_estimate: { usd: 0.3222, pricing_mode: "subscription_equivalent" },
+    trace_steps: [
+      { kind: "tool", seq: 1, round: 1, ts: tGd2Late + 5, tool: "read_file", status: "done",
+        summary: '{"Path":"/data/agentfleet/gd2/projects/1498903305/[ĐÃ CHE]/task/ticket-99/context/telegram/01.jp...',
+        args: '{"Path":"/data/agentfleet/gd2/projects/1498903305/[ĐÃ CHE]/task/ticket-99/context/telegram/01.jpg"}',
+        result: "A".repeat(300) + "/very/long/path/without/spaces/" + "segment_".repeat(40) },
+      { kind: "tool", seq: 2, round: 1, ts: tGd2Late + 10, tool: "run_command", status: "done",
+        summary: '{"CommandLine":"npm run test:unit -- --grep glass-viewer-buttons"}',
+        args: '{"CommandLine":"npm run test:unit -- --grep glass-viewer-buttons"}', result: "ok" },
+      { kind: "message", seq: 3, round: 2, ts: tGd2Late + 120,
+        summary: "Đã hoàn tất kiểm chứng ticket `#99` và ghi kết quả vào: - [RESULT.md](file:///data/agentfleet/gd2/projects/1498903305/task/ticket-99/RESULT.md)",
+        text: "Đã hoàn tất kiểm chứng ticket #99." },
+    ],
+  },
+};
+const oneKindProgress = {
+  number: 98, state: "closed",
+  gd2: {
+    status: "done", stage: "done", provider: "codex", model: "gpt-6.3-astra",
+    started_at: tClosed - 300, updated_at: tClosed - 200, finished_at: tClosed - 200,
+    turn: 1, tool_calls_count: 1, thinking_count: 0,
+    trace_steps: [{ kind: "tool", seq: 1, round: 1, tool: "read_file", status: "done",
+      args: '{"Path":"/repo/src/index.tsx"}', summary: '{"Path":"/repo/src/index.tsx"}' }],
+  },
+};
+const prevFetch = window.fetch;
+let holdRefresh = null;
+window.fetch = async (path, options = {}) => {
+  const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+  if (holdRefresh && path.startsWith("/api/agent-reports")) await holdRefresh;
+  if (path === "/api/agent-reports/99") return json({ ...shop, ...closed99, issue_url: "https://github.com/PersonalProjectJob/microbig/issues/99" });
+  if (path === "/api/agent-reports/99/progress") return json({ ...shop, ...prog99 });
+  if (path === "/api/agent-reports/98") return json({ ...shop, ...notPlanned98, progress: ["gd2"], issue_url: "https://github.com/PersonalProjectJob/microbig/issues/98" });
+  if (path === "/api/agent-reports/98/progress") return json({ ...shop, ...oneKindProgress });
+  return prevFetch(path, options);
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("1498903305-99"), "closed 99 on board");
+    const c99 = card("1498903305-99"), c98 = card("1498903305-98"), c66 = card("1498903305-66");
+    expect(c99.closest(".board-column").dataset.place === "done", "99 in Xong");
+    expect(c99.textContent.includes("Đã xử lý · PR #100"), "99 label: " + c99.textContent);
+    expect(c98.closest(".board-column").dataset.place === "done" && c98.textContent.includes("Đã đóng, không làm"), "98 label");
+    expect(c66.closest(".board-column").dataset.place === "done" && c66.textContent.includes("Ticket đã đóng"), "66 label");
+    expect(!$("agent-project"), "#agent-project must be removed");
+    const btn = $("agent-refresh");
+    expect(btn.classList.contains("icon-btn") && btn.getAttribute("aria-label") === "Làm mới" && btn.title === "Làm mới", "refresh icon-btn attrs");
+    c99.click();
+    await until(() => $("ticket-closure"), "closure banner");
+    expect($("ticket-state").textContent === "Đã xử lý · PR #100", "detail state: " + $("ticket-state").textContent);
+    const banner = $("ticket-closure");
+    expect(banner.textContent.includes("Đã xử lý ngoài Agent") && banner.textContent.includes("PR #100 đã merge")
+      && banner.textContent.includes("Issue đóng"), "banner text: " + banner.textContent);
+    expect(banner.querySelector('a[href="https://github.com/PersonalProjectJob/microbig/pull/100"]')
+      && banner.querySelector('a[href="https://github.com/PersonalProjectJob/microbig/issues/99"]'), "banner links");
+    const steps = [...find("#ticket-steps .gd2-stepper").children];
+    expect(steps[4].dataset.state === "done" && steps[5].textContent.includes("Không theo dõi")
+      && steps[6].textContent.includes("Không theo dõi"), "stepper states");
+    await until(() => $("ticket-analysis"), "gd2 result");
+    expect($("ticket-analysis").textContent.includes("Không tái hiện được")
+      && $("ticket-analysis").textContent.includes("GĐ2 chạy sau khi ticket đã đóng, nên không còn thấy lỗi."), "gd2 late note");
+    expect(!find("#delivery-card h2").textContent.includes("GĐ2 chạy sau"), "not headline");
+    const tech = find('details[data-key="technical"]');
+    tech.open = true;
+    await until(() => tech.querySelector(".gd2-round"), "trace rounds");
+    expect(!tech.querySelector('[data-mode="thinking"]'), "0-count filter omitted");
+    expect(tech.querySelector('[data-mode="tool"]') && tech.querySelector('[data-mode="message"]'), "non-zero filters kept");
+    const previews = [...tech.querySelectorAll(".gd2-round-preview")].map(n => n.textContent);
+    expect(previews[0] === "read_file · 01.jpg", "clean tool preview: " + previews[0]);
+    expect(!previews[1].includes("`") && !previews[1].includes("file://") && previews[1].includes("RESULT.md"),
+      "clean markdown preview: " + previews[1]);
+    const r1 = tech.querySelector('details[data-key="gd2-round-1"]');
+    r1.open = true;
+    for (const d of r1.querySelectorAll("details")) d.open = true;
+    const cardRect = tech.getBoundingClientRect();
+    for (const el of tech.querySelectorAll(".gd2-trace, .gd2-round, .gd2-round > summary, .gd2-round-preview, .step, pre")) {
+      const r = el.getBoundingClientRect();
+      expect(r.right <= cardRect.right + 1, "overflow " + el.className + " " + r.right + " > " + cardRect.right);
+    }
+    go("1498903305/98");
+    await until(() => $("ticket-state")?.textContent === "Đã đóng, không làm", "98 detail");
+    const tech98 = find('details[data-key="technical"]');
+    tech98.open = true;
+    await until(() => tech98.querySelector(".gd2-round"), "98 trace");
+    expect(!tech98.querySelector(".gd2-trace-filters"), "single kind omits filter row");
+    if (innerWidth >= 768) {
+      const h = $("agent-title").getBoundingClientRect(), b = btn.getBoundingClientRect();
+      expect(Math.abs(h.top + h.height / 2 - (b.top + b.height / 2)) <= 6 && b.left >= h.right - 1, "head alignment");
+      let release;
+      holdRefresh = new Promise(r => { release = r; });
+      const beforeTop = h.top;
+      btn.focus(); btn.click();
+      expect(btn.getAttribute("aria-busy") === "true" && btn.dataset.loading === "true"
+        && document.activeElement === btn && Math.abs($("agent-title").getBoundingClientRect().top - beforeTop) < 1, "refresh busy");
+      release(); holdRefresh = null;
+      await until(() => !btn.dataset.loading, "refresh done");
+    }
+""")
+        for viewport in (390, 1366):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports"), "TICKET_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

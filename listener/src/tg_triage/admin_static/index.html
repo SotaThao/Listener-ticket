@@ -278,11 +278,13 @@
     <div id="delivery-notice" role="status" hidden></div>
     <section id="delivery-view" class="delivery-view" aria-label="Bảng ticket và cấu hình" hidden></section>
     <aside class="agent-sidebar" aria-labelledby="agent-title">
-      <h2 id="agent-title">Báo cáo Agent</h2>
-      <div class="agent-line"><span class="agent-note" id="agent-project"></span>
-        <button type="button" class="action-btn" id="agent-refresh">Làm mới</button>
+      <div class="agent-head">
+        <h2 id="agent-title">Báo cáo Agent</h2>
+        <button type="button" class="icon-btn" id="agent-refresh" aria-label="Làm mới" title="Làm mới">
+          <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
       </div>
-      <p id="agent-status" role="status" class="agent-note"></p>
+      <p id="agent-status" role="status" class="agent-note" hidden></p>
       <ol id="agent-list"></ol>
     </aside>
     <section class="agent-detail" aria-label="Chi tiết ticket">
