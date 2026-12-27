@@ -341,8 +341,8 @@ install_units_from_release() {
 
 wait_healthy() {
   local start_ms=$1 admin_bind=$2
-  local i main_pid
-  for i in $(seq 1 50); do
+  local main_pid
+  for _ in $(seq 1 50); do
     if systemctl is-active --quiet "$UNIT_BOT" && systemctl is-active --quiet "$UNIT_ADMIN"; then
       main_pid=$(systemctl show -p MainPID --value "$UNIT_BOT" 2>/dev/null || echo 0)
       if "$PYTHON_BIN" - "$DATA_DIR/trang-thai.json" "$start_ms" "$main_pid" "$admin_bind" <<'PY'
