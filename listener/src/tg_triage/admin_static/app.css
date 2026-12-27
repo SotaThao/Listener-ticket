@@ -6564,6 +6564,7 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
 .team-head { display: grid; gap: var(--sp-3); }
 .team-bullets { margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .team-said { white-space: pre-wrap; overflow-wrap: anywhere; }
+#team-body .delivery-actions [aria-pressed="true"] { border-color: currentColor; font-weight: 650; }
 .team-messages { max-height: 32dvh; overflow: auto; }
 .team-messages label { padding-block: var(--sp-2); cursor: pointer; }
 .team-messages label + label { border-top: 1px solid var(--border); }

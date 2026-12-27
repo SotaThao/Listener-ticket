@@ -2,6 +2,7 @@
 import { Refused } from '../step-journal/note.mjs'
 import { modelFor, sender } from './context.mjs'
 import { quotaOf } from './quota.mjs'
+import { oneLine } from './summary.mjs'
 
 const FULL = 95 // MM-54
 const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''
@@ -46,15 +47,16 @@ const TEXT = {
   'can-duyet': 'Có đề xuất cần duyệt.', 'can-quyet': 'Cần Owner quyết định:', 'mat-may': 'Đang chuyển máy:', 'cho-merge': 'Chờ merge:', xong: 'Đã xong và đã kiểm trên trang thật.',
   'khach-bo-sung': 'Người gửi bổ sung sau khi đã duyệt. Tự merge đã tắt:', 'khong-ro-da-gui': 'Không rõ tin này đã tới người gửi chưa. Xem trên kênh rồi xác nhận trong Admin:',
   'chuyen-khach': 'Không gửi được cho người gửi. Nhờ Owner chuyển:', 'kenh-loi': 'Kết nối không hoạt động:', 'tin-khong-ro': 'Tin không chắc là việc gì:', 'cho-may': 'Đang chờ máy:', 'het-quota': 'Hết hạn mức AI:', loi: 'Bot gặp lỗi:',
+  'bao-cao-ngay': 'Báo cáo ngày', 'bao-cao-tuan': 'Số liệu tuần',
 }
 /** One message to the Owner. It is only done with its receipt, otherwise the same one is sent again (MM-64). */
 export async function report(ctx, name, send) {
   const message = ctx.team.takeMessage('dieu-phoi', name)
   if (!message) return false
-  const { ticket } = message, head = ticket ? `[${ticket.du_an}] #${ticket.so} ${ticket.tieu_de}` : 'Hệ năm bot'
+  const { ticket } = message, head = ticket ? `[${ticket.du_an}] #${ticket.so} ${oneLine(ticket.tieu_de)}` : 'Hệ năm bot'
   try {
     const source = message.loai === 'chuyen-khach' && ticket?.nguon
     ctx.team.messageSent(name, message.id, await send([head, TEXT[message.loai] || message.loai, source, message.noi_dung].filter(Boolean).join('\n')))
-  } catch (error) { throw Object.assign(error, { again: true }) }
+  } catch (error) { throw Object.assign(error, { again: true, more: error.sent === false && ctx.team.ownerNotReached(name, message.id) }) }
   return true
 }

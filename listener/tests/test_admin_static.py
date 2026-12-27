@@ -99,6 +99,11 @@ window.fetch = async (path, options = {}) => {
     tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"], ke_hoach: { checks: ["TC-1: Đo khung ảnh"] } }, model: null, commit_merge: null } });
   if (path === "/api/agent-team/tickets/2") return reply(200, { ...common, ok: true, da_xem: 2, ticket: { ...other, nguon: "tg:1/8", noi_dung: "Đổi màu", tieu_chi: null },
     lich_su: [past[0], event(2, "ba", "hoi-khach", "dang-lam-ro", "cho-khach", { cau_hoi: "Màu nào?" })] });
+  if (path === "/api/agent-team/kpi/30") return reply(500, {});
+  if (path === "/api/agent-team/kpi/7") return reply(200, { ...common, ok: true, ngay: 7, so_lieu: { ticket: { moi: 4, xong: 2, dung: 0, dang_mo: 2 }, toc_do: { xep_hang: { n: 2, phut: 12.5 }, sua: { n: 2, phut: 120 }, giao: { n: 0, phut: null } },
+    owner: { duyet: { n: 1, phut: 30 }, quyet: { n: 0, phut: null }, merge: { n: 0, phut: null } }, token_moi_ticket: 12345, model: [{ model: "<i>m</i>", giao: 2, token: 5000, dat_lan_dau: { dat: 1, tong: 2, ty_le: 50 }, sua: { n: 2, phut: 120 }, du: false, theo_do_kho: [{ do_kho: "de", dat: 1, tong: 2, ty_le: 50 }] }],
+    may: [{ may: "Máy A", giao: 12, ban_sua: 11, mat: 1, chuyen_di: 1, du: true }], bot: [{ bot: "listener", theo_kenh: [{ kenh: "tg:1", ticket: 4 }] }, { bot: "ba", lam_ro: 4, bi_tra: 1, hoi_khach: 0 }, { bot: "dev", de_xuat: 4, bi_tra: 1 }, { bot: "qa", nghiem_thu: 2, ci_loi: 0, kiem_trang: { dat: 2, tong: 2, ty_le: 100 } }],
+    lap_lai: [{ ten: "CI không đạt", ticket: [{ id: 1, du_an: "demo", so: 7 }, { id: 2, du_an: "demo", so: 6 }, { id: 3, du_an: "demo", so: 5 }] }], chua_do: ["Tin bị Listener bỏ sót"] } });
   if (path === "/api/agent-team/commands") {
     const command = JSON.parse(options.body);
     if (["nhom", "tin"].includes(command.action)) { placed.push(command); return reply(202, { accepted: true }); }
@@ -139,6 +144,15 @@ TEAM_FLOW = r"""
     expect($("nav-team-count").textContent === "9" && $("team-status").textContent.includes("9 việc"), "one ticket, two receipts and all six groups");
     expect($("team-body").textContent.includes("5 nhóm"), "remaining groups");
     expect($("team-list").textContent.includes("Dự án thử · Ưu tiên 2") && $("team-body").textContent.includes("Hồ sơ lỗi"), "the project of a ticket, and a profile that is wrong");
+    press("team-kpi-7");
+    await until(() => $("team-body").textContent.includes("12.345"), "the numbers");
+    const said = $("team-body").textContent;
+    for (const text of ["12.5 phút · 2 lần", "2 giờ", "<i>m</i>", "đạt ngay lần đầu 1/2 (50%)", "CI không đạt: 3 ticket", "Dự án thử #7", "tin bị listener bỏ sót"]) expect(said.includes(text), "numbers: " + text);
+    expect(said.split("Chưa đủ 10").length === 2, "only the model has too few tickets to compare");
+    expect(document.documentElement.scrollWidth <= innerWidth, "the numbers fit on the screen");
+    press("team-kpi-30");
+    await until(() => $("team-body").textContent.includes("Chưa đếm được"), "a failure stays in its card");
+    expect($("team-body").textContent.includes("Mất kết nối"), "the other cards are still there");
     press("team-kenh");
     expect([...$("delivery-field-project").options].map(option => option.value).join() === "demo", "only a project we know can be chosen");
     $("delivery-cancel").click();

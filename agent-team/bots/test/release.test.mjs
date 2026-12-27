@@ -207,7 +207,7 @@ test('merged by the Owner, closed, changed by hand, or merged and not live', asy
     [{ status: 'merged', head: 'h1', commit: 'c1', deployed: 'verified' }, 'da-trien-khai', { commit: 'c1', boi: 'owner' }],
     [{ status: 'closed', head: 'h1' }, 'cho-owner'],
     [{ status: 'open', head: 'h2', reasons: ['other_content'] }, 'cho-owner'],
-    [{ status: 'merged', head: 'h1', commit: 'c1', deployed: 'unverified', proofs: { run: 'fail', version: 'wait' } }, 'cho-owner', { commit: 'c1', ly_do: 'PR #9 đã merge nhưng chưa lên trang thật: run.' }],
+    [{ status: 'merged', head: 'h1', commit: 'c1', deployed: 'unverified', proofs: { run: 'fail', version: 'wait' } }, 'cho-owner', { commit: 'c1', dung_ban: true, ly_do: 'PR #9 đã merge nhưng chưa lên trang thật: run.' }],
   ]) {
     const s = await released(t, { look })
     await watch(s.ctx)

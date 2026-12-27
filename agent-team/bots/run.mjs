@@ -15,6 +15,7 @@ import { fix, propose } from './dev.mjs'
 import { receive, sendOne, sortAndMake } from './listener.mjs'
 import { accept, live, reproduce } from './qa.mjs'
 import { deliver, watch } from './release.mjs'
+import { summarize } from './summary.mjs'
 import { sandboxEnv } from './tg-triage.mjs'
 
 const WORK = { 'dang-lam-ro': clarify, 'dang-tai-hien': reproduce, 'dang-de-xuat': propose, 'san-sang': assign, 'dang-chuyen': assign, 'dang-lam': fix, 'dang-kiem': accept, 'dang-giao': deliver, 'da-trien-khai': live }
@@ -101,7 +102,9 @@ async function main() {
   } else if (bot === 'dieu-phoi') {
     const to = settings.bao_cao, connection = to && connect(settings)[to.ket_noi]
     await Promise.all([loop(tickets), loop(async () => { lookAtMachines(ctx); return PAUSE }),
-      ...(connection ? [loop(async () => more(await report(ctx, name, text => connection.send(to.den, text))))] : [])])
+      ...(connection ? [loop(async () => more(await report(ctx, name, text => connection.send(to.den, text)))),
+        // A mistake in the numbers is written down by the loop and stops neither the reports above nor any other bot.
+        loop(() => { summarize(ctx, to.gio); return LATER })] : [])])
   } else await loop(tickets)
 }
 

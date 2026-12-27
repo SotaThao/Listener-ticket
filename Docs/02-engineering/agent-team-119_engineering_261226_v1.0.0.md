@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #119 · Hệ thống năm bot"
-version: "1.9.0"
+version: "1.10.0"
 status: draft
 area: platform
 created: 2026-12-26
@@ -11,7 +11,7 @@ owner: AlexChu
 # Engineering #119 · Hệ thống năm bot
 
 - **Ticket:** #119 · **Nhánh tích hợp:** `staging`
-- **Phiên bản** v1.8.0 · **Harness** AlexChu · **Thực hiện** Claude Code và Codex
+- **Phiên bản** v1.10.0 · **Harness** AlexChu · **Thực hiện** Claude Code và Codex
 - Năm phần đã có kiểm thử cục bộ với AI, GitHub và Telegram giả lập. Chưa cài lên máy vận hành.
 
 ## 1. Phạm vi
@@ -74,6 +74,7 @@ Chỉ dùng lại phần đọc GitHub. Phần ghi của GĐ3 không dùng lại
 | `bots/dev.mjs`, `qa.mjs`, `job.mjs`, `journaled.mjs`, `png.mjs` | Đề xuất, sửa, tái hiện, nghiệm thu; làm trong bản sao riêng; nhật ký từng bước; kiểm ảnh PNG đọc được |
 | `bots/release.mjs`, `github.mjs`, `github_cli.py` | Phần chương trình của QA & Release |
 | `bots/coordinator.mjs`, `quota.mjs` | Giao máy, chuyển máy, báo Owner |
+| `core/kpi.mjs`, `bots/summary.mjs` | Đếm số liệu từ lịch sử ticket; viết báo cáo ngày và tuần |
 
 ## 3. Trạng thái và bot
 
@@ -204,9 +205,23 @@ node agent-team/bots/run.mjs <cài đặt.json> dev <tên máy>
   "models": "<tệp model của Admin>", "routes": "<tệp khóa của hệ này>", "sandbox": "<đường dẫn script sandbox của tg-triage>",
   "quota": { "codex": "<tệp>", "vendors": "<tệp>" }, "nhat_ky": { "<mã dự án>": "<địa chỉ repo nhật ký>" },
   "ket_noi": { "tg-thu": { "loai": "telegram-bot", "khoa": "<tệp chứa token>" } },
-  "bao_cao": { "ket_noi": "tg-thu", "den": "<mã chat của Owner>" }
+  "bao_cao": { "ket_noi": "tg-thu", "den": "<mã chat của Owner>", "gio": 18 }
 }
 ```
+
+### Báo cáo và số liệu
+
+Bot Điều phối gửi một báo cáo mỗi ngày và một báo cáo mỗi Chủ nhật, lúc `bao_cao.gio` theo giờ Việt Nam (mặc định 18). Báo cáo ngày ghi việc đã xong, việc chờ Owner, số ticket chờ khách, sự cố và tình trạng máy. Báo cáo sau nối đúng mốc báo cáo trước, nên đổi giờ gửi hay chạy lại bot cũng không đếm sót hoặc đếm hai lần. Bot dừng qua giờ gửi thì gửi ngay khi chạy lại, gộp các ngày bị lỡ, tối đa bảy ngày. Không có việc gì thì không gửi. Mất biên nhận thì Owner có thể nhận lại đúng tin đó (MM-64). Tin bị từ chối ở lại hàng gửi, các tin sau được gửi trước.
+
+Admin, thẻ **Số liệu**, đếm 7, 30 hoặc 90 ngày khi Owner bấm. Cách đếm:
+
+- Chỉ dùng thao tác của Owner, CI, kết nối máy và kết quả trên trang thật. Bot không tự chấm điểm (MM-60).
+- Thời gian là giá trị giữa. Lúc ticket chờ Owner được tách riêng, không tính cho máy hay model (MM-62).
+- "Đạt ngay lần đầu" tính cho bản sửa đầu tiên sau mỗi lần duyệt, chốt khi merge hoặc khi bị trả lại. Merge đúng bản đã nghiệm thu là đạt, kể cả khi triển khai lỗi sau đó. Owner cho làm tiếp theo đề xuất cũ thì không tính là lần duyệt mới. Độ khó lấy theo lúc duyệt.
+- Chờ Owner merge chỉ tính lúc ticket chưa được ủy quyền.
+- Dưới 10 lượt thì chỉ hiện số, kèm nhãn chưa đủ để so sánh (MM-61).
+- Lỗi lặp ở từ ba ticket trở lên được nêu ra. Tạo ticket cải tiến là việc của Owner (MM-63).
+- Token lấy từ `usage.jsonl`. Một việc tính vào kỳ mà nó kết thúc.
 
 ### Thêm một dự án
 
@@ -238,7 +253,8 @@ Admin cần `AGENT_TEAM_FILE` (tệp `team.sqlite` trong `home`), và `AGENT_TEA
 - **Báo cáo cho Owner** gửi qua một kết nối bot, chưa qua tài khoản Telegram của trợ lý.
 - **Telegram:** bot trong nhóm phải tắt chế độ riêng tư mới đọc được tin. Mỗi token chỉ một hệ thống dùng.
 - **Issue GitHub** không tự đóng và không tự bình luận.
-- **Chưa có:** báo cáo hằng ngày, KPI, trang thêm máy có hướng dẫn (#115), bộ nối kênh thứ hai.
+- **Số liệu chưa đo được:** tin bị Listener bỏ sót, lỗi bị mở lại trong 14 ngày, thời gian máy kết nối, tiêu chí bị Owner sửa. Hàng chờ chưa ghi các dữ kiện này; Admin nói rõ thay vì hiện số 0.
+- **Chưa có:** trang thêm máy có hướng dẫn (#115), bộ nối kênh thứ hai.
 - **Merge:** giữa lần xem cuối và lúc GitHub merge còn một khoảng rất ngắn. GitHub từ chối nếu nhánh của PR đã đổi, nhưng không từ chối nếu chỉ `main` đổi.
 
 ## 7. Kiểm thử
@@ -404,3 +420,4 @@ Phiên kiểm tra khác chưa xem lại bản sửa này.
 | v1.7.0 | 2026-12-27 | Sửa 12 mục từ lượt kiểm tra chéo thứ ba |
 | v1.8.0 | 2026-12-27 | Sửa 10 trong 13 mục từ lượt kiểm tra chéo thứ tư, 3 mục còn lại ghi ở giới hạn |
 | v1.9.0 | 2026-12-27 | Sửa 15 mục từ lượt kiểm tra chéo thứ năm |
+| v1.10.0 | 2026-12-27 | Báo cáo ngày, báo cáo tuần và thẻ Số liệu trên Admin |

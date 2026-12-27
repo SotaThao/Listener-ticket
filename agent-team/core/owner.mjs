@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { refreshHandoff } from '../bots/context.mjs'
+import { numbers, repeatedText } from '../bots/summary.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { notesOf, noteText } from './contracts.mjs'
 import { ROLES, STATES } from './flow.mjs'
@@ -36,6 +37,13 @@ const ASKS = {
     ticket.luu_y = notesOf(history)
     if (ticket.de_xuat && ticket.luu_y.length) ticket.de_xuat.cach_sua += '\n\n' + noteText(ticket.luu_y)
     return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, du_lieu: clipped(event.du_lieu), ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin }
+  },
+  /** Only on request: it reads the history of every ticket of the period. */
+  kpi(team, { ngay }) {
+    if (![7, 30, 90].includes(ngay)) throw new Refused('data', 'Chọn 7, 30 hoặc 90 ngày.')
+    const now = Date.now()
+    const found = numbers({ home: dirname(file), team }, now - ngay * 86400000, now)
+    return { ngay, so_lieu: { ...found, lap_lai: found.lap_lai.map(item => ({ ...item, ten: repeatedText(item) })) } }
   },
   do(team, { action, id, data = {}, seen, actor }) {
     if (typeof data !== 'object' || data === null) throw new Refused('data', 'Dữ liệu không hợp lệ.')
