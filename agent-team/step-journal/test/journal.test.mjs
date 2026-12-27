@@ -1,7 +1,7 @@
 // Real Git, real processes, local folders. No network and no Agent.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -98,6 +98,21 @@ describe('step journal', { concurrency: 6 }, () => {
     assert.equal((await cli(c, 'resume', '--session', third.file)).code, 0)
     assert.equal(readFileSync(join(c, 'a.txt'), 'utf8'), 'một\r\nHAI\r\nba\r\nbốn\r\n')
     assert.equal(git(c, 'status', '--porcelain').split('\n').length, 2)
+  }))
+
+  test('an edit of the same length right after a Git command is not missed', given({}, async f => {
+    const file = join(f.a, 'a.txt'), index = join(f.a, '.git', 'index'), then = 1.6e9 // file, index and edit all in one tick of the clock
+    git(f.a, 'config', 'core.trustctime', 'false')
+    utimesSync(file, then, then)
+    git(f.a, 'update-index', '--refresh')
+    writeFileSync(file, 'một\nHAI\nba\n')
+    utimesSync(file, then, then)
+    utimesSync(index, then, then)
+    const lease = await f.start('one.json')
+    writeFileSync(f.at('n.md'), note('Sửa cùng độ dài'))
+    const ran = await cli(f.a, 'step', '--session', lease.file, '--note', f.at('n.md'))
+    assert.equal(ran.code, 0, ran.err)
+    assert.deepEqual(readFields(f.written('2026/ticket-92/buoc-01.md')).tep_da_sua, ['a.txt'])
   }))
 
   test('commits of the Agent count, and going back to the base is a state of its own', given({}, async f => {
