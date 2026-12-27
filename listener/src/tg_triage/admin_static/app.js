@@ -340,18 +340,18 @@
     document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", currentTheme);
     const label = isDark ? "Giao diện: Tối" : "Giao diện: Sáng";
     const toggle = $("theme-toggle");
-    if (toggle) toggle.setAttribute("aria-pressed", String(isDark));
+    if (toggle) {
+      toggle.title = isDark ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối";
+      toggle.setAttribute("aria-label", toggle.title);
+    }
     const loginToggle = $("login-theme-toggle");
     if (loginToggle) {
       loginToggle.setAttribute("aria-pressed", String(isDark));
       setText(loginToggle, label);
     }
-    const sun = $("theme-sun");
-    if (sun) sun.hidden = isDark;
-    const moon = $("theme-moon");
-    if (moon) moon.hidden = !isDark;
-    const themeLabel = $("theme-label");
-    if (themeLabel) setText(themeLabel, label);
+    // The icon is the theme in use. An SVG has no .hidden property, only the attribute.
+    $("theme-sun")?.toggleAttribute("hidden", isDark);
+    $("theme-moon")?.toggleAttribute("hidden", !isDark);
     writeStorage(themeStorageKey, currentTheme);
   }
 
@@ -3166,15 +3166,19 @@
       transitioning: "Đang chuyển trạng thái", unknown: "Chưa xác nhận"
     };
     const indicator = $("secret-bot-state");
-    const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null);
+    const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "mã tiến trình (PID) " + bot.pid : null);
     indicator.dataset.state = bot.state;
     setText(indicator, botText);
     const sidebarBotState = $("sidebar-bot-state");
     if (sidebarBotState) {
       sidebarBotState.dataset.state = bot.state;
-      setText(sidebarBotState, botText);
+      setText(sidebarBotState, { running: "Bot đang chạy", stopped: "Bot đang dừng",
+        transitioning: "Bot đang chuyển" }[bot.state] || "Bot chưa rõ");
       const pill = sidebarBotState.closest(".sidebar-bot-pill");
-      if (pill) pill.dataset.state = bot.state;
+      if (pill) {
+        pill.dataset.state = bot.state;
+        pill.title = botText + (bot.state === "running" ? ". Số này đổi mỗi khi bot khởi động lại." : "");
+      }
     }
     const sidebarBotDot = $("sidebar-bot-dot");
     if (sidebarBotDot) sidebarBotDot.dataset.state = bot.state;
@@ -6513,32 +6517,39 @@
     return [index, { failed: "failed", queued: "wait" }[progress?.status] || "active"];
   }
 
+  const stepStates = {
+    done: ["✓", "Đã xong"], active: ["▶", "Agent đang làm"], wait: ["?", "Chờ bạn"],
+    hold: ["Ⅱ", "Chờ hệ thống"], failed: ["!", "Có lỗi"], skipped: ["–", "Đã bỏ qua"], pending: ["", "Chưa tới"]
+  };
+
   function renderStepper(labels, [current, how]) {
     const wrap = element("div", "gd2-visual");
     const stepper = element("ol", "gd2-stepper");
     stepper.dataset.steps = String(labels.length);
+    stepper.dataset.current = String(current + 1);
     stepper.setAttribute("aria-label", "Tiến trình");
     labels.forEach((label, index) => {
       const state = index < current ? "done" : index === current ? how : "pending";
       const item = element("li", "gd2-step");
       item.dataset.state = state;
-      if (index === current) item.setAttribute("aria-current", "step");
-      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "failed" ? "!" : String(index + 1));
-      item.append(dot, element("span", "gd2-step-label", label));
+      const body = element("span", "gd2-step-body");
+      const [symbol, word] = stepStates[state] || stepStates.pending;
+      if (index === current) body.setAttribute("aria-current", "step");
+      if (index) {
+        const line = element("span", "gd2-step-line");
+        line.setAttribute("aria-hidden", "true");
+        if (index <= current) line.classList.add("filled");
+        item.append(line);
+      }
+      const dot = element("span", "gd2-step-dot", symbol || String(index + 1));
+      dot.setAttribute("aria-hidden", "true");
+      const name = element("span", "gd2-step-label", label);
+      name.setAttribute("aria-hidden", "true");
+      body.append(dot, name, element("span", "sr-only", label + " · " + word));
+      item.append(body);
       stepper.append(item);
     });
-    const percent = Math.min(100, Math.round((current + (how === "done" ? 0 : .5)) / labels.length * 10) * 10);
-    const track = element("div", "gd2-bar-track");
-    track.setAttribute("role", "progressbar");
-    track.setAttribute("aria-label", "Tiến độ");
-    track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", String(percent));
-    const fill = element("div", "gd2-bar-fill");
-    fill.dataset.state = how;
-    fill.dataset.pct = String(percent);
-    track.append(fill);
-    wrap.append(stepper, track);
+    wrap.append(stepper);
     return wrap;
   }
 
@@ -9461,17 +9472,39 @@
     target.focus({ preventScroll: true });
   });
 
+  const teamNavMeta = {
+    overview: { group: "Agent system", title: "Tổng quan" },
+    tickets: { group: "Giám sát", title: "Ticket" },
+    costs: { group: "Giám sát", title: "Chi phí" },
+    metrics: { group: "Giám sát", title: "Số liệu" },
+    projects: { group: "Tài nguyên & Cài đặt", title: "Dự án" },
+    machines: { group: "Tài nguyên & Cài đặt", title: "Máy trạm" },
+    telegram: { group: "Tài nguyên & Cài đặt", title: "Telegram & Kênh" },
+    github: { group: "Tài nguyên & Cài đặt", title: "GitHub" },
+  };
+  const teamHashPattern = /^#agent-team(?:\/(?:[1-9]\d{0,9}|tickets|costs|metrics|projects|machines|telegram|github))?$/;
+
+  function teamSection() {
+    if (/^#agent-team\/[1-9]\d{0,9}$/.test(location.hash)) return "tickets";
+    const match = /^#agent-team\/(tickets|costs|metrics|projects|machines|telegram|github)$/.exec(location.hash);
+    return match ? match[1] : "overview";
+  }
+
   function syncNavState() {
     const batchView = view === "batches";
     const runView = view === "runs";
     const costView = view === "costs";
     const agentView = view === "agents";
     const secretView = view === "secrets";
+    const teamSec = view === "team" ? teamSection() : "";
     $("batch-view-link")?.setAttribute("aria-current", String(batchView));
     $("run-view-link")?.setAttribute("aria-current", String(runView));
     $("costs-view-link")?.setAttribute("aria-current", String(costView));
     $("agent-view-link")?.setAttribute("aria-current", String(agentView));
-    $("team-view-link")?.setAttribute("aria-current", String(view === "team"));
+    $("team-view-link")?.setAttribute("aria-current", String(!agentTeamOnly && view === "team"));
+    for (const link of document.querySelectorAll("[data-team-nav]")) {
+      link.setAttribute("aria-current", String(agentTeamOnly && view === "team" && link.dataset.teamNav === teamSec));
+    }
     $("secrets-view-link")?.setAttribute("aria-current", String(secretView && resourceTab === "all"));
     for (const link of document.querySelectorAll("[data-resource-link]")) {
       const target = link.dataset.resourceLink || (/^#secrets\/([a-z]+)$/.exec(link.getAttribute("href") || "")?.[1] ?? "all");
@@ -9488,8 +9521,15 @@
     if (view === "runs") title = "Nhật ký lượt";
     else if (view === "costs") title = "Chi phí";
     else if (view === "agents") title = "Báo cáo Agent";
-    else if (view === "team") title = "Agent system";
-    else if (view === "secrets") {
+    else if (view === "team") {
+      if (agentTeamOnly) {
+        const meta = teamNavMeta[teamSection()] || teamNavMeta.overview;
+        group = meta.group;
+        title = meta.title;
+      } else {
+        title = "Agent system";
+      }
+    } else if (view === "secrets") {
       group = "Tài nguyên & Cài đặt";
       title = (resourceMeta[resourceTab] || resourceMeta.all).title;
     }
@@ -9510,15 +9550,16 @@
   function syncAgentTeamOnlyChrome() {
     const only = agentTeamOnly;
     if ($("project-switcher")) $("project-switcher").hidden = !active || only;
-    for (const id of ["batch-view-link", "run-view-link", "costs-view-link", "agent-view-link"]) {
-      const node = $(id);
-      if (node) node.hidden = only;
+    for (const link of document.querySelectorAll("#view-nav a:not([data-team-nav])")) {
+      if (link.id === "team-view-link") {
+        if (only) link.hidden = true;
+      } else {
+        link.hidden = only;
+      }
     }
-    const groups = [...document.querySelectorAll("#view-nav .nav-group")];
-    if (groups[1]) groups[1].hidden = only;
+    for (const link of document.querySelectorAll("#view-nav a[data-team-nav]")) link.hidden = !only;
     const botPill = document.querySelector(".sidebar-bot-pill");
     if (botPill) botPill.hidden = only;
-    if (only && $("team-view-link")) $("team-view-link").hidden = false;
   }
 
   function syncView() {
@@ -9531,7 +9572,7 @@
     const ticketMatch = /^#agent-reports(?:\/([1-9]\d{0,9}))?$/.exec(location.hash);
     let nextView;
     if (agentTeamOnly) {
-      if (!/^#agent-team(?:\/[1-9]\d{0,9})?$/.test(location.hash)) {
+      if (!teamHashPattern.test(location.hash)) {
         try { history.replaceState(null, "", "#agent-team"); } catch { location.hash = "#agent-team"; }
       }
       nextView = "team";
@@ -9539,7 +9580,7 @@
       nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
         : location.hash === "#costs" ? "costs"
         : ticketMatch ? "agents"
-        : teamView && /^#agent-team(?:\/[1-9]\d{0,9})?$/.test(location.hash) ? "team"
+        : teamView && teamHashPattern.test(location.hash) ? "team"
         : id !== null || location.hash === "#runs" ? "runs" : "batches";
     }
     if (narrowNav.matches) closeSidebarDrawer();
@@ -9552,6 +9593,8 @@
       } else if (view === "agents") {
         openAgentAddress(Number(ticketMatch[1]) || null);
       } else if (view === "team") {
+        syncNavState();
+        syncTopbar();
         teamView.show();
       } else if (view === "secrets") {
         applyResourceTab(nextResourceTab);
@@ -9685,9 +9728,12 @@
     const sidebarBotState = $("sidebar-bot-state");
     if (sidebarBotState) {
       delete sidebarBotState.dataset.state;
-      setText(sidebarBotState, "Bot: Chưa xác nhận");
+      setText(sidebarBotState, "Bot chưa rõ");
       const pill = sidebarBotState.closest(".sidebar-bot-pill");
-      if (pill) delete pill.dataset.state;
+      if (pill) {
+        delete pill.dataset.state;
+        pill.removeAttribute("title");
+      }
     }
     const sidebarBotDot = $("sidebar-bot-dot");
     if (sidebarBotDot) delete sidebarBotDot.dataset.state;
@@ -9957,12 +10003,13 @@
   });
   $("logout").addEventListener("click", async () => {
     $("logout").disabled = true;
+    setStatus($("logout-error"), "");
     try {
       const response = await request("/api/logout", { method: "POST" });
       if (response?.ok) showLogin("Bạn đã đăng xuất.");
       else if (response) throw new Error();
     } catch {
-      setText($("logout").lastElementChild, "Chưa đăng xuất được. Thử lại");
+      setStatus($("logout-error"), "Chưa đăng xuất được. Thử lại.");
     } finally {
       $("logout").disabled = false;
     }
@@ -10038,6 +10085,7 @@
     }
   });
   document.addEventListener("visibilitychange", () => {
+    document.documentElement.classList.toggle("tab-hidden", document.hidden);
     if (agentTeamOnly) return;
     if (view === "agents") {
       if (document.hidden) clearTimeout(agentTimer);
@@ -10079,7 +10127,8 @@
 
   // The page of the five bots lives in team.js and is built from the parts of this one.
   teamView = window.agentTeam?.({ $, element, setText, setStatus, reconcileRows, request, renderStepper, renderTrace, deliveryButton, deliveryTag,
-    deliveryCardBlock, pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active: () => active, onlyAgentTeam: () => agentTeamOnly });
+    deliveryCardBlock, pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand,
+    formatUsd, formatCompactTokens, number, active: () => active, onlyAgentTeam: () => agentTeamOnly });
 
   initTheme();
   initSidebar();

@@ -949,6 +949,52 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertIsNone(seen["vendor_client"])
         self.assertTrue(seen["only_agent_team"])
 
+    def test_agent_team_costs_endpoint_and_filters(self):
+        fake = Fake(self.root)
+        self.serve(fake, only_agent_team=True)
+        headers = self.session()
+
+        # Without usage.jsonl, returns clean zero summary.
+        status, empty, _ = self.request("/api/agent-team/costs?days=7&bot=all", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(empty["summary"]["total_turns"], 0)
+        self.assertEqual(empty["summary"]["total_cost_usd"], 0.0)
+        self.assertEqual(empty["by_bot"], [])
+
+        # Write real usage lines into team.home/usage.jsonl (strictly isolated from legacy paths).
+        now = int(self.now)
+        usage_lines = [
+            json.dumps({"ts": now - 3600, "stage": "ba", "ticket_key": "1", "ticket_ref": "SotaThao/microbig#140",
+                        "provider": "openai", "model": "gpt-4o-mini", "tokens_in": 10000, "cache_hit_tokens": 2000, "tokens_out": 2000}),
+            json.dumps({"ts": now - 7200, "stage": "dev", "ticket_key": "2", "ticket_ref": "SotaThao/microbig#142",
+                        "provider": "openai", "model": "gpt-4o-mini", "tokens_in": 20000, "cache_hit_tokens": 0, "tokens_out": 5000}),
+            json.dumps({"ts": now - 20 * 86400, "stage": "qa", "ticket_key": "3", "ticket_ref": "SotaThao/microbig#99",
+                        "provider": "openai", "model": "gpt-4o-mini", "tokens_in": 8000, "cache_hit_tokens": 0, "tokens_out": 1000}),
+        ]
+        (self.root / "usage.jsonl").write_text("\n".join(usage_lines) + "\n", encoding="utf-8")
+
+        status, body, _ = self.request("/api/agent-team/costs?days=7&bot=all", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["summary"]["total_turns"], 2)
+        self.assertEqual(body["summary"]["tokens_in"], 30000)
+        self.assertEqual(body["summary"]["tokens_out"], 7000)
+        self.assertEqual({row["bot"] for row in body["by_bot"]}, {"ba", "dev"})
+        self.assertEqual(len(body["by_ticket"]), 2)
+
+        status, filtered, _ = self.request("/api/agent-team/costs?days=30&bot=qa", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(filtered["summary"]["total_turns"], 1)
+        self.assertEqual(filtered["by_bot"][0]["bot"], "qa")
+
+        # Main view includes 7-day cost summary for the overview KPI tile.
+        status, view, _ = self.request("/api/agent-team", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(view["chi_phi_7_ngay"]["total_turns"], 2)
+
+        # Invalid query parameters are rejected with 400.
+        self.assertEqual(self.request("/api/agent-team/costs?bot=unknown_bot", headers=headers)[0], 400)
+        self.assertEqual(self.request("/api/agent-team/costs?days=abc", headers=headers)[0], 400)
+
 
 if __name__ == "__main__":
     unittest.main()
