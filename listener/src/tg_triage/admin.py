@@ -2673,12 +2673,19 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             self.server.delivery_posts.release()
 
-    def _team_get(self, path):
+    def _team_get(self, path, query=""):
         context, team = self.server.sessions.context(self._sid()), self.server.agent_team
         if context is None:
             self._json(401, {"error": "unauthorized"})
         elif team is None:
             self._json(200, {"configured": False})
+        elif path == "/api/agent-team/costs":
+            try:
+                result = agent_team_admin.costs_view(team.home, query, self.server.clock())
+            except ValueError:
+                self._json(400, {"error": "bad_request"})
+            else:
+                self._json(200, dict(result, configured=True))
         else:
             match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos)|/projects/([a-z][a-z0-9-]{0,40}))?", path)
             try:
@@ -2716,6 +2723,7 @@ class _Handler(BaseHTTPRequestHandler):
                         "nhom_cho": [],
                         "nhom_con_lai": 0,
                         "du_an": [],
+                        "chi_phi_7_ngay": agent_team_admin.costs_view(team.home, "days=7", self.server.clock())["summary"],
                         "csrf_token": context[0],
                         "confirm_seconds": self.server.sessions.confirm_left(self._sid(), self.client_address[0]),
                     })
@@ -2726,6 +2734,8 @@ class _Handler(BaseHTTPRequestHandler):
                 # What the bots write while they work has the shape of GĐ2 and GĐ3, so it is read the same way.
                 works = [_agent_progress(team.home / "projects" / answer["ticket"]["du_an"], answer["ticket"]["so"], bot) for bot in ("ba", "qa", "dev", "giao")]
                 answer["tien_do"] = max(filter(None, works), key=lambda work: work["updated_at"] or 0, default=None)
+            elif not (match[2] or match[3] or match[4]):
+                answer["chi_phi_7_ngay"] = agent_team_admin.costs_view(team.home, "days=7", self.server.clock())["summary"]
             self._json(200, dict(answer, configured=True, csrf_token=context[0],
                                  confirm_seconds=self.server.sessions.confirm_left(self._sid(), self.client_address[0])))
 
@@ -3084,7 +3094,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._delivery_get(path)
             return
         if path == "/api/agent-team" or path.startswith("/api/agent-team/"):
-            self._team_get(path)
+            self._team_get(path, urlsplit(self.path).query)
             return
         if self.path == "/api/agent-reports/models":
             context = self.server.sessions.context(self._sid())

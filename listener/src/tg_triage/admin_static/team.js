@@ -3,7 +3,9 @@
 window.agentTeam = parts => {
   "use strict";
   const { $, element, setText, setStatus, reconcileRows, request, renderStepper, renderTrace, deliveryButton, deliveryTag, deliveryCardBlock,
-    pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active, onlyAgentTeam = () => false } = parts;
+    pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand,
+    formatUsd = v => "$" + Number(v || 0).toFixed(2), formatCompactTokens = v => String(v || 0), number = v => String(v || 0),
+    active, onlyAgentTeam = () => false } = parts;
   const POLL = 5000;
   const main = $("team-dashboard"), body = $("team-body"), stepBox = $("team-step");
   const labels = ["Làm rõ", "Tái hiện", "Đề xuất", "Duyệt", "Sửa", "Kiểm", "Merge", "Kiểm trang", "Xong"];
@@ -22,24 +24,44 @@ window.agentTeam = parts => {
     "tra-ban-sua": "Đã có bản sửa", "mat-may": "Mất kết nối máy", "nghiem-thu-dat": "Nghiệm thu đạt", "khong-dat": "Không đạt, sửa lại", "da-tao-pr": "Đã có PR", "ci-loi": "CI không đạt", "bat-dau-merge": "Bắt đầu merge",
     "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Trả lời",
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
-  let data = null, ticket = null, numbers = null, install = null, guide = null, ghNotice = null, tgNotice = null, reportLink = null, projNotice = null, sysNotice = null;
+  let data = null, ticket = null, numbers = null, costs = null, costsDays = 7, costsBot = "all", costsAsked = 0, install = null, guide = null, ghNotice = null, tgNotice = null, reportLink = null, projNotice = null, sysNotice = null;
   let pendingReqs = new Map(); // id -> action label for requests that exceeded 15s
-  let listKey = "", bodyKey = "", stepKey = "", stepOf = "github", tgLeft = "", drawn = null, timer = 0, asked = 0, shown = false;
+  let listKey = "", bodyKey = "", stepKey = "", stepOf = "github", tgLeft = "", drawn = "", timer = 0, asked = 0, shown = false;
 
   const chosen = () => Number(/^#agent-team\/([1-9]\d{0,9})$/.exec(location.hash)?.[1]) || null;
+  const section = () => {
+    if (chosen() !== null) return "tickets";
+    const match = /^#agent-team\/(tickets|costs|metrics|projects|machines|telegram|github)$/.exec(location.hash);
+    return match ? match[1] : "overview";
+  };
+  const cardSections = {
+    "team-card-setup": "overview", "team-card-system": "overview",
+    "team-card-projects": "projects", "team-card-machines": "machines",
+    "team-card-telegram": "telegram", "team-card-channels": "telegram",
+    "team-card-github": "github",
+  };
   const when = iso => new Date(iso).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
   const projectName = ma => data.du_an.find(project => project.ma === ma)?.ten || ma;
   const quote = text => element("p", "delivery-quote team-said", text);
   const bullets = lines => { const list = element("ul", "team-bullets"); list.append(...lines.map(line => element("li", "", line))); return list; };
   const line = text => element("p", "", text);
   const cardWithId = (id, title, ...children) => { const c = deliveryCardBlock(title, ...children); c.id = id; return c; };
-  const jumpTo = id => { const target = $(id); if (target) { target.scrollIntoView({ block: "start" }); target.querySelector("button")?.focus({ preventScroll: true }); } };
+  const focusCard = id => { const target = $(id); if (target) { target.scrollIntoView({ block: "start" }); target.querySelector("button")?.focus({ preventScroll: true }); } };
+  const jumpTo = id => {
+    const dest = onlyAgentTeam() ? cardSections[id] : null;
+    if (dest && section() !== dest) {
+      location.hash = dest === "overview" ? "#agent-team" : "#agent-team/" + dest;
+      setTimeout(() => focusCard(id), 0);
+      return;
+    }
+    focusCard(id);
+  };
 
   // --- decisions ----------------------------------------------------------------
   /** `spec`: { title, ok, action, body, payload, clearSecret }. Nothing is sent before the Owner has confirmed. */
   function decide(spec) {
     const id = spec.id ?? null, seen = id === null ? null : ticket.da_xem, askNow = typeof spec.action === "function" ? true : alwaysAsk.includes(spec.action);
-    openDeliveryDialog({ payload: () => ({}), ...spec, done: undefined, ticket: askNow ? null : id ?? 0, revision: null, // null always asks for the password
+    openDeliveryDialog({ payload: () => ({}), ...spec, done: undefined, askPassword: askNow, ticket: askNow ? null : id ?? 0, revision: null, // null always asks for the password
       accepted: reply => {
         if (reply?.result?.dang_lam && reply.result.ma_yeu_cau) {
           pendingReqs.set(reply.result.ma_yeu_cau, spec.title);
@@ -110,26 +132,40 @@ window.agentTeam = parts => {
 
   // --- one ticket ---------------------------------------------------------------
   function ticketNodes() {
-    const t = ticket.ticket, stopped = ["cho-owner", "da-dung"].includes(t.trang_thai);
+    const t = ticket.ticket, stopped = ["cho-owner", "da-dung"].includes(t.trang_thai), needsMe = mine(t);
     const came = ticket.lich_su.findLast(event => event.den === t.trang_thai && event.tu !== event.den); // what brought it here
     const before = stopped ? came?.tu : t.trang_thai;
     const head = element("div", "team-head"), current = at[before] ?? 0;
     const known = ticket.lich_su.findLast(event => event.su_kien.startsWith("ro-"))?.su_kien === "ro-viec"; // a task: there is no bug to reproduce
-    head.append(element("h2", "", "#" + t.so + " " + t.tieu_de), renderStepper(known ? labels.filter((_, step) => step !== 1) : labels, [known && current > 1 ? current - 1 : current, t.trang_thai === "hoan-thanh" ? "done" : stopped ? "failed" : tones[t.trang_thai] ? "wait" : "active"]));
+    const titleRow = element("div", "team-title-row");
+    titleRow.append(element("h2", "", "#" + t.so + " " + t.tieu_de), element("span", "proj-tag", projectName(t.du_an)));
+    head.append(titleRow, renderStepper(known ? labels.filter((_, step) => step !== 1) : labels, [known && current > 1 ? current - 1 : current, t.trang_thai === "hoan-thanh" ? "done" : stopped ? "failed" : tones[t.trang_thai] ? "wait" : "active"]));
     const buttons = element("div", "delivery-actions");
     buttons.append(...actions(t));
     const question = stopped || t.trang_thai === "cho-khach" ? came?.du_lieu.cau_hoi || came?.du_lieu.ly_do : "";
-    const nodes = [head, deliveryCardBlock("Hiện tại", pairs([["Dự án", projectName(t.du_an)], ["Trạng thái", deliveryTag(t.ten_trang_thai, tones[t.trang_thai] || "run")], ["Ưu tiên", t.uu_tien], ["Độ khó", { de: "Dễ", vua: "Vừa", kho: "Khó" }[t.do_kho] || "Chưa rõ"],
-      ["Nguồn", t.nguon === "owner" ? "Owner giao" : t.nguon], ...(t.may ? [["Máy", t.may], ["Model", t.model]] : []), ...(t.pr ? [["PR", "#" + t.pr]] : []), ["Ủy quyền", t.uy_quyen === FULL ? "Toàn bộ" : t.uy_quyen ? "Tự merge" : "Chưa"]]),
-    question && quote(question), buttons.childElementCount ? buttons : null)];
-    if (t.de_xuat) nodes.push(deliveryCardBlock("Đề xuất", element("p", "team-said", t.de_xuat.nguyen_nhan), element("p", "team-said", t.de_xuat.cach_sua), element("p", "agent-note", "Tệp được sửa"), bullets(t.de_xuat.tep),
+    const decision = element("section", "delivery-card delivery-next");
+    decision.id = "team-decision";
+    if (needsMe) decision.dataset.who = "me";
+    else if (stopped) decision.dataset.tone = "danger";
+    else if (t.trang_thai !== "hoan-thanh") decision.dataset.who = "sys";
+    const kicker = needsMe ? "Cần bạn quyết định" : t.trang_thai === "hoan-thanh" ? "Đã hoàn thành" : t.trang_thai === "da-dung" ? "Đã dừng" : "Việc tiếp theo";
+    decision.append(
+      element("span", "delivery-kicker", kicker),
+      element("h3", "", "Hiện tại"),
+      pairs([["Dự án", projectName(t.du_an)], ["Trạng thái", deliveryTag(t.ten_trang_thai, tones[t.trang_thai] || "run")], ["Ưu tiên", t.uu_tien], ["Độ khó", { de: "Dễ", vua: "Vừa", kho: "Khó" }[t.do_kho] || "Chưa rõ"],
+        ["Nguồn", t.nguon === "owner" ? "Owner giao" : t.nguon || "Chưa rõ"], ...(t.may ? [["Máy", t.may], ["Model", t.model]] : []), ...(t.pr ? [["PR", "#" + t.pr]] : []), ["Ủy quyền", t.uy_quyen === FULL ? "Toàn bộ" : t.uy_quyen ? "Tự merge" : "Chưa"]]),
+      ...(question ? [quote(question)] : []),
+      ...(buttons.childElementCount ? [buttons] : [])
+    );
+    const contentNodes = [];
+    if (t.de_xuat) contentNodes.push(deliveryCardBlock("Đề xuất", element("p", "team-said", t.de_xuat.nguyen_nhan), element("p", "team-said", t.de_xuat.cach_sua), element("p", "agent-note", "Tệp được sửa"), bullets(t.de_xuat.tep),
       ...(t.de_xuat.ke_hoach?.checks?.length ? [element("p", "agent-note", "DEV sẽ kiểm"), bullets(t.de_xuat.ke_hoach.checks)] : [])));
-    if (t.tieu_chi) nodes.push(deliveryCardBlock("Tiêu chí nghiệm thu", bullets(t.tieu_chi)));
-    nodes.push(deliveryCardBlock("Nội dung người gửi", quote(t.noi_dung)));
+    if (t.tieu_chi) contentNodes.push(deliveryCardBlock("Tiêu chí nghiệm thu", bullets(t.tieu_chi)));
+    if (t.noi_dung) contentNodes.push(deliveryCardBlock("Nội dung người gửi", quote(t.noi_dung)));
     if (ticket.tien_do) {
       const panel = element("div"), work = ticket.tien_do, trace = renderTrace(panel, work, "team");
       panel.append(element("p", "agent-note", [work.model, work.last_detail || work.last_action, work.error].filter(Boolean).join(" · ")), ...(trace ? [trace] : []));
-      nodes.push(deliveryCardBlock(work.status === "running" ? "Agent đang làm" : "Lần làm gần nhất", panel));
+      contentNodes.push(deliveryCardBlock(work.status === "running" ? "Agent đang làm" : "Lần làm gần nhất", panel));
     }
     const history = element("ol", "team-rows");
     for (const event of [...ticket.lich_su].reverse()) {
@@ -140,11 +176,46 @@ window.agentTeam = parts => {
       row.append(what, element("span", "agent-note", when(event.luc)));
       history.append(row);
     }
-    nodes.push(deliveryCardBlock("Lịch sử", history));
-    return nodes;
+    contentNodes.push(deliveryCardBlock("Lịch sử", history));
+    if (onlyAgentTeam()) {
+      const grid = element("div", "team-ticket-grid"), content = element("div", "ticket-content");
+      content.append(...contentNodes);
+      grid.append(decision, content);
+      return [head, grid];
+    }
+    return [head, decision, ...contentNodes];
   }
 
   // --- helpers ------------------------------------------------------------------
+  function svgIcon(paths, size = 16) {
+    const ns = document.querySelector("svg")?.namespaceURI;
+    if (!ns) return null;
+    const svg = document.createElementNS(ns, "svg");
+    for (const [k, v] of [["width", String(size)], ["height", String(size)], ["viewBox", "0 0 24 24"], ["stroke", "currentColor"],
+      ["stroke-width", "1.75"], ["fill", "none"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["aria-hidden", "true"]]) {
+      svg.setAttribute(k, v);
+    }
+    for (const item of paths) {
+      const node = document.createElementNS(ns, item.tag || "path");
+      for (const [k, v] of Object.entries(item)) if (k !== "tag") node.setAttribute(k, v);
+      svg.append(node);
+    }
+    return svg;
+  }
+
+  function infoButton(ariaLabel, run, key) {
+    const btn = deliveryButton("", "team-info", run, key);
+    btn.title = ariaLabel;
+    btn.setAttribute("aria-label", ariaLabel);
+    const icon = svgIcon([
+      { tag: "circle", cx: "12", cy: "12", r: "9" },
+      { d: "M12 16v-4" },
+      { d: "M12 8h.01" },
+    ], 16);
+    if (icon) btn.append(icon);
+    else btn.textContent = "i";
+    return btn;
+  }
   const rows = (items, make) => { const list = element("ul", "team-rows"); for (const item of items) { const row = element("li"); row.append(...make(item).filter(Boolean)); list.append(row); } return list; };
   const nameOf = (text, note) => { const node = element("div", "team-name"); node.append(element("div", "", text), ...(note ? [element("div", "agent-note", note)] : [])); return node; };
   const part = (title, ...nodes) => { const node = element("section"); node.append(element("p", "agent-note", title), ...nodes.filter(Boolean)); return node; };
@@ -222,8 +293,7 @@ window.agentTeam = parts => {
     panel.append(...contentNodes, closeRow);
     return (field, key) => {
       const label = field.querySelector("label"), head = element("div", "team-field-head");
-      const btn = deliveryButton("i", "team-info", () => toggle(btn, head), key);
-      btn.setAttribute("aria-label", ariaLabel);
+      const btn = infoButton(ariaLabel, () => toggle(btn, head), key);
       btn.setAttribute("aria-expanded", "false");
       btn.setAttribute("aria-controls", panelId);
       buttons.push(btn);
@@ -1081,9 +1151,329 @@ window.agentTeam = parts => {
       line(full.length ? "Được quyết thay bạn ở " + full.map(item => "#" + item.so).join(", ") + "." : "Chưa được ủy quyền ticket nào, nên chỉ xem và đề nghị."), tail);
   }
 
-  function overviewNodes() {
+  function refreshIconButton(onRefresh) {
+    const btn = element("button", "icon-btn");
+    btn.type = "button";
+    btn.dataset.key = "team-refresh";
+    btn.title = "Làm mới";
+    btn.setAttribute("aria-label", "Làm mới");
+    const icon = svgIcon([{ d: "M21 12a9 9 0 1 1-2.64-6.36" }, { d: "M21 3v6h-6" }], 16);
+    if (icon) btn.append(icon);
+    else btn.textContent = "↻";
+    btn.addEventListener("click", () => { void load(); onRefresh?.(); });
+    return btn;
+  }
+
+  function pageHead(title, note, onRefresh) {
+    const bar = element("div", "costs-heading team-page-head"), left = element("div");
+    left.append(element("h2", "", title), ...(note ? [element("p", "agent-note", note)] : []));
+    bar.append(left, refreshIconButton(onRefresh));
+    return bar;
+  }
+
+  function kpiTile(label, value, note, href, onClick) {
+    const tile = element("article", "cost-kpi");
+    const link = element("a");
+    link.href = href;
+    if (onClick) link.addEventListener("click", event => { event.preventDefault(); onClick(); });
+    link.append(element("span", "cost-kpi-label", label), element("strong", "cost-kpi-value", value || "—"),
+      ...(note ? [element("span", "agent-note", note)] : []));
+    tile.append(link);
+    return tile;
+  }
+
+  function ticketBoardNodes() {
+    const all = data.ticket || [], mineList = all.filter(mine);
+    const note = data.chua_khoi_tao ? "Bộ chạy chưa chạy lần nào" : all.length ? (mineList.length ? mineList.length + " việc cần bạn quyết định" : "Không có việc nào chờ bạn") + " · " + all.length + " ticket" : "Chưa có ticket nào";
+    const columns = [
+      { key: "mine", title: "Cần bạn", items: mineList },
+      { key: "work", title: "Đang phân tích & sửa", items: all.filter(t => !mine(t) && !["cho-merge", "da-trien-khai", "hoan-thanh", "da-dung"].includes(t.trang_thai)) },
+      { key: "ship", title: "PR & triển khai", items: all.filter(t => !mine(t) && ["cho-merge", "da-trien-khai"].includes(t.trang_thai)) },
+      { key: "done", title: "Xong", items: all.filter(t => t.trang_thai === "hoan-thanh") },
+      { key: "stop", title: "Đã dừng", items: all.filter(t => t.trang_thai === "da-dung") },
+    ];
+    const board = element("div", "team-board");
+    for (const col of columns) {
+      const sectionNode = element("section", "board-column");
+      sectionNode.dataset.place = col.key;
+      const head = element("h3");
+      head.append(element("span", "", col.title), element("span", "delivery-count", String(col.items.length)));
+      const stack = element("div", "board-stack");
+      if (!col.items.length) {
+        stack.append(element("p", "agent-note", "Chưa có ticket"));
+      } else {
+        const list = element("ul", "board-cards");
+        for (const item of col.items) {
+          const li = element("li", "board-item");
+          const card = element("button", "board-card");
+          card.type = "button";
+          const meta = element("span", "team-card-head");
+          meta.append(element("strong", "", "#" + item.so), element("span", "proj-tag", projectName(item.du_an)), element("span", "agent-note", "Ưu tiên " + item.uu_tien));
+          const tag = deliveryTag(item.bot ? "Bot Orca đang quyết" : item.ten_trang_thai, item.bot ? "run" : tones[item.trang_thai] || "run");
+          const title = element("span", "team-card-title", item.tieu_de);
+          const foot = element("span", "team-card-foot");
+          foot.append(element("span", "agent-note", item.may ? "Máy: " + item.may : item.pr ? "PR #" + item.pr : ""),
+            mine(item) ? element("span", "board-hint", "Cần bạn quyết →") : element("span", "agent-note", "Mở →"));
+          card.append(meta, tag, title, foot);
+          card.addEventListener("click", () => { location.hash = "#agent-team/" + item.id; });
+          li.append(card);
+          list.append(li);
+        }
+        stack.append(list);
+      }
+      sectionNode.append(head, stack);
+      board.append(sectionNode);
+    }
+    return [pageHead("Ticket", note), board];
+  }
+
+  function overviewActionCard() {
+    const todoTickets = (data.ticket || []).filter(mine), unknownMsgs = data.khong_ro || [], waitGroups = data.nhom_cho || [];
+    const total = todoTickets.length + unknownMsgs.length + waitGroups.length + (data.nhom_con_lai || 0);
+    const card = element("section", "card costs-card team-overview-card");
+    const heading = element("h3", "", "Cần bạn xử lý (" + total + ")");
+    card.append(heading);
+    if (!total) {
+      card.append(element("div", "overview-row agent-note", "Không có việc nào cần bạn."));
+      return card;
+    }
+    const destination = m => [projectName(m.du_an), "#" + m.so, m.nguon, "tin gửi " + m.id].join(" · ");
+    for (const item of todoTickets) {
+      const row = element("div", "overview-row"), about = element("div");
+      about.append(element("strong", "", "#" + item.so + " " + item.tieu_de), element("div", "agent-note", projectName(item.du_an) + " · " + item.ten_trang_thai));
+      const openLink = element("a", "action-btn", "Mở");
+      openLink.href = "#agent-team/" + item.id;
+      row.append(about, openLink);
+      card.append(row);
+    }
+    for (const message of unknownMsgs) {
+      const row = element("div", "overview-row"), about = element("div"), btns = element("div", "delivery-actions");
+      about.append(element("strong", "", message.noi_dung), element("div", "agent-note", "Không rõ đã gửi tới khách chưa · " + destination(message)));
+      btns.append(...[["Đã tới", true], ["Chưa tới, gửi lại", false]].map(([label, arrived]) => deliveryButton(label, "", () => decide({ id: null, action: "tin", title: label, ok: label,
+        body: [line(destination(message)), quote(message.noi_dung), ...(arrived && message.nguon ? [dialogField("Mã tin trên kênh, để nhận ra khi khách trả lời (có thể bỏ trống)", textInput("receipt", "", false))] : [])],
+        payload: () => { const code = arrived && message.nguon ? fieldValue("receipt").trim() : ""; return { tin: message.id, da_toi: arrived, ...(code ? { ma_tin: code } : {}) }; } }), "team-tin-" + message.id + arrived)));
+      row.append(about, btns);
+      card.append(row);
+    }
+    for (const group of waitGroups) {
+      const row = element("div", "overview-row"), about = element("div");
+      about.append(element("strong", "", group.noi_dung.trim() || "Chỉ có ảnh"), element("div", "agent-note", "Tin chưa rõ là việc gì · " + [projectName(group.du_an), group.kenh, "tin " + group.tin.join(", "), group.anh + " ảnh"].join(" · ")));
+      row.append(about, deliveryButton("Xử lý", "", () => decide({ id: null, ...groupSpec(group) }), "team-nhom-" + group.kenh + "/" + group.nhom));
+      card.append(row);
+    }
+    if (data.nhom_con_lai) card.append(element("div", "overview-row agent-note", "Còn " + data.nhom_con_lai + " nhóm. Xử lý xong một nhóm để xem nhóm tiếp theo."));
+    return card;
+  }
+
+  function overviewSummaryGrid() {
+    const grid = element("div", "team-summary");
+    const sup = data.bo_chay || { chay: false }, bots = data.bot || [], allTickets = data.ticket || [];
+    const activeWork = bots.reduce((sum, b) => sum + (b.dang_lam || 0), 0), waitingWork = bots.reduce((sum, b) => sum + (b.cho || 0), 0);
+    const openCount = allTickets.filter(t => !["hoan-thanh", "da-dung"].includes(t.trang_thai)).length;
+    const mineCount = allTickets.filter(mine).length, doneCount = allTickets.filter(t => t.trang_thai === "hoan-thanh").length;
+    const machines = data.may_tram?.ds || [], readyMachines = machines.filter(m => m.trang_thai === "san-sang").length;
+    const c7 = data.chi_phi_7_ngay;
+    const costVal = !c7 ? "Chưa có" : !c7.total_turns ? "$0" : c7.unknown_model_turns && !c7.total_cost_usd ? "Chưa rõ giá" : "~" + formatUsd(c7.total_cost_usd);
+    const costNote = !c7 || !c7.total_turns ? "Chưa có lượt gọi model" : number(c7.model_turns) + " lượt · " + formatCompactTokens((c7.tokens_in || 0) + (c7.tokens_out || 0)) + " token";
+    grid.append(
+      kpiTile("Hệ thống", data.chua_khoi_tao ? "Chưa chạy" : sup.chay ? "Đang chạy" : "Đã dừng",
+        data.chua_khoi_tao ? "Chưa khởi tạo bộ chạy" : activeWork + " đang làm · " + waitingWork + " chờ",
+        "#team-card-system", () => focusCard("team-card-system")),
+      kpiTile("Ticket", openCount ? openCount + " đang mở" : "0 đang mở",
+        mineCount + " cần bạn · " + doneCount + " xong", "#agent-team/tickets"),
+      kpiTile("Chi phí 7 ngày", costVal, costNote, "#agent-team/costs"),
+      kpiTile("Máy trạm", machines.length ? readyMachines + "/" + machines.length + " sẵn sàng" : "Chưa có máy",
+        data.may_tram?.cong?.chay ? "Cổng máy đang chạy" : "Cổng máy chưa chạy", "#agent-team/machines"),
+    );
+    return grid;
+  }
+
+  async function loadCosts(days = costsDays, bot = costsBot) {
+    costsDays = days;
+    costsBot = bot;
+    const turn = ++costsAsked;
+    costs = { days, bot, loading: true, found: costs?.found };
+    if (data) draw();
+    try {
+      const response = await request("/api/agent-team/costs?days=" + encodeURIComponent(days) + "&bot=" + encodeURIComponent(bot));
+      if (!response || turn !== costsAsked || !shown) return;
+      if (!response.ok) throw new Error();
+      const found = await response.json();
+      if (turn !== costsAsked || !shown) return;
+      costs = { days, bot, found };
+    } catch {
+      if (turn !== costsAsked || !shown) return;
+      costs = { days, bot, failed: true, found: costs?.found };
+    }
+    if (data) draw();
+  }
+
+  function costsTable(headers, rowList) {
+    const table = element("table", "delivery-table"), thead = element("thead"), headRow = element("tr"), tbody = element("tbody");
+    for (const h of headers) headRow.append(element("th", "", h));
+    thead.append(headRow);
+    for (const cells of rowList) {
+      const tr = element("tr");
+      cells.forEach((val, idx) => {
+        const td = element("td");
+        td.dataset.label = headers[idx];
+        if (val instanceof Node) td.append(val);
+        else td.textContent = String(val);
+        tr.append(td);
+      });
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    return table;
+  }
+
+  function costsNodes() {
+    const toolbar = element("div", "costs-toolbar");
+    const periodGroup = element("div", "costs-filter-group team-choices");
+    periodGroup.setAttribute("role", "group");
+    periodGroup.setAttribute("aria-label", "Khoảng thời gian chi phí");
+    for (const [days, label] of [[1, "Hôm nay"], [7, "7 ngày"], [30, "30 ngày"], [0, "Tất cả"]]) {
+      const btn = deliveryButton(label, "", () => { void loadCosts(days, costsBot); }, "team-cost-days-" + days);
+      btn.setAttribute("aria-pressed", String(costsDays === days));
+      periodGroup.append(btn);
+    }
+    const botGroup = element("div", "costs-filter-group team-choices");
+    botGroup.setAttribute("role", "group");
+    botGroup.setAttribute("aria-label", "Lọc theo bot");
+    for (const [bot, label] of [["all", "Tất cả bot"], ["listener", "Listener"], ["ba", "BA"], ["dev", "DEV"], ["qa", "QA"]]) {
+      const btn = deliveryButton(label, "", () => { void loadCosts(costsDays, bot); }, "team-cost-bot-" + bot);
+      btn.setAttribute("aria-pressed", String(costsBot === bot));
+      botGroup.append(btn);
+    }
+    toolbar.append(periodGroup, botGroup);
+    const out = [
+      pageHead("Chi phí", "Ước tính chi phí và token theo ngày, bot, model và ticket trong Agent system.", () => { void loadCosts(costsDays, costsBot); }),
+      toolbar,
+    ];
+    if (!costs || (costs.loading && !costs.found)) {
+      out.push(deliveryCardBlock("Đang đọc dữ liệu", line("Đang tổng hợp chi phí từ nhật ký sử dụng model…")));
+      return out;
+    }
+    if (costs.failed && !costs.found) {
+      out.push(deliveryCardBlock("Chưa đọc được chi phí", line("Không đọc được dữ liệu chi phí. Các mục khác vẫn hoạt động bình thường.")));
+      return out;
+    }
+    const c = costs.found, s = c.summary || {};
+    const totalTokens = (s.tokens_in || 0) + (s.tokens_out || 0);
+    const topTicket = (c.by_ticket || [])[0];
+    const costMain = !s.total_turns ? "$0" : s.unknown_model_turns && !s.total_cost_usd ? "Chưa có giá" : "~" + formatUsd(s.total_cost_usd);
+    const costSub = [
+      s.api_cost_usd ? "API: ~" + formatUsd(s.api_cost_usd) : "",
+      s.oauth_equivalent_usd ? "Quy đổi gói: ~" + formatUsd(s.oauth_equivalent_usd) : "",
+      s.unknown_model_turns ? s.unknown_model_turns + " lượt chưa có giá" : "",
+    ].filter(Boolean).join(" · ") || (s.total_turns ? "Theo bảng giá model" : "Chưa có lượt nào trong kỳ");
+    const kpis = element("div", "team-summary");
+    kpis.append(
+      kpiTile("Tổng chi phí ước tính", costMain, costSub, "#agent-team/costs"),
+      kpiTile("Tổng token", formatCompactTokens(totalTokens),
+        "Vào " + formatCompactTokens(s.tokens_in || 0) + " · Ra " + formatCompactTokens(s.tokens_out || 0) + " · Cache " + (s.cache_hit_rate || 0) + "%", "#agent-team/costs"),
+      kpiTile("Lượt gọi model", number(s.model_turns || 0),
+        s.model_turns ? "TB ~" + formatUsd(s.avg_cost_per_model_turn || 0) + "/lượt" : "Chưa có lượt gọi", "#agent-team/costs"),
+      kpiTile("Ticket tốn nhất", topTicket ? topTicket.ticket_ref : "Chưa có",
+        topTicket ? "~" + formatUsd(topTicket.cost_usd) + " · " + number(topTicket.turns) + " lượt" : "Chưa có dữ liệu ticket",
+        topTicket && /^[1-9]\d*$/.test(topTicket.ticket_key || "") ? "#agent-team/" + topTicket.ticket_key : "#agent-team/tickets"),
+    );
+    out.push(kpis);
+    if (costs.failed) out.push(element("p", "agent-note", "Lần làm mới gần nhất lỗi — đang hiển thị dữ liệu cũ."));
+    if (!s.total_turns) {
+      out.push(deliveryCardBlock("Chưa có lượt sử dụng trong kỳ", line("Khi các bot chạy và ghi nhận token vào usage.jsonl, bảng chi phí theo bot, model và ticket sẽ hiện tại đây.")));
+    } else {
+      if (c.by_day?.length) {
+        const peak = Math.max(...c.by_day.map(d => d.cost_usd || 0), 0.000001);
+        const list = element("ul", "team-trend");
+        for (const day of c.by_day) {
+          const li = element("li"), bar = element("progress");
+          bar.max = 100;
+          bar.value = Math.max(2, Math.round((day.cost_usd || 0) / peak * 100));
+          bar.setAttribute("aria-label", day.label + ": ~" + formatUsd(day.cost_usd));
+          li.append(element("span", "team-trend-day", day.label), bar,
+            element("span", "team-trend-val", "~" + formatUsd(day.cost_usd) + " · " + number(day.turns) + " lượt"));
+          list.append(li);
+        }
+        out.push(deliveryCardBlock("Xu hướng chi phí theo ngày", list));
+      }
+      if (c.by_bot?.length) {
+        out.push(deliveryCardBlock("Chi phí theo bot", costsTable(
+          ["Bot", "Lượt", "Token vào / ra", "Cache", "Chi phí ước tính"],
+          c.by_bot.map(r => [r.bot_label || r.bot, number(r.turns), formatCompactTokens(r.tokens_in) + " / " + formatCompactTokens(r.tokens_out), r.cache_hit_rate + "%", "~" + formatUsd(r.cost_usd)])
+        )));
+      }
+      if (c.by_model?.length) {
+        out.push(deliveryCardBlock("Chi phí theo model", costsTable(
+          ["Model", "Cách tính", "Lượt", "Token vào / ra", "Chi phí ước tính"],
+          c.by_model.map(r => [r.model, r.billing_label || r.platform_label, number(r.turns), formatCompactTokens(r.tokens_in) + " / " + formatCompactTokens(r.tokens_out),
+            r.billing_mode === "unknown" ? "Chưa rõ giá" : "~" + formatUsd(r.cost_usd, r.billing_mode)])
+        )));
+      }
+      if (c.by_ticket?.length) {
+        out.push(deliveryCardBlock("Ticket tốn nhiều chi phí nhất", costsTable(
+          ["Ticket", "Lượt", "Token vào / ra", "Chi phí ước tính"],
+          c.by_ticket.map(r => {
+            const ref = /^[1-9]\d*$/.test(r.ticket_key || "") ? (() => { const a = element("a", "delivery-link", r.ticket_ref); a.href = "#agent-team/" + r.ticket_key; return a; })() : r.ticket_ref;
+            return [ref, number(r.turns), formatCompactTokens(r.tokens_in) + " / " + formatCompactTokens(r.tokens_out), "~" + formatUsd(r.cost_usd)];
+          })
+        )));
+      }
+    }
+    if (c.notes?.length) out.push(deliveryCardBlock("Ghi chú", bullets(c.notes)));
+    return out;
+  }
+
+  function overviewProjectsCard() {
+    const card = element("section", "card costs-card team-overview-card"), list = data.du_an || [];
+    card.append(element("h3", "", "Dự án (" + list.length + ")"));
+    if (!list.length) {
+      const row = element("div", "overview-row");
+      const addLink = element("a", "action-btn", "Thêm dự án");
+      addLink.href = "#agent-team/projects";
+      row.append(element("div", "agent-note", "Chưa có dự án nào."), addLink);
+      card.append(row);
+      return card;
+    }
+    for (const proj of list) {
+      const own = (data.ticket || []).filter(t => t.du_an === proj.ma);
+      const row = element("div", "overview-row"), info = element("div"), links = element("div", "delivery-actions");
+      const sub = [own.filter(mine).length + " cần bạn", own.filter(t => !["hoan-thanh", "da-dung"].includes(t.trang_thai)).length + " đang mở", proj.repo].filter(Boolean).join(" · ");
+      info.append(element("strong", "", proj.ten || proj.ma), element("div", "agent-note", sub));
+      const boardLink = element("a", "action-btn", "Mở bảng");
+      boardLink.href = "#agent-team/tickets";
+      const detailLink = element("a", "action-btn", "Chi tiết");
+      detailLink.href = "#agent-team/projects";
+      links.append(boardLink, detailLink);
+      row.append(info, links);
+      card.append(row);
+    }
+    return card;
+  }
+
+  function overviewNodes(sec = "all") {
     const pause = (bot, name, on, all) => deliveryButton((on ? "Cho chạy lại" : "Tạm dừng") + (all ? " tất cả" : ""), all && !on ? "delivery-danger" : "", () => decide({ id: null, action: on ? "chay-lai" : "tam-dung", title: (on ? "Cho chạy lại " : "Tạm dừng ") + name, ok: on ? "Cho chạy lại" : "Tạm dừng",
       body: [line(on ? name + " nhận việc trở lại." : name + " không nhận việc mới, không tạo PR, không merge và không gửi tin cho khách. Việc đang làm vẫn được lưu.")], payload: () => ({ bot }) }), "team-pause-" + bot);
+    const uninit = () => deliveryCardBlock("Chưa khởi tạo", line("Bộ chạy Agent system chưa chạy lần nào trên máy chủ. Mở mục Tổng quan để xem hướng dẫn cài đặt và tình trạng hệ thống."),
+      deliveryButton("Mở Tổng quan", "delivery-primary", () => { location.hash = "#agent-team"; }, "team-go-overview"));
+    if (sec === "projects") return [pageHead("Dự án", "Quản lý kho mã, quy tắc sửa tệp và cấu hình triển khai của từng dự án."), data.chua_khoi_tao ? uninit() : projectsNode()];
+    if (sec === "machines") return [pageHead("Máy trạm", "Các máy chạy Agent, trạng thái cổng máy và tài khoản AI trên từng máy."), data.chua_khoi_tao ? uninit() : machinesNode()];
+    if (sec === "telegram") return [pageHead("Telegram & Kênh", "Tài khoản Telegram kết nối, nơi nhận báo cáo và các kênh Listener theo dõi."), ...(data.chua_khoi_tao ? [uninit()] : [telegramNode(), channelsNode()])];
+    if (sec === "github") return [pageHead("GitHub", "Tài khoản GitHub dùng để đọc mã nguồn, tạo PR và kiểm tra quyền ghi."), data.chua_khoi_tao ? uninit() : githubNode()];
+    if (sec === "costs") return costsNodes();
+    if (sec === "metrics") return [pageHead("Số liệu", "Thống kê tốc độ xử lý, kết quả từng bot và vấn đề lặp lại theo kỳ."), data.chua_khoi_tao ? uninit() : numbersNode()];
+    if (sec === "tickets") return ticketBoardNodes();
+    if (sec === "overview") {
+      const nodes = [pageHead("Tổng quan"), overviewActionCard(), overviewSummaryGrid(), setupChecklistNode()];
+      if (!data.chua_khoi_tao) nodes.push(overviewProjectsCard());
+      nodes.push(systemNode());
+      if (!data.chua_khoi_tao) {
+        nodes.push(deliveryCardBlock("Bot", rows(data.bot, bot => [nameOf(bot.ten, bot.dang_lam + " đang làm · " + bot.cho + " chờ" + (bot.tin_cho_gui ? " · " + bot.tin_cho_gui + " tin chờ gửi" : "")),
+          bot.tam_dung && deliveryTag("Tạm dừng", "hold"), data.dung_het ? null : pause(bot.ma, bot.ten, bot.tam_dung)]), pause("tat-ca", "tất cả bot", data.dung_het, true)));
+        nodes.push(botNode(pause));
+      }
+      return nodes;
+    }
     const nodes = [element("h2", "", "Tổng quan các bot")];
     nodes.push(setupChecklistNode());
     nodes.push(systemNode());
@@ -1212,8 +1602,7 @@ window.agentTeam = parts => {
 
   function machinesNode() {
     const tram = data.may_tram || { ds: [], cong: { chay: false } }, live = new Map(data.may.map(machine => [machine.ten, machine])), here = tram.ds.filter(item => item.trang_thai !== "da-go"), known = new Set(tram.ds.map(item => item.ten));
-    const actions = element("div", "delivery-actions team-choices"), info = deliveryButton("i", "team-info", () => { if (guide) { guide = null; draw(); } else void openGuide("windows"); }, "team-guide");
-    info.setAttribute("aria-label", "Hướng dẫn cài máy mới");
+    const actions = element("div", "delivery-actions team-choices"), info = infoButton("Hướng dẫn cài máy mới", () => { if (guide) { guide = null; draw(); } else void openGuide("windows"); }, "team-guide");
     info.setAttribute("aria-expanded", String(Boolean(guide)));
     actions.append(deliveryButton("Thêm máy", "", addMachine, "team-may-add"), info);
     // Used, cancelled or too late. What was on the page before it was added does not know it yet.
@@ -1389,14 +1778,21 @@ window.agentTeam = parts => {
   }
 
   function numbersNode() {
-    const choices = element("div", "delivery-actions team-choices"), k = numbers?.found, nodes = [];
+    const choices = element("div", "costs-filter-group team-choices"), k = numbers?.found, nodes = [];
     choices.append(...[7, 30, 90].map(days => { const button = deliveryButton(days + " ngày", "", () => { void count(days); }, "team-kpi-" + days); button.setAttribute("aria-pressed", String(numbers?.days === days)); return button; }));
     if (!numbers) nodes.push(line("Chọn khoảng thời gian để đếm từ lịch sử ticket."));
     else if (numbers.failed) nodes.push(line("Chưa đếm được số liệu. Các phần khác vẫn chạy bình thường."));
     else if (!k) nodes.push(line("Đang đếm…"));
     else {
       const [listener, ba, dev, qa] = k.bot;
-      nodes.push(part("Ticket và tốc độ, giá trị giữa", pairs([["Ticket", k.ticket.moi + " mới · " + k.ticket.xong + " xong · " + k.ticket.dung + " dừng · " + k.ticket.dang_mo + " đang mở"],
+      const kpis = element("div", "team-summary");
+      kpis.append(
+        kpiTile("Ticket mới", String(k.ticket.moi), k.ticket.dang_mo + " đang mở · " + k.ticket.dung + " dừng", "#agent-team/tickets"),
+        kpiTile("Đã xong", String(k.ticket.xong), "Trong " + numbers.days + " ngày", "#agent-team/tickets"),
+        kpiTile("Sửa xong", span(k.toc_do.sua), "Từ lúc bắt đầu", "#agent-team/metrics"),
+        kpiTile("Trang thật đúng", share(qa.kiem_trang), "Sau triển khai", "#agent-team/metrics"),
+      );
+      nodes.push(kpis, part("Ticket và tốc độ, giá trị giữa", pairs([["Ticket", k.ticket.moi + " mới · " + k.ticket.xong + " xong · " + k.ticket.dung + " dừng · " + k.ticket.dang_mo + " đang mở"],
         ["Duyệt đến giao máy", span(k.toc_do.xep_hang)], ["Bắt đầu đến bản sửa", span(k.toc_do.sua)], ["Bản sửa đến PR", span(k.toc_do.giao)],
         ["Token mỗi ticket xong", k.token_moi_ticket === null ? "Chưa có" : k.token_moi_ticket.toLocaleString("vi-VN")]])),
       part("Thời gian chờ bạn, không tính cho máy hay model", pairs([["Duyệt", span(k.owner.duyet)], ["Quyết định", span(k.owner.quyet)], ["Merge", span(k.owner.merge)]])),
@@ -1423,11 +1819,16 @@ window.agentTeam = parts => {
   }
 
   function draw() {
-    const id = chosen(), list = $("team-list");
-    main.classList.toggle("show-ticket", id !== null || location.hash === "#agent-team" && main.dataset.overview === "1");
-    const need = data.ticket.filter(mine).length + data.khong_ro.length + data.nhom_cho.length + (data.nhom_con_lai || 0), count = $("nav-team-count");
-    count.hidden = !need;
-    setText(count, String(need));
+    const id = chosen(), sec = onlyAgentTeam() ? section() : "all", list = $("team-list");
+    main.dataset.section = sec;
+    main.dataset.layout = onlyAgentTeam() ? "single" : "split";
+    main.classList.toggle("show-ticket", id !== null);
+    setText($("team-back"), onlyAgentTeam() ? "← Bảng ticket" : "Danh sách ticket");
+    const need = data.ticket.filter(mine).length + data.khong_ro.length + data.nhom_cho.length + (data.nhom_con_lai || 0);
+    for (const count of [$("nav-team-count"), $("nav-team-tickets-count")].filter(Boolean)) {
+      count.hidden = !need;
+      setText(count, String(need));
+    }
     if (!shown) return;
     setStatus($("team-status"), data.chua_khoi_tao ? "Bộ chạy chưa chạy lần nào" : data.ticket.length || need ? need ? need + " việc cần bạn quyết định" : "Không có việc nào chờ bạn" : "Chưa có ticket nào");
     const key = JSON.stringify([data.ticket, data.du_an, id]), sorted = [...data.ticket.filter(mine), ...data.ticket.filter(item => !mine(item))]; // what waits for the Owner comes first
@@ -1446,18 +1847,19 @@ window.agentTeam = parts => {
       });
     }
     const boChayKey = data.bo_chay && { ...data.bo_chay, nhip: data.bo_chay.nhip ? Math.floor(data.bo_chay.nhip / 60000) : null };
-    const view = JSON.stringify(id === null ? { ...data, only: onlyAgentTeam(), csrf_token: "", confirm_seconds: 0, bo_chay: boChayKey, numbers, install: install?.lenh, guide, ghNotice, tgNotice, reportLink, projNotice, sysNotice,
+    const view = JSON.stringify(id === null ? { sec, ...data, only: onlyAgentTeam(), csrf_token: "", confirm_seconds: 0, bo_chay: boChayKey, numbers, costs, costsDays, costsBot, install: install?.lenh, guide, ghNotice, tgNotice, reportLink, projNotice, sysNotice,
       may_tram: data.may_tram && { ...data.may_tram, ds: data.may_tram.ds.map(({ luc, lenh_con, viec, ...item }) => ({ ...item, luc: ago(luc), con: Math.ceil((lenh_con ?? 0) / 60000), viec: viec?.chi_tiet })) },
-      may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
+      may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [sec, ticket.ticket, ticket.da_xem, ticket.tien_do]);
     if (view === bodyKey) return;
     bodyKey = view;
     const dialogOpen = Boolean($("delivery-confirm")?.open);
     const open = new Set([...body.querySelectorAll("details[open][data-key]")].map(node => node.dataset.key));
     const focus = !dialogOpen && body.contains(document.activeElement) ? document.activeElement.dataset.key : "";
-    body.replaceChildren(...(id === null ? overviewNodes() : ticket ? ticketNodes() : [line("Không có ticket này.")]));
+    body.replaceChildren(...(id === null ? overviewNodes(sec) : ticket ? ticketNodes() : [line("Không có ticket này.")]));
     for (const node of body.querySelectorAll("details[data-key]")) if (open.has(node.dataset.key)) node.open = true;
-    if (drawn !== id) body.parentElement.scrollTop = 0;
-    drawn = id;
+    const screenKey = sec + ":" + id;
+    if (drawn !== screenKey) body.parentElement.scrollTop = 0;
+    drawn = screenKey;
     if (focus) body.querySelector('[data-key="' + CSS.escape(focus) + '"]')?.focus({ preventScroll: true });
   }
 
@@ -1470,7 +1872,7 @@ window.agentTeam = parts => {
       if (!response.ok) throw new Error();
       const answer = await response.json();
       if (turn !== asked) return;
-      $("team-view-link").hidden = !onlyAgentTeam() && !answer.configured;
+      if ($("team-view-link")) $("team-view-link").hidden = onlyAgentTeam() || !answer.configured;
       if (!answer.configured) { setStatus($("team-status"), "Agent system chưa được cài trên máy này."); return; }
       let one = null;
       if (id !== null && shown && !answer.chua_khoi_tao) {
@@ -1483,7 +1885,7 @@ window.agentTeam = parts => {
       settlePendingResults(answer);
       data = answer;
       ticket = one;
-      if (shown) setConfirm(data.confirm_seconds);
+      if (shown) setConfirm?.(data.confirm_seconds);
       draw();
       if (shown && tgLogin() && tgLogin().phien !== tgLeft && !stepBox.open && !$("delivery-confirm")?.open) openStep("telegram"); // the page was loaded again in the middle
       paintStep();
@@ -1497,12 +1899,11 @@ window.agentTeam = parts => {
   $("team-step-close").addEventListener("click", leaveStep);
   stepBox.addEventListener("cancel", event => { event.preventDefault(); leaveStep(); });
   $("team-step-cancel").addEventListener("click", () => { if (stepOf === "telegram") return void stopAccount(); stepBox.close(); stopGitHub(); });
-  $("team-overview").addEventListener("click", () => { main.dataset.overview = "1"; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
-  $("team-back").addEventListener("click", () => { main.dataset.overview = ""; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
+  $("team-back").addEventListener("click", () => { location.hash = onlyAgentTeam() ? "#agent-team/tickets" : "#agent-team"; });
   return {
     look: load,
-    show() { main.hidden = false; shown = true; void load(); },
+    show() { main.hidden = false; shown = true; if (onlyAgentTeam() && section() === "costs" && (!costs || costs.days !== costsDays || costs.bot !== costsBot)) void loadCosts(costsDays, costsBot); if (data && chosen() === null) draw(); void load(); },
     hide() { main.hidden = true; shown = false; stepBox.close(); },
-    close() { asked++; tgLeft = ""; clearTimeout(timer); stepBox.close(); $("team-step-body").replaceChildren(); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; pendingReqs = new Map(); listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
+    close() { asked++; costsAsked++; tgLeft = ""; clearTimeout(timer); stepBox.close(); $("team-step-body").replaceChildren(); main.hidden = true; shown = false; data = ticket = numbers = costs = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; costsDays = 7; costsBot = "all"; pendingReqs = new Map(); listKey = bodyKey = drawn = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; if ($("nav-team-tickets-count")) $("nav-team-tickets-count").hidden = true; },
   };
 };

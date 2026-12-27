@@ -175,7 +175,6 @@ TEAM_FLOW = r"""
     go("#agent-team");
     await until(() => $("team-list").children.length === 3, "list");
     expect($("team-list").textContent.indexOf("#7") < $("team-list").textContent.indexOf("#6"), "what waits for the Owner comes first");
-    $("team-overview").click();
     await until(() => seen($("team-body")) && $("team-body").textContent.includes("Mất kết nối"), "overview");
     expect($("nav-team-count").textContent === "9" && $("team-status").textContent.includes("9 việc"), "one ticket, two receipts and all six groups");
     expect($("team-body").textContent.includes("5 nhóm"), "remaining groups");
@@ -438,7 +437,6 @@ TEAM_SETUP_FLOW = r"""
   try {
     await until(() => !$("team-view-link").hidden, "configured");
     go("#agent-team");
-    $("team-overview").click();
     await until(() => $("team-card-setup"), "setup card");
     if (MODE === "fresh") {
       expect($("team-status").textContent.includes("chưa chạy lần nào"), "fresh status");
@@ -576,7 +574,6 @@ TEAM_ACCOUNT_FLOW = r"""
     await until(() => !$("team-view-link").hidden, "configured");
     location.hash = "#agent-team";
     dispatchEvent(new HashChangeEvent("hashchange"));
-    $("team-overview").click();
     await until(() => $("team-card-telegram"), "telegram card");
     if (MODE === "reload") {
       await until(() => box().open, "the step that waits is opened again");
@@ -717,7 +714,18 @@ window.fetch = async (path) => {
     ticket: [], may: [], may_tram: { cong: { dia_chi: null, chay: false }, ds: [] },
     github: { dang_nhap: null, trang_ma: "https://github.com/login/device", ds: [], du_an: [] },
     kenh: [], kenh_thay: [], khong_ro: [], nhom_cho: [], nhom_con_lai: 0, du_an: [],
+    chi_phi_7_ngay: { days: 7, bot: "all", total_cost_usd: 0.42, total_turns: 4, model_turns: 4, unknown_model_turns: 0,
+      avg_cost_per_model_turn: 0.105, api_cost_usd: 0.42, oauth_equivalent_usd: 0, tokens_in: 42000, cache_hit_tokens: 8000, tokens_out: 6000, cache_hit_rate: 19.0 },
     bot: [{ ma: "listener", ten: "Listener", cho: 0, dang_lam: 0, tin_cho_gui: 0, tam_dung: false }],
+  });
+  if (path.startsWith("/api/agent-team/costs")) return reply(200, {
+    configured: true,
+    summary: { days: 7, bot: "all", total_cost_usd: 0.42, total_turns: 4, model_turns: 4, unknown_model_turns: 0,
+      avg_cost_per_model_turn: 0.105, api_cost_usd: 0.42, oauth_equivalent_usd: 0, tokens_in: 42000, cache_hit_tokens: 8000, tokens_out: 6000, cache_hit_rate: 19.0 },
+    by_bot: [{ bot: "ba", bot_label: "BA", turns: 2, tokens_in: 20000, tokens_out: 3000, cache_hit_rate: 20.0, cost_usd: 0.22 }],
+    by_model: [{ provider: "openai", model: "gpt-4o-mini", platform_label: "OpenAI", billing_mode: "api", billing_label: "API trả theo lượt", turns: 4, tokens_in: 42000, tokens_out: 6000, cost_usd: 0.42 }],
+    by_ticket: [{ ticket_key: "1", ticket_ref: "SotaThao/microbig#140", turns: 4, tokens_in: 42000, tokens_out: 6000, cost_usd: 0.42 }],
+    notes: ["Chi phí được ước tính theo bảng giá."],
   });
   return reply(404, { error: "not_found" });
 };
@@ -735,13 +743,44 @@ TEAM_ONLY_FLOW = r"""
     await until(() => !$("team-dashboard").hidden && $("team-card-setup"), "auto opens agent-team");
     expect(location.hash === "#agent-team", "redirects old hash to #agent-team: " + location.hash);
     const visibleLinks = [...document.querySelectorAll("#view-nav a")].filter(a => !a.hidden && !a.closest("[hidden]"));
-    expect(visibleLinks.length === 1 && visibleLinks[0].id === "team-view-link", "only one menu item visible");
+    expect(visibleLinks.map(a => a.id).join(",") === "team-overview-link,team-tickets-link,team-costs-link,team-metrics-link,team-projects-link,team-machines-link,team-telegram-link,team-github-link",
+      "logical Agent system menu items: " + visibleLinks.map(a => a.id).join(","));
+    expect(!$("team-title") && !$("team-overview"), "redundant Agent system title and overview button removed");
+    expect($("team-dashboard").dataset.layout === "single", "overview uses single-column layout");
+    expect($("topbar-title").textContent === "Tổng quan", "overview topbar title");
     expect($("project-switcher").hidden, "project switcher hidden");
     expect(document.querySelector(".sidebar-bot-pill").hidden, "legacy bot pill hidden");
+    const toggle = $("theme-toggle"), icons = () => ["theme-sun", "theme-moon"]
+      .filter(id => getComputedStyle($(id)).display !== "none").join();
+    expect(toggle.closest(".app-topbar") && toggle.getClientRects().length, "theme toggle visible in topbar");
+    expect(innerWidth - toggle.getBoundingClientRect().right < 40, "theme toggle at topbar right edge");
+    expect(icons() === "theme-sun", "default light icon: " + icons());
+    toggle.click();
+    expect(document.documentElement.dataset.theme === "dark" && icons() === "theme-moon", "dark theme toggle works");
+    toggle.click();
+    expect(document.documentElement.dataset.theme === "light" && icons() === "theme-sun", "light theme toggle works");
+    expect($("logout").getAttribute("aria-label") === "Đăng xuất", "logout icon button has aria-label");
     const setupText = $("team-card-setup").textContent;
     expect(!document.querySelector('[data-key="team-setup-models"]'), "no AI & Provider button in only mode");
     expect(!setupText.includes("Mở AI & Provider"), "no link text to old AI & Provider page");
     expect(setupText.includes("Admin của hệ cũ"), "explains model is picked in old Admin");
+    expect(document.querySelectorAll(".team-summary .cost-kpi").length === 4, "overview renders 4 KPI tiles");
+    expect(document.querySelector(".team-overview-card"), "overview renders action queue card");
+    for (const [hash, linkId, title, layout, expectSel] of [
+      ["#agent-team/tickets", "team-tickets-link", "Ticket", "single", ".team-board .board-column"],
+      ["#agent-team/costs", "team-costs-link", "Chi phí", "single", ".delivery-table"],
+      ["#agent-team/metrics", "team-metrics-link", "Số liệu", "single", ".team-choices"],
+      ["#agent-team/projects", "team-projects-link", "Dự án", "single", "#team-card-projects"],
+      ["#agent-team/machines", "team-machines-link", "Máy trạm", "single", "#team-card-machines"],
+      ["#agent-team/telegram", "team-telegram-link", "Telegram & Kênh", "single", "#team-card-telegram"],
+      ["#agent-team/github", "team-github-link", "GitHub", "single", "#team-card-github"],
+      ["#agent-team", "team-overview-link", "Tổng quan", "single", "#team-card-setup"],
+    ]) {
+      go(hash);
+      await until(() => $(linkId).getAttribute("aria-current") === "true" && $("topbar-title").textContent === title
+        && $("team-dashboard").dataset.layout === layout && (!expectSel || document.querySelector(expectSel)), "switch to " + hash);
+      expect(document.documentElement.scrollWidth <= innerWidth, "fits " + hash + " at " + innerWidth);
+    }
     for (const oldHash of ["#batches", "#runs", "#costs", "#secrets/models", "#agent-reports"]) {
       go(oldHash);
       await new Promise(r => setTimeout(r, 40));
@@ -2199,6 +2238,10 @@ class AdminStaticTests(unittest.TestCase):
         }.items():
             with self.subTest(ident=ident):
                 self.assertEqual(ids[ident][0], tag)
+        # Icon-only buttons: the name is in the label, and a failed sign-out has its own line.
+        self.assertEqual(ids["logout"][1].get("aria-label"), "Đăng xuất")
+        self.assertTrue(ids["theme-toggle"][1].get("aria-label"))
+        self.assertIn("logout-error", ids)
         self.assertEqual(ids["res-projects-link"][1].get("href"), "#secrets/projects")
         self.assertNotIn("res-accounts-link", ids)  # the Codex accounts are on the page of the models
         self.assertEqual(ids["res-models-link"][1].get("href"), "#secrets/models")
@@ -3326,10 +3369,19 @@ async function until(expect, why) {
   await until(() => document.querySelector('[data-secret-action="set"]'), "v2 initial render");
   // Light default -> toggle to Dark -> back to Light
   must((document.documentElement.dataset.theme || "light") === "light", "default theme must be light");
-  byId("theme-toggle").click();
+  const toggle = byId("theme-toggle"), icons = () => ["theme-sun", "theme-moon"]
+    .filter(id => getComputedStyle(byId(id)).display !== "none").join();
+  must(toggle.closest(".app-topbar") && toggle.getClientRects().length, "theme button not visible in the top bar");
+  must(innerWidth - toggle.getBoundingClientRect().right < 40, "theme button not at the right edge");
+  must(icons() === "theme-sun" && toggle.title === "Chuyển sang giao diện tối", "light icon: " + icons());
+  toggle.click();
   must(document.documentElement.dataset.theme === "dark", "theme toggle did not switch to dark");
-  byId("theme-toggle").click();
+  must(icons() === "theme-moon" && toggle.getAttribute("aria-label") === "Chuyển sang giao diện sáng", "dark icon: " + icons());
+  toggle.click();
   must(document.documentElement.dataset.theme === "light", "theme toggle did not switch back to light");
+  // The bot's state is short in the sidebar; the process number is in the hint and on the page of the keys.
+  must(/^Bot (đang|chưa)/.test(byId("sidebar-bot-state").textContent) && !byId("sidebar-bot-state").textContent.includes("PID"),
+    "sidebar bot state: " + byId("sidebar-bot-state").textContent);
 
   // Resource sub-view routing (#secrets/keys, #secrets/history, #secrets/models, #secrets)
   for (const [linkId, expectedTab] of [
