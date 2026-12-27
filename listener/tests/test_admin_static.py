@@ -612,9 +612,44 @@ TEAM_ACCOUNT_FLOW = r"""
     const buttons = [...document.querySelectorAll("#team-card-telegram .delivery-actions button")].map(node => node.textContent);
     expect(buttons[0] === "Kết nối tài khoản Telegram" && buttons[1] === "Dùng bot thay thế", "the account first, the bot second");
     press("team-tk-add");
-    const about = $("delivery-confirm-body");
+    const about = $("delivery-confirm-body"), dlg = $("delivery-confirm");
     expect(["thiết bị đăng nhập mới", "chỉ lưu tin của nhóm bạn đã gán", "hạn chế tài khoản gửi tự động"].every(text => about.textContent.includes(text)), "three things are said before");
-    expect(about.querySelector("a")?.href === "https://my.telegram.org/apps", "where the key comes from");
+    expect(about.textContent.includes("Chưa có api_id và api_hash? Bấm nút i để xem từng bước."), "hint above api_id");
+    const idInfo = about.querySelector('[data-key="team-tk-id-info"]'), hashInfo = about.querySelector('[data-key="team-tk-hash-info"]'), apiGuide = $("team-tk-api-guide");
+    expect(idInfo && hashInfo && apiGuide, "both i buttons and shared guide exist");
+    for (const btn of [idInfo, hashInfo]) {
+      expect(btn.type === "button" && !btn.closest("label") && btn.getAttribute("aria-label") === "Cách lấy api_id và api_hash" && btn.getAttribute("aria-expanded") === "false" && btn.getAttribute("aria-controls") === "team-tk-api-guide", "i button attributes");
+      if (innerWidth <= 767) expect(btn.offsetWidth >= 44 && btn.offsetHeight >= 44, "i button 44px on phone: " + btn.offsetWidth + "x" + btn.offsetHeight);
+    }
+    expect(apiGuide.hidden && !apiGuide.getClientRects().length, "guide closed by default");
+    $("delivery-field-tk-name").value = "dang-nhap";
+    $("delivery-field-tk-id").value = "7654321";
+    $("delivery-field-tk-hash").value = "fedcba9876543210";
+    idInfo.click();
+    expect(!apiGuide.hidden && apiGuide.getClientRects().length > 0 && idInfo.closest(".team-field-head").nextElementSibling === apiGuide, "guide opens below api_id");
+    expect(idInfo.getAttribute("aria-expanded") === "true" && hashInfo.getAttribute("aria-expanded") === "false", "expanded state on api_id");
+    expect(apiGuide.querySelectorAll("ol > li").length === 5, "five steps");
+    expect(apiGuide.querySelector("a")?.href === "https://my.telegram.org/apps" && apiGuide.querySelector("a").target === "_blank", "where the key comes from");
+    for (const text of ["trình duyệt bất kỳ", "Next", "API development tools", "Create new application", "App title", "Short name", "Platform", "Desktop", "Create application", "App api_id", "App api_hash", "chỉ có một api_id", "không cho thu hồi"]) expect(apiGuide.textContent.includes(text), "guide text: " + text);
+    fits("account dialog with api_id guide");
+    dlg.scrollTop = dlg.scrollHeight;
+    expect(dlg.scrollHeight <= dlg.clientHeight || dlg.scrollTop > 0, "dialog scrolls with guide open");
+    hashInfo.click();
+    expect(!apiGuide.hidden && hashInfo.closest(".team-field-head").nextElementSibling === apiGuide, "shared guide moves below api_hash");
+    expect(idInfo.getAttribute("aria-expanded") === "false" && hashInfo.getAttribute("aria-expanded") === "true", "expanded state moves to api_hash");
+    fits("account dialog with api_hash guide");
+    apiGuide.querySelector("a").focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(dlg.open && apiGuide.hidden && hashInfo.getAttribute("aria-expanded") === "false" && document.activeElement === hashInfo, "Esc closes only guide and restores focus");
+    idInfo.click();
+    expect(!dlg.dispatchEvent(new Event("cancel", { cancelable: true })) && dlg.open && apiGuide.hidden && document.activeElement === idInfo, "dialog cancel closes only guide when open");
+    idInfo.click();
+    apiGuide.querySelector('[data-key="team-tk-api-guide-close"]').click();
+    expect(apiGuide.hidden && idInfo.getAttribute("aria-expanded") === "false" && document.activeElement === idInfo, "close button restores focus");
+    idInfo.click();
+    idInfo.click();
+    expect(apiGuide.hidden && document.activeElement === idInfo, "second click closes guide");
+    expect($("delivery-field-tk-name").value === "dang-nhap" && $("delivery-field-tk-id").value === "7654321" && $("delivery-field-tk-hash").value === "fedcba9876543210", "typed values preserved");
     $("delivery-cancel").click();
     $("delivery-confirm").dispatchEvent(new Event("close"));
 
@@ -651,6 +686,10 @@ TEAM_ACCOUNT_FLOW = r"""
     await closed("code made again");
     await until(() => !document.querySelector("#team-card-telegram a") && card().includes("OneTimeCode1234567890") && card().includes("cho Chủ Shop"), "only the code without a username");
     fits("the card");
+    press("team-tk-again-tai-khoan");
+    expect($("team-tk-api-guide")?.hidden && $("delivery-field-tk-name").readOnly, "re-login also starts with guide closed");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
     press("team-tg-remove-tai-khoan");
     expect($("delivery-confirm-body").textContent.includes("Đăng xuất tài khoản khỏi Telegram"), "what removing does");
     confirm();

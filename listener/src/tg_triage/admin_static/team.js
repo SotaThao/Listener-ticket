@@ -180,6 +180,60 @@ window.agentTeam = parts => {
     return a;
   };
 
+  /** Clickable "i" buttons sharing one collapsible help panel placed below the active field's label row. */
+  function fieldHelp(panelId, ariaLabel, contentNodes) {
+    const panel = element("section", "team-guide"), closeRow = element("div", "delivery-actions"), buttons = [];
+    panel.id = panelId;
+    panel.hidden = true;
+    panel.setAttribute("aria-label", ariaLabel);
+    let opener = null, escStop = null;
+    const sync = () => { for (const btn of buttons) btn.setAttribute("aria-expanded", String(btn === opener)); };
+    const unbind = () => { escStop?.abort(); escStop = null; };
+    const close = (refocus = false) => {
+      if (!opener) return;
+      const back = opener;
+      opener = null;
+      panel.hidden = true;
+      unbind();
+      sync();
+      if (refocus && back.isConnected) back.focus({ preventScroll: true });
+    };
+    const bindEsc = () => {
+      unbind();
+      const host = panel.closest("dialog") || document;
+      escStop = new AbortController();
+      const { signal } = escStop;
+      const stop = event => { event.preventDefault(); event.stopImmediatePropagation(); close(true); };
+      host.addEventListener("keydown", event => { if (event.key === "Escape" && opener) stop(event); }, { capture: true, signal });
+      if (host.tagName === "DIALOG") {
+        host.addEventListener("cancel", event => { if (opener) stop(event); }, { capture: true, signal });
+        host.addEventListener("close", unbind, { once: true, signal });
+      }
+    };
+    const toggle = (btn, head) => {
+      if (opener === btn) return close(true);
+      opener = btn;
+      head.after(panel);
+      panel.hidden = false;
+      bindEsc();
+      sync();
+    };
+    closeRow.append(deliveryButton("Đóng hướng dẫn", "", () => close(true), panelId + "-close"));
+    panel.append(...contentNodes, closeRow);
+    return (field, key) => {
+      const label = field.querySelector("label"), head = element("div", "team-field-head");
+      const btn = deliveryButton("i", "team-info", () => toggle(btn, head), key);
+      btn.setAttribute("aria-label", ariaLabel);
+      btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-controls", panelId);
+      buttons.push(btn);
+      head.append(label, btn);
+      field.prepend(head);
+      if (buttons.length === 1) head.after(panel);
+      return field;
+    };
+  }
+
   // --- setup checklist & system health ------------------------------------------
   function setupChecklistNode() {
     const sup = data.bo_chay || { chay: false, bot: {} };
@@ -332,11 +386,24 @@ window.agentTeam = parts => {
     if (tgLogin()) return openStep("telegram"); // the login that waits, not a second one
     const hidden = (name, limit) => { const input = textInput(name, "", true); input.type = "password"; input.maxLength = limit; return input; };
     const taken = (data.cai_dat?.ket_noi || []).some(c => c.ten === "telegram");
-    const nameInput = textInput("tk-name", existingName || (taken ? "" : "telegram"), true), idInput = textInput("tk-id", "", true, true), hashInput = hidden("tk-hash", 64), phoneInput = hidden("tk-phone", 30), where = element("p", "");
+    const nameInput = textInput("tk-name", existingName || (taken ? "" : "telegram"), true), idInput = textInput("tk-id", "", true, true), hashInput = hidden("tk-hash", 64), phoneInput = hidden("tk-phone", 30);
     nameInput.maxLength = 31;
     nameInput.readOnly = Boolean(existingName);
     phoneInput.inputMode = "tel";
-    where.append("Lấy api_id và api_hash: mở ", externalLink(data.cai_dat?.trang_api_telegram, "trang my.telegram.org"), ", đăng nhập bằng số của tài khoản này rồi tạo một ứng dụng.");
+    const steps = element("ol", "team-bullets"), firstStep = element("li");
+    firstStep.append("Mở ", externalLink(data.cai_dat?.trang_api_telegram, "trang my.telegram.org"), ", nhập số điện thoại của tài khoản sẽ dùng (có mã quốc gia, ví dụ +84), rồi bấm Next để sang ô nhập mã.");
+    steps.append(firstStep, ...[
+      "Nhập mã xác nhận để vào trang chính. Mã thường tới trong ứng dụng Telegram, không phải tin nhắn SMS. Đây chưa phải mã đăng nhập ở bước sau của trang này.",
+      "Bấm “API development tools”.",
+      "Lần đầu sẽ hiện mẫu “Create new application”. Điền App title (tên bất kỳ, ví dụ Agent system) và Short name (chữ và số không dấu, viết liền, ví dụ agentsystem). URL có thể để trống. Platform chọn Desktop. Bấm “Create application” để hiện hai giá trị.",
+      "Chép “App api_id” (một dãy số) và “App api_hash” (32 ký tự) vào hai ô api_id và api_hash trên trang này.",
+    ].map(text => element("li", "", text)));
+    const apiHelp = fieldHelp("team-tk-api-guide", "Cách lấy api_id và api_hash", [
+      line("Làm trên trình duyệt bất kỳ, nhớ cầm sẵn điện thoại đang đăng nhập tài khoản Telegram sẽ dùng."),
+      steps,
+      element("p", "agent-note", "Mỗi số điện thoại chỉ có một api_id. Đã tạo trước đây thì bước 3 hiện luôn hai giá trị, dùng lại được."),
+      element("p", "agent-note", "Giữ kín api_hash như mật khẩu: Telegram không cho thu hồi. Không gửi qua chat hay chụp màn hình có nó."),
+    ]);
     decide({
       id: null,
       action: "tk-them",
@@ -344,10 +411,10 @@ window.agentTeam = parts => {
       ok: "Gửi mã đăng nhập",
       body: [
         bullets(["Telegram coi đây là một thiết bị đăng nhập mới.", "Hệ thống chỉ lưu tin của nhóm bạn đã gán.", "Telegram có thể hạn chế tài khoản gửi tự động quá nhiều."]),
-        where,
         dialogField("Tên kết nối (chữ thường, số, gạch ngang)", nameInput),
-        dialogField("api_id", idInput),
-        dialogField("api_hash", hashInput),
+        element("p", "agent-note", "Chưa có api_id và api_hash? Bấm nút i để xem từng bước."),
+        apiHelp(dialogField("api_id", idInput), "team-tk-id-info"),
+        apiHelp(dialogField("api_hash", hashInput), "team-tk-hash-info"),
         dialogField("Số điện thoại, có mã quốc gia (ví dụ +84)", phoneInput),
       ],
       payload: () => ({ ten: nameInput.value.trim(), api_id: idInput.value.trim(), api_hash: hashInput.value.trim(), so: phoneInput.value.trim() }),
