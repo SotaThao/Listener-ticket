@@ -7,12 +7,14 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 from tests.test_admin_service import PASSWORD, _hash_file
 from tg_triage import admin, agent_team_admin
 
 PROGRAM = Path(__file__).resolve().parents[2] / "agent-team" / "core" / "owner.mjs"
+RUN_PROGRAM = Path(__file__).resolve().parents[2] / "agent-team" / "bots" / "run.mjs"
 NODE = shutil.which("node")
 READY = bool(NODE) and subprocess.run([NODE, "-e", "require('node:sqlite')"], capture_output=True).returncode == 0
 PATH = "/api/agent-team/commands"
@@ -276,17 +278,76 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual(give(versions())[0], 202)
         self.assertEqual([item["toan_bo"] for item in tickets()], [True, True])
 
+    def start_supervisor(self, home, extra_env=None, models=None):
+        settings_file = self.root / "supervisor-settings.json"
+        cfg = {"home": os.fspath(home)}
+        if models is not None:
+            cfg["models"] = os.fspath(models)
+        settings_file.write_text(json.dumps(cfg), encoding="utf-8")
+        env = dict(os.environ)
+        env["NODE_NO_WARNINGS"] = "1"
+        if extra_env:
+            env.update(extra_env)
+        log_file = self.root / "supervisor.log"
+        log_handle = open(log_file, "wb")
+        proc = subprocess.Popen(
+            [NODE, os.fspath(RUN_PROGRAM), os.fspath(settings_file), "tat-ca"],
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
+
+        def stop():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            log_handle.close()
+
+        self.addCleanup(stop)
+        status_path = Path(home) / "trang-thai.json"
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            if status_path.is_file():
+                try:
+                    st = json.loads(status_path.read_text(encoding="utf-8"))
+                    if st.get("nhip") and st.get("phien"):
+                        return proc, log_file
+                except ValueError:
+                    pass
+            if proc.poll() is not None:
+                log_handle.flush()
+                self.fail(f"supervisor exited early ({proc.returncode}): {log_file.read_text(encoding='utf-8', errors='replace')}")
+            time.sleep(0.05)
+        self.fail("supervisor did not publish heartbeat in time")
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_empty_home_reports_supervisor_never_ran_without_creating_db(self):
+        empty_home = self.root / "empty-home"
+        db_file = empty_home / "team.sqlite"
+        team = agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(db_file), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE})
+        self.serve(team)
+        headers = self.session()
+        status, page, _ = self.request("/api/agent-team", headers=headers)
+        self.assertEqual((status, page["configured"], page["chua_khoi_tao"]), (200, True, True))
+        self.assertIn("chưa chạy lần nào", page["thong_bao"])
+        self.assertFalse(db_file.exists(), "GET /api/agent-team must not create team.sqlite on an empty home")
+
     @unittest.skipUnless(READY, "needs Node with node:sqlite")
     def test_github_connections_work_through_admin_and_never_leak_the_key(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         secret = "github_pat_AdminHttpTestSecret98765"
-        (self.root / "projects").mkdir(parents=True, exist_ok=True)
+        home = self.root / "gh-home"
+        (home / "projects").mkdir(parents=True, exist_ok=True)
         shipped = PROGRAM.parents[1] / "projects" / "microbig.json"
         profile = json.loads(shipped.read_text(encoding="utf-8"))
         profile.update(ten="Dự án thử", repo="To-Chuc/demo", ma_repo=101)
         profile["phat_hanh"]["repo"] = "To-Chuc/demo"
-        (self.root / "projects" / "demo.json").write_text(json.dumps(profile), encoding="utf-8")
-        (self.root / "projects" / "demo.md").write_text("Demo", encoding="utf-8")
+        (home / "projects" / "demo.json").write_text(json.dumps(profile), encoding="utf-8")
+        (home / "projects" / "demo.md").write_text("Demo", encoding="utf-8")
 
         class FakeGitHubApi(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -315,11 +376,10 @@ class AgentTeamAdminTests(unittest.TestCase):
         api_thread.start()
         for clean in (api_thread.join, api.server_close, api.shutdown):
             self.addCleanup(clean)
-        old_api = os.environ.get("AGENT_TEAM_GITHUB_API")
-        os.environ["AGENT_TEAM_GITHUB_API"] = f"http://127.0.0.1:{api.server_address[1]}"
-        self.addCleanup(lambda: os.environ.__setitem__("AGENT_TEAM_GITHUB_API", old_api) if old_api is not None else os.environ.pop("AGENT_TEAM_GITHUB_API", None))
 
-        self.serve(self.queue(""))
+        self.start_supervisor(home, extra_env={"AGENT_TEAM_GITHUB_API": f"http://127.0.0.1:{api.server_address[1]}"})
+        team = agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(home / "team.sqlite"), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE})
+        self.serve(team)
         headers = self.session()
         # Adding or removing a GitHub key always requires the password.
         self.assertEqual(self.command(headers, "gh-khoa", id=None, seen=None, data={"khoa": secret})[0], 400)
@@ -343,6 +403,283 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual((status, removed["accepted"]), (202, True))
         self.assertIn("settings/tokens", removed["result"]["thu_hoi_url"])
         self.assertNotIn(secret, json.dumps(removed))
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_full_e2e_setup_from_empty_home_through_admin_http(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import sqlite3
+        from urllib.parse import parse_qs, urlparse
+
+        gh_secret = "ghp_FullE2EGitHubSecretToken998877"
+        tg_secret = "777888:AAFullE2ETelegramSecretToken665544"
+        unassigned_msg_text = "NOI_DUNG_CHUA_GAN_BI_MAT_12345"
+        customer_msg_text = "Trang chủ bị lệch khung trên điện thoại"
+        tg_lock = threading.Lock()
+        tg_updates = []
+        tg_sent = []
+
+        class FakeGitHub(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("Authorization") != f"Bearer {gh_secret}":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                routes = {
+                    "/user": ({"login": "owner-gh"}, {"X-OAuth-Scopes": "repo"}),
+                    "/repos/PersonalProjectJob/microbig": ({"id": 1498903305, "full_name": "PersonalProjectJob/microbig", "name": "microbig", "private": True, "archived": False, "permissions": {"push": True}}, {}),
+                    "/repos/To-Chuc/cua-hang": ({"id": 5050, "full_name": "To-Chuc/cua-hang", "name": "cua-hang", "homepage": "https://cuahang.example/", "private": True, "archived": False, "permissions": {"push": True}}, {}),
+                    "/repos/To-Chuc/cua-hang/actions/workflows?per_page=20": ({"workflows": [{"id": 8801, "name": "Deploy", "path": ".github/workflows/deploy.yml", "state": "active"}]}, {}),
+                    "/repos/To-Chuc/cua-hang/actions/workflows/8801/runs?per_page=1": ({"workflow_runs": [{"id": 9901}]}, {}),
+                    "/repos/To-Chuc/cua-hang/actions/runs/9901/jobs?per_page=20": ({"jobs": [{"name": "Ship", "steps": [{"name": "Deploy Pages"}, {"name": "Verify Live"}]}]}, {}),
+                }
+                if self.path not in routes:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body, extra_headers = routes[self.path]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+        class FakeTelegram(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                prefix = f"/bot{tg_secret}/"
+                if not self.path.startswith(prefix):
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":false}')
+                    return
+                method = self.path[len(prefix):]
+                if method == "getMe":
+                    result = {"id": 777888, "username": "nam_bot_e2e", "can_read_all_group_messages": True}
+                elif method == "getWebhookInfo":
+                    result = {"url": ""}
+                elif method == "getUpdates":
+                    offset = int(payload.get("offset") or 0)
+                    with tg_lock:
+                        result = [u for u in tg_updates if u["update_id"] >= offset]
+                elif method == "sendMessage":
+                    with tg_lock:
+                        tg_sent.append(payload)
+                        msg_id = 100 + len(tg_sent)
+                    result = {"message_id": msg_id}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":false}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": True, "result": result}).encode())
+
+        gh_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
+        tg_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeTelegram)
+        for srv in (gh_srv, tg_srv):
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            for clean in (th.join, srv.server_close, srv.shutdown):
+                self.addCleanup(clean)
+
+        home = self.root / "e2e-home"
+        models_file = self.root / "models.json"
+        models_file.write_text(json.dumps({"analysis": {"primary": "gpt-5.4@medium"}, "execution": {"primary": "gpt-5.4@high"}}), encoding="utf-8")
+        team = agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(home / "team.sqlite"), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE})
+        self.serve(team)
+        headers = self.session()
+        admin_replies = []
+
+        # 1. Empty home reports supervisor never ran.
+        st0, page0, _ = self.request("/api/agent-team", headers=headers)
+        admin_replies.append(page0)
+        self.assertEqual((st0, page0["chua_khoi_tao"]), (200, True))
+
+        # 2. Start real supervisor with fake GitHub and Telegram on 127.0.0.1.
+        proc, log_file = self.start_supervisor(
+            home,
+            models=models_file,
+            extra_env={
+                "AGENT_TEAM_GITHUB_API": f"http://127.0.0.1:{gh_srv.server_address[1]}",
+                "AGENT_TEAM_TELEGRAM_API": f"http://127.0.0.1:{tg_srv.server_address[1]}",
+                "AGENT_TEAM_TG_POLL_SECONDS": "1",
+            },
+        )
+        status, page1, _ = self.request("/api/agent-team", headers=headers)
+        admin_replies.append(page1)
+        self.assertEqual((status, page1["bo_chay"]["chay"], page1["bo_chay"]["co_models"]), (200, True, True))
+
+        # 3. Connect GitHub via Admin HTTP.
+        status, gh_res = self.command(headers, "gh-khoa", PASSWORD, id=None, seen=None, data={"khoa": gh_secret})
+        admin_replies.append(gh_res)
+        self.assertEqual((status, gh_res["result"]["ten"]), (202, "owner-gh"))
+
+        # 4. Inspect repo & save a new project via Admin HTTP.
+        status, doc_res = self.command(headers, "du-an-doc", PASSWORD, id=None, seen=None, data={"repo": "To-Chuc/cua-hang"})
+        admin_replies.append(doc_res)
+        self.assertEqual(status, 202, doc_res)
+        self.assertEqual(doc_res["result"]["ma_repo"], 5050)
+        wf = doc_res["result"]["workflows"][0]
+        job = wf["jobs"][0]
+        project_data = {
+            "ma": "cua-hang",
+            "da_xem": None,
+            "mo_ta": "Cửa hàng thử nghiệm E2E.",
+            "nhat_ky": "",
+            "ho_so": {
+                "ten": "Cửa hàng",
+                "repo": "To-Chuc/cua-hang",
+                "ma_repo": doc_res["result"]["ma_repo"],
+                "trang_that": doc_res["result"]["trang_that"],
+                "tep": {"duoc_sua": "src/[a-zA-Z0-9_./-]+\\.tsx?"},
+                "cai_dat": None,
+                "chuan_bi": [],
+                "kiem_tra": [{"ten": "test", "lenh": ["npm", "test"]}],
+                "phat_hanh": {
+                    "workflow_id": wf["id"],
+                    "workflow": wf["path"],
+                    "job": job["name"],
+                    "buoc_dua_len": job["steps"][0],
+                    "buoc_kiem": job["steps"][1],
+                    "phien_ban": "https://cuahang.example/version.txt",
+                },
+            },
+        }
+        status, save_res = self.command(headers, "du-an-luu", PASSWORD, id=None, seen=None, data=project_data)
+        admin_replies.append(save_res)
+        self.assertEqual((status, save_res["result"]["ma"]), (202, "cua-hang"))
+
+        # 5. Add Telegram connection (restarts listener with the new token).
+        status, tg_res = self.command(headers, "ket-noi-them", PASSWORD, id=None, seen=None, data={"ten": "tg-chinh", "token": tg_secret})
+        admin_replies.append(tg_res)
+        self.assertEqual((status, tg_res["result"]["ten_bot"]), (202, "nam_bot_e2e"))
+
+        # 6. A message arrives in an unassigned group -> shows up in kenh_thay without message text.
+        with tg_lock:
+            tg_updates.append({
+                "update_id": 1,
+                "message": {
+                    "message_id": 10,
+                    "chat": {"id": -100999, "type": "supergroup", "title": "Nhóm Khách Hàng"},
+                    "from": {"id": 4201, "first_name": "Khách A", "is_bot": False},
+                    "text": unassigned_msg_text,
+                },
+            })
+        seen_place = None
+        for _ in range(80):
+            page = self.request("/api/agent-team", headers=headers)[1]
+            found = [c for c in page.get("kenh_thay", []) if c["ma"] == "tg-chinh:-100999"]
+            if found:
+                seen_place = found[0]
+                admin_replies.append(page)
+                break
+            time.sleep(0.15)
+        self.assertIsNotNone(seen_place, "listener did not record unassigned group")
+        self.assertEqual(seen_place["ten"], "Nhóm Khách Hàng")
+        self.assertEqual(seen_place["nguoi_thay"][0]["ma"], "4201")
+
+        # 7. Assign channel using the discovered channel ID and sender ID.
+        status, ch_res = self.command(headers, "kenh", PASSWORD, id=None, seen=None, data={
+            "ma": seen_place["ma"], "du_an": "cua-hang", "nguoi_gui": ["4201"], "chi_doc": False, "bat": True,
+        })
+        admin_replies.append(ch_res)
+        self.assertEqual(status, 202)
+
+        # 8. Choose report destination, send /start <code>, verify confirmation, set hour, and send test report.
+        status, link_res = self.command(headers, "bao-cao-chon", PASSWORD, id=None, seen=None, data={"ket_noi": "tg-chinh"})
+        admin_replies.append(link_res)
+        self.assertEqual(status, 202)
+        start_code = parse_qs(urlparse(link_res["result"]["url"]).query)["start"][0]
+        with tg_lock:
+            tg_updates.append({
+                "update_id": 2,
+                "message": {
+                    "message_id": 20,
+                    "chat": {"id": 55501, "type": "private"},
+                    "from": {"id": 55501, "first_name": "Owner", "is_bot": False},
+                    "text": f"/start {start_code}",
+                },
+            })
+        report_ready = False
+        for _ in range(80):
+            page = self.request("/api/agent-team", headers=headers)[1]
+            if (page.get("cai_dat", {}).get("bao_cao") or {}).get("den") == "55501":
+                report_ready = True
+                admin_replies.append(page)
+                break
+            time.sleep(0.15)
+        self.assertTrue(report_ready, "listener did not confirm report destination from /start")
+        status, hr_res = self.command(headers, "bao-cao-gio", PASSWORD, id=None, seen=None, data={"gio": 19})
+        admin_replies.append(hr_res)
+        self.assertEqual(status, 202, hr_res)
+        self.assertEqual(hr_res["result"]["bao_cao"]["gio"], 19)
+        status, test_res = self.command(headers, "bao-cao-thu", id=None, seen=None, data={})
+        admin_replies.append(test_res)
+        self.assertEqual(status, 202, test_res)
+        self.assertEqual(test_res["result"]["da_gui"], True)
+        with tg_lock:
+            self.assertTrue(any(m["chat_id"] == 55501 and "Tin thử" in m["text"] for m in tg_sent))
+
+        # 9. Customer sends a message on the assigned channel -> enters tin_den queue in SQLite!
+        with tg_lock:
+            tg_updates.append({
+                "update_id": 3,
+                "message": {
+                    "message_id": 30,
+                    "chat": {"id": -100999, "type": "supergroup", "title": "Nhóm Khách Hàng"},
+                    "from": {"id": 4201, "first_name": "Khách A", "is_bot": False},
+                    "text": customer_msg_text,
+                },
+            })
+        queued = False
+        for _ in range(80):
+            conn = sqlite3.connect(os.fspath(home / "team.sqlite"))
+            try:
+                rows = conn.execute("SELECT noi_dung FROM tin_den WHERE kenh = ? AND ma = ?", ("tg-chinh:-100999", "30")).fetchall()
+            finally:
+                conn.close()
+            if rows and rows[0][0] == customer_msg_text:
+                queued = True
+                break
+            time.sleep(0.15)
+        self.assertTrue(queued, "customer message did not enter tin_den queue")
+
+        # 10. Scan every non-secret storage and response for both sentinel tokens and unassigned message text.
+        replies_blob = json.dumps(admin_replies, ensure_ascii=False)
+        for token in (gh_secret, tg_secret):
+            self.assertNotIn(token, replies_blob, "token leaked in Admin HTTP response")
+        self.assertNotIn(unassigned_msg_text, replies_blob, "unassigned message text leaked in Admin response")
+
+        for name in ("team.sqlite", "team.sqlite-wal", "trang-thai.json", "cai-dat.json"):
+            p = home / name
+            if p.is_file():
+                raw = p.read_bytes().decode("latin1")
+                for token in (gh_secret, tg_secret):
+                    self.assertNotIn(token, raw, f"token leaked in {name}")
+                self.assertNotIn(unassigned_msg_text, raw, f"unassigned text stored in {name}")
+
+        req_root = home / "yeu-cau"
+        if req_root.is_dir():
+            for p in req_root.rglob("*"):
+                if p.is_file():
+                    raw = p.read_bytes().decode("latin1")
+                    for token in (gh_secret, tg_secret):
+                        self.assertNotIn(token, raw, f"token leaked in {p.name}")
+
+        log_text = log_file.read_text(encoding="utf-8", errors="replace")
+        for token in (gh_secret, tg_secret):
+            self.assertNotIn(token, log_text, "token leaked in supervisor log")
+        self.assertEqual(proc.poll(), None)
 
 
 if __name__ == "__main__":

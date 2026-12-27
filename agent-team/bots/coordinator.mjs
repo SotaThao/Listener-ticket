@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { lastMachine, MOVES } from '../core/flow.mjs'
 import { brokenProjects, checkAccount, DAY_MS, githubView, loadAccounts } from '../core/github-auth.mjs'
 import { DECIDED, heading } from '../core/owner-mail.mjs'
-import { readProject } from '../core/projects.mjs'
+import { listProjects, readProject } from '../core/projects.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { modelFor, sender } from './context.mjs'
 import { quotaOf } from './quota.mjs'
@@ -30,10 +30,13 @@ export async function checkGitHub(ctx, { now = Date.now(), api, fetchImpl } = {}
   let accounts
   try { accounts = loadAccounts(ctx.home) } catch { return { checked: 0, broken: 0 } }
   if (!accounts.length) return { checked: 0, broken: 0 }
+  // An account only knows the projects of its last check. One that was added or moved since then is looked up at once.
+  const projects = listProjects(ctx.home).filter(project => !project.loi)
   let checked = 0, mang = false
   for (const account of accounts) {
     const broken = account.trang_thai === 'hong' || Object.entries(account.du_an || {}).some(([ma, entry]) => entry.trang_thai === 'hong' || entry.trang_thai === 'ok' && atWork(ctx.team.connectionError('github:' + ma)))
-    if (now - (account.kiem_luc || 0) < (broken ? AGAIN : DAY_MS)) continue
+    const unknown = account.trang_thai === 'ok' && projects.some(({ ma, repo }) => account.du_an?.[ma]?.repo !== repo)
+    if (now - (account.kiem_luc || 0) < (unknown ? 0 : broken ? AGAIN : DAY_MS)) continue
     let found
     try { found = await checkAccount(ctx.home, account.id, { now, api, fetchImpl }) } catch (error) {
       if (error instanceof Refused) continue // removed meanwhile

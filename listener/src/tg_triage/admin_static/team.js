@@ -13,35 +13,53 @@ window.agentTeam = parts => {
   const mine = ticket => !ticket.bot && ["cho-duyet", "cho-owner"].includes(ticket.trang_thai) || ticket.trang_thai === "cho-merge" && !ticket.uy_quyen;
   const FULL = 2; // `uy_quyen` of a ticket, as in flow.mjs
   const places = [["dang-lam-ro", "BA làm rõ lại"], ["dang-tai-hien", "QA tái hiện lại"], ["dang-de-xuat", "DEV đề xuất lại"], ["san-sang", "Làm tiếp theo đề xuất đã duyệt"]];
-  const alwaysAsk = ["uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh", "may-them", "may-duyet", "may-go", "gh-bat-dau", "gh-khoa", "gh-go"]; // as in agent_team_admin.py
+  const alwaysAsk = ["uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh", "may-them", "may-duyet", "may-go", "gh-bat-dau", "gh-khoa", "gh-go",
+    "ket-noi-them", "ket-noi-go", "bao-cao-chon", "du-an-luu", "du-an-bo"]; // as in agent_team_admin.py
+  const botNames = { listener: "Listener", ba: "BA", dev: "DEV", qa: "QA", giao: "QA & Release", "dieu-phoi": "Điều phối", "cong-may": "Cổng máy" };
+  const procStates = { "dang-chay": ["Đang chạy", "ok"], "cho-chay-lai": ["Chờ chạy lại", "hold"], "dang-khoi-dong": ["Đang khởi động", "run"], "dang-dung": ["Đang dừng", "hold"], dung: ["Đã dừng", "idle"] };
   const said = { tao: "Tạo ticket", "hoi-khach": "Hỏi người gửi", "khach-tra-loi": "Người gửi trả lời", "bo-sung": "Người gửi bổ sung", "ro-loi": "Đã rõ, cần tái hiện", "ro-viec": "Đã rõ",
     "tai-hien-duoc": "Tái hiện được", "khong-tai-hien": "Không tái hiện được", "de-xuat": "Đề xuất cách sửa", duyet: "Duyệt đề xuất", "tra-lai": "Trả lại đề xuất", "giao-may": "Giao cho máy", "bat-dau": "Bắt đầu sửa", "tra-ba": "Hỏi lại BA", "tra-qa": "Hỏi lại QA", "thieu-bang-chung": "Thiếu ảnh nghiệm thu, QA kiểm lại",
     "tra-ban-sua": "Đã có bản sửa", "mat-may": "Mất kết nối máy", "nghiem-thu-dat": "Nghiệm thu đạt", "khong-dat": "Không đạt, sửa lại", "da-tao-pr": "Đã có PR", "ci-loi": "CI không đạt", "bat-dau-merge": "Bắt đầu merge",
     "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Trả lời",
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
-  let data = null, ticket = null, numbers = null, install = null, guide = null, ghNotice = null, listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
+  let data = null, ticket = null, numbers = null, install = null, guide = null, ghNotice = null, tgNotice = null, reportLink = null, projNotice = null, sysNotice = null;
+  let pendingReqs = new Map(); // id -> action label for requests that exceeded 15s
+  let listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
 
   const chosen = () => Number(/^#agent-team\/([1-9]\d{0,9})$/.exec(location.hash)?.[1]) || null;
   const when = iso => new Date(iso).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
   const projectName = ma => data.du_an.find(project => project.ma === ma)?.ten || ma;
   const quote = text => element("p", "delivery-quote team-said", text);
   const bullets = lines => { const list = element("ul", "team-bullets"); list.append(...lines.map(line => element("li", "", line))); return list; };
+  const line = text => element("p", "", text);
+  const cardWithId = (id, title, ...children) => { const c = deliveryCardBlock(title, ...children); c.id = id; return c; };
+  const jumpTo = id => { const target = $(id); if (target) { target.scrollIntoView({ block: "start" }); target.querySelector("button")?.focus({ preventScroll: true }); } };
 
   // --- decisions ----------------------------------------------------------------
-  /** `spec`: { title, ok, action, body, payload }. Nothing is sent before the Owner has confirmed. */
+  /** `spec`: { title, ok, action, body, payload, clearSecret }. Nothing is sent before the Owner has confirmed. */
   function decide(spec) {
     const id = spec.id ?? null, seen = id === null ? null : ticket.da_xem, askNow = typeof spec.action === "function" ? true : alwaysAsk.includes(spec.action);
     openDeliveryDialog({ payload: () => ({}), ...spec, done: undefined, ticket: askNow ? null : id ?? 0, revision: null, // null always asks for the password
-      accepted: reply => { spec.done?.(reply); void load(); return ""; },
+      accepted: reply => {
+        if (reply?.result?.dang_lam && reply.result.ma_yeu_cau) {
+          pendingReqs.set(reply.result.ma_yeu_cau, spec.title);
+          sysNotice = reply.result.thong_bao || "Đang làm, kết quả sẽ hiện trên trang.";
+        }
+        spec.done?.(reply);
+        void load();
+        return "";
+      },
       send: async password => {
         const action = typeof spec.action === "function" ? spec.action() : spec.action;
+        const payloadData = spec.payload?.() ?? {};
+        // Clear any password/token input immediately upon submit before awaiting network response.
+        spec.clearSecret?.();
         const response = await request("/api/agent-team/commands", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": data.csrf_token },
-          body: JSON.stringify({ action, id, seen, data: spec.payload?.() ?? {}, confirm_password: password }) });
+          body: JSON.stringify({ action, id, seen, data: payloadData, confirm_password: password }) });
         if (response?.status === 409) void load();
         return response;
       } });
   }
-  const line = text => element("p", "", text);
 
   /** What the full authority is, in the same words wherever it is given. */
   const fullMeans = () => [bullets(["Bot Orca được duyệt đề xuất, chọn máy và trả lời câu hỏi của các bot. Hệ thống tự merge và triển khai khi QA và CI đều đạt.",
@@ -126,13 +144,307 @@ window.agentTeam = parts => {
     return nodes;
   }
 
-  // --- all bots -----------------------------------------------------------------
+  // --- helpers ------------------------------------------------------------------
   const rows = (items, make) => { const list = element("ul", "team-rows"); for (const item of items) { const row = element("li"); row.append(...make(item).filter(Boolean)); list.append(row); } return list; };
   const nameOf = (text, note) => { const node = element("div", "team-name"); node.append(element("div", "", text), ...(note ? [element("div", "agent-note", note)] : [])); return node; };
+  const part = (title, ...nodes) => { const node = element("section"); node.append(element("p", "agent-note", title), ...nodes.filter(Boolean)); return node; };
 
-  function channelSpec(channel) {
+  /** Parse one command line into argv with single/double quotes, without invoking a shell. */
+  function parseCommandLine(raw) {
+    const args = [];
+    let current = "", q = null, has = false;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (q) {
+        if (ch === "\\" && q === '"' && i + 1 < raw.length && ['"', "\\"].includes(raw[i + 1])) { current += raw[++i]; has = true; }
+        else if (ch === q) q = null;
+        else { current += ch; has = true; }
+      } else if (ch === '"' || ch === "'") { q = ch; has = true; }
+      else if (/\s/.test(ch)) { if (has) { args.push(current); current = ""; has = false; } }
+      else { current += ch; has = true; }
+    }
+    if (q) throw new Error("Lệnh có dấu nháy chưa đóng: " + raw);
+    if (has) args.push(current);
+    return args;
+  }
+  const formatCommandLine = argv => (argv || []).map(arg => /\s|["']/.test(arg) ? '"' + arg.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"' : arg).join(" ");
+
+  /** The address comes from the server, and only GitHub or t.me becomes an external link. */
+  const externalLink = (url, fallbackText = "trang cài đặt của GitHub") => {
+    const parsed = URL.canParse(url) ? new URL(url) : {};
+    if (parsed.protocol !== "https:" || !["github.com", "t.me"].includes(parsed.host) || parsed.username) return element("span", "", fallbackText);
+    const a = element("a", "", url);
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    return a;
+  };
+
+  // --- setup checklist & system health ------------------------------------------
+  function setupChecklistNode() {
+    const sup = data.bo_chay || { chay: false, bot: {} };
+    const caiDat = data.cai_dat || { ket_noi: [], bao_cao: null };
+    const gh = data.github || { ds: [], du_an: [] };
+    const validProjects = (data.du_an || []).filter(p => !p.loi);
+    const activeConns = (caiDat.ket_noi || []).filter(c => !c.loi);
+    const hasGitHub = (gh.ds || []).some(a => a.trang_thai === "ok") || (gh.du_an || []).some(p => p.trang_thai === "ok") || (sup.routes_du_an || []).length > 0;
+    const hasMachine = (data.may_tram?.ds || []).some(m => m.trang_thai === "san-sang") || (data.may || []).some(m => m.noi);
+
+    const items = [
+      { id: "bo-chay", ten: "Bộ chạy", bat_buoc: true, xong: Boolean(sup.chay),
+        thieu: data.chua_khoi_tao ? "Bộ chạy năm bot chưa chạy lần nào trên máy chủ." : "Bộ chạy năm bot chưa chạy trên máy chủ.",
+        nut: "Xem tình trạng", mo: () => jumpTo("team-card-system") },
+      { id: "github", ten: "GitHub", bat_buoc: true, xong: hasGitHub,
+        thieu: "Chưa kết nối tài khoản GitHub để đọc và gửi mã nguồn.",
+        nut: "Kết nối GitHub", mo: () => connectGitHub() },
+      { id: "du-an", ten: "Dự án", bat_buoc: true, xong: validProjects.length > 0,
+        thieu: "Chưa có hồ sơ dự án hợp lệ nào.",
+        nut: "Thêm dự án", mo: () => openProjectDialog(null) },
+      { id: "telegram", ten: "Telegram", bat_buoc: true, xong: activeConns.length > 0,
+        thieu: "Chưa có kết nối bot Telegram đang hoạt động.",
+        nut: "Thêm kết nối", mo: () => openTelegramDialog(null) },
+      { id: "kenh", ten: "Kênh", bat_buoc: true, xong: (data.kenh || []).some(c => c.bat),
+        thieu: "Chưa gán và bật kênh nhận tin nào cho Listener.",
+        nut: "Gán kênh", mo: () => validProjects.length ? decide({ id: null, ...channelSpec(null) }) : jumpTo("team-card-channels") },
+      { id: "bao-cao", ten: "Nơi nhận báo cáo", bat_buoc: false, xong: Boolean(caiDat.bao_cao?.den),
+        thieu: "Chưa chọn cuộc trò chuyện nhận báo cáo cho Owner.",
+        nut: "Chọn nơi nhận", mo: () => activeConns.length ? openReportChooseDialog() : jumpTo("team-card-telegram") },
+      { id: "models", ten: "Model AI", bat_buoc: true, xong: sup.co_models === true,
+        thieu: sup.chay ? "Chưa có tệp cấu hình model AI hợp lệ." : "Cần bộ chạy để kiểm tra cấu hình model AI.",
+        nut: "Mở AI & Provider", mo: () => { location.hash = "#secrets/models"; } },
+      { id: "may-tram", ten: "Máy trạm", bat_buoc: false, xong: hasMachine,
+        thieu: "Chưa có máy trạm sẵn sàng nhận việc sửa mã.",
+        nut: "Thêm máy", mo: () => data.may_tram?.cong?.chay ? addMachine() : jumpTo("team-card-machines") },
+    ];
+
+    const doneCount = items.filter(item => item.xong).length;
+    const missingRequired = items.filter(item => item.bat_buoc && !item.xong).length;
+    const missingOptional = items.filter(item => !item.bat_buoc && !item.xong).length;
+    const list = rows(items, item => [
+      nameOf(item.ten, item.xong ? "Đã sẵn sàng." : item.thieu),
+      deliveryTag(item.bat_buoc ? "Bắt buộc" : "Nên có", item.bat_buoc ? "idle" : "idle"),
+      deliveryTag(item.xong ? "Xong" : "Còn thiếu", item.xong ? "ok" : item.bat_buoc ? "need" : "hold"),
+      !item.xong ? deliveryButton(item.nut, item.bat_buoc ? "delivery-primary" : "", item.mo, "team-setup-" + item.id) : null,
+    ]);
+
+    if (missingRequired === 0 && missingOptional === 0) {
+      const box = element("details", "team-setup-compact");
+      box.dataset.key = "team-setup-done";
+      box.append(element("summary", "", "Cài đặt: Đã đủ (" + doneCount + "/" + items.length + ")"), list);
+      return cardWithId("team-card-setup", "Cài đặt", box);
+    }
+    const summaryText = missingRequired
+      ? "Còn thiếu " + missingRequired + " mục bắt buộc" + (missingOptional ? " và " + missingOptional + " mục nên có." : ".")
+      : "Các mục bắt buộc đã đủ. Còn " + missingOptional + " mục nên có.";
+    return cardWithId("team-card-setup", "Cài đặt", line(summaryText), list);
+  }
+
+  function systemNode() {
+    const sup = data.bo_chay || { chay: false, bot: {} };
+    const caiDat = data.cai_dat || {};
+    const restartConfirm = (bot, label) => decide({
+      id: null, action: "he-chay-lai", title: "Chạy lại " + label, ok: "Chạy lại",
+      body: [line(label + " sẽ được dừng sạch rồi khởi động lại. Việc đang làm đã được lưu và sẽ tự làm tiếp từ bước gần nhất.")],
+      payload: () => ({ bot }),
+      done: reply => {
+        if (reply?.result?.da_chay_lai) sysNotice = "Đã chạy lại " + label + ".";
+      },
+    });
+    const headParts = [
+      data.chua_khoi_tao
+        ? line("Bộ chạy năm bot chưa chạy lần nào trên máy chủ. Hãy khởi động bộ chạy để tạo dữ liệu và bắt đầu cài đặt.")
+        : line(sup.chay
+          ? "Bộ chạy đang hoạt động" + (sup.nhip ? " · nhịp gần nhất lúc " + when(sup.nhip) : "") + "."
+          : "Bộ chạy năm bot chưa chạy trên máy chủ (nhịp đã quá 15 giây hoặc chưa khởi động)."),
+    ];
+    if (caiDat.loi) headParts.push(quote(caiDat.loi));
+    if (sysNotice) headParts.push(element("p", "agent-note team-said", sysNotice));
+
+    const entries = Object.entries(sup.bot || {});
+    const listNode = entries.length ? rows(entries, ([ma, info]) => {
+      const [label, tone] = procStates[info.trang_thai] || [info.trang_thai || "Không rõ", "idle"];
+      const meta = [
+        info.tu ? "chạy từ " + when(info.tu) : "",
+        info.so_lan_chay_lai ? "chạy lại " + info.so_lan_chay_lai + " lần" : "chưa chạy lại lần nào",
+      ].filter(Boolean).join(" · ");
+      const about = nameOf(botNames[ma] || ma, meta);
+      if (info.loi_gan_nhat) about.append(element("div", "agent-note team-said", "Lỗi gần nhất: " + info.loi_gan_nhat));
+      return [about, deliveryTag(label, tone), sup.chay ? deliveryButton("Chạy lại", "", () => restartConfirm(ma, botNames[ma] || ma), "team-sys-restart-" + ma) : null];
+    }) : null;
+
+    const actionsBar = sup.chay && entries.length
+      ? (() => {
+        const bar = element("div", "delivery-actions team-choices");
+        bar.append(deliveryButton("Chạy lại tất cả", "", () => restartConfirm("tat-ca", "tất cả bot"), "team-sys-restart-all"));
+        return bar;
+      })()
+      : null;
+
+    return cardWithId("team-card-system", "Tình trạng hệ thống", ...headParts, listNode, actionsBar);
+  }
+
+  // --- telegram & reports -------------------------------------------------------
+  function openTelegramDialog(existingName) {
+    const isEdit = Boolean(existingName);
+    const nameInput = textInput("tg-name", existingName || "", true);
+    nameInput.maxLength = 31;
+    nameInput.readOnly = isEdit;
+    const tokenInput = textInput("tg-token", "", true);
+    tokenInput.type = "password";
+    tokenInput.autocomplete = "off";
+    tokenInput.maxLength = 500;
+    const bodyNodes = [
+      line(isEdit
+        ? "Dán token mới của đúng bot này. Muốn dùng bot khác thì thêm một kết nối với tên mới."
+        : "Tạo bot riêng cho hệ này ở @BotFather, rồi dán token vào đây. Hệ thống kiểm tra bot trước khi lưu."),
+      dialogField("Tên kết nối (chữ thường, số, gạch ngang)", nameInput),
+      dialogField("Token bot Telegram (từ @BotFather)", tokenInput),
+    ];
+    decide({
+      id: null,
+      action: "ket-noi-them",
+      title: isEdit ? "Thay token: " + existingName : "Thêm kết nối Telegram",
+      ok: "Lưu kết nối",
+      body: bodyNodes,
+      payload: () => ({
+        ten: fieldValue("tg-name").trim(),
+        token: fieldValue("tg-token").trim(),
+      }),
+      clearSecret: () => { tokenInput.value = ""; },
+      done: reply => {
+        const r = reply?.result;
+        if (!r || r.dang_lam) return;
+        tgNotice = "Đã lưu kết nối " + r.ten + (r.ten_bot ? " (@" + r.ten_bot + ")" : "") + "."
+          + (r.huong_dan_privacy ? " " + r.huong_dan_privacy : "");
+      },
+    });
+  }
+
+  function openReportChooseDialog() {
+    const conns = (data.cai_dat?.ket_noi || []).filter(c => c.ten_bot);
+    const select = element("select");
+    select.name = "report-conn";
+    for (const c of conns) select.append(new Option(c.ten + " (@" + c.ten_bot + ")", c.ten));
+    queueMicrotask(() => wrapControl(select));
+    decide({
+      id: null,
+      action: "bao-cao-chon",
+      title: "Chọn nơi nhận báo cáo",
+      ok: "Tạo liên kết",
+      body: [
+        line("Máy chủ tạo một liên kết dùng một lần (hết hạn sau 15 phút). Mở liên kết trên điện thoại và bấm Start để xác nhận."),
+        conns.length > 1 ? dialogField("Gửi qua kết nối", select) : conns.length === 1 ? line("Bot gửi báo cáo: " + conns[0].ten + " (@" + conns[0].ten_bot + ").") : line("Cần kiểm tra kết nối Telegram trước khi chọn nơi nhận báo cáo."),
+      ],
+      payload: () => ({ ket_noi: conns.length > 1 ? fieldValue("report-conn") : conns[0]?.ten || "" }),
+      done: reply => {
+        const r = reply?.result;
+        if (r?.url) {
+          reportLink = { url: r.url, het_han: r.het_han, ket_noi: r.ket_noi };
+          tgNotice = null;
+        }
+      },
+    });
+  }
+
+  function openReportHourDialog(currentHour) {
+    const select = element("select");
+    select.name = "report-hour";
+    for (let h = 0; h < 24; h++) select.append(new Option(String(h).padStart(2, "0") + ":00 (giờ Việt Nam)", String(h)));
+    select.value = String(Number.isInteger(currentHour) ? currentHour : 18);
+    queueMicrotask(() => wrapControl(select));
+    decide({
+      id: null,
+      action: "bao-cao-gio",
+      title: "Đổi giờ gửi báo cáo",
+      ok: "Lưu giờ gửi",
+      body: [line("Báo cáo ngày và báo cáo Chủ nhật sẽ gửi theo giờ Việt Nam."), dialogField("Giờ gửi", select)],
+      payload: () => ({ gio: Number(fieldValue("report-hour")) }),
+      done: reply => {
+        if (reply?.result?.bao_cao) tgNotice = "Đã đặt giờ gửi báo cáo lúc " + String(reply.result.bao_cao.gio).padStart(2, "0") + ":00.";
+      },
+    });
+  }
+
+  function telegramNode() {
+    const caiDat = data.cai_dat || { ket_noi: [], bao_cao: null, bao_cao_dang_cho: null };
+    const conns = caiDat.ket_noi || [];
+    const baoCao = caiDat.bao_cao;
+    // Clear one-time report link once confirmed or expired.
+    if (reportLink && (baoCao?.den && !caiDat.bao_cao_dang_cho || Date.now() >= reportLink.het_han)) reportLink = null;
+
+    const topActions = element("div", "delivery-actions team-choices");
+    topActions.append(deliveryButton("Thêm kết nối Telegram", "", () => openTelegramDialog(null), "team-tg-add"));
+
+    const connList = conns.length ? rows(conns, c => {
+      const meta = [c.ten_bot ? "@" + c.ten_bot : "chưa rõ tên bot", c.kiem_luc ? "kiểm lúc " + when(c.kiem_luc) : ""].filter(Boolean).join(" · ");
+      const about = nameOf(c.ten, meta);
+      if (c.loi) about.append(element("div", "agent-note team-said", "Lỗi: " + c.loi));
+      if (c.quyen_doc_nhom === false) about.append(element("div", "agent-note team-said", "Privacy đang bật: mở @BotFather, gửi /setprivacy chọn Disable rồi thêm lại bot vào nhóm."));
+      const tag = c.loi ? deliveryTag("Lỗi", "danger") : c.quyen_doc_nhom === false ? deliveryTag("Privacy đang bật", "hold") : deliveryTag("Hoạt động", "ok");
+      const checkBtn = deliveryButton("Kiểm tra", "", () => decide({
+        id: null, action: "ket-noi-kiem", title: "Kiểm tra kết nối " + c.ten, ok: "Kiểm tra",
+        body: [line("Kiểm tra token, webhook và quyền đọc nhóm của kết nối " + c.ten + ".")],
+        payload: () => ({ ten: c.ten }),
+        done: reply => {
+          const r = reply?.result;
+          if (!r || r.dang_lam) return;
+          tgNotice = r.trang_thai === "ok"
+            ? "Kết nối " + r.ten + " (@" + r.ten_bot + ") hoạt động bình thường." + (r.huong_dan_privacy ? " " + r.huong_dan_privacy : "")
+            : "Kết nối " + r.ten + " lỗi: " + r.loi;
+        },
+      }), "team-tg-check-" + c.ten);
+      const swapBtn = deliveryButton("Thay token", "", () => openTelegramDialog(c.ten), "team-tg-swap-" + c.ten);
+      const removeBtn = deliveryButton("Gỡ", "delivery-danger", () => decide({
+        id: null, action: "ket-noi-go", title: "Gỡ kết nối " + c.ten, ok: "Gỡ kết nối",
+        body: [line("Xóa tệp token của " + c.ten + ", tắt các kênh thuộc kết nối này và tắt báo cáo nếu đang gửi qua nó.")],
+        payload: () => ({ ten: c.ten }),
+        done: () => { tgNotice = "Đã gỡ kết nối " + c.ten + "."; },
+      }), "team-tg-remove-" + c.ten);
+      return [about, tag, checkBtn, swapBtn, removeBtn];
+    }) : line("Chưa có kết nối Telegram nào.");
+
+    const reportBtns = element("div", "delivery-actions team-choices");
+    if (conns.some(c => c.ten_bot)) reportBtns.append(deliveryButton("Chọn nơi nhận báo cáo", "", openReportChooseDialog, "team-report-choose"));
+    if (baoCao?.den) {
+      reportBtns.append(
+        deliveryButton("Đổi giờ gửi", "", () => openReportHourDialog(baoCao.gio), "team-report-hour"),
+        deliveryButton("Gửi tin thử", "", () => decide({
+          id: null, action: "bao-cao-thu", title: "Gửi tin báo cáo thử", ok: "Gửi tin thử",
+          body: [line("Gửi một tin thử tới nơi nhận báo cáo hiện tại qua " + baoCao.ket_noi + ".")],
+          done: reply => { if (reply?.result?.da_gui) tgNotice = "Đã gửi tin thử tới nơi nhận báo cáo."; },
+        }), "team-report-test"),
+        deliveryButton("Tắt báo cáo", "delivery-danger", () => decide({
+          id: null, action: "bao-cao-tat", title: "Tắt báo cáo", ok: "Tắt báo cáo",
+          body: [line("Ngừng gửi báo cáo ngày và tuần tới Telegram.")],
+          done: () => { reportLink = null; tgNotice = "Đã tắt báo cáo Telegram."; },
+        }), "team-report-off"),
+      );
+    }
+
+    let reportLinkNode = null;
+    if (reportLink) {
+      const openLine = element("p", "");
+      openLine.append("Mở ", externalLink(reportLink.url, "liên kết Telegram"), " trên điện thoại và bấm Start (hết hạn sau 15 phút). Trang tự cập nhật khi xong.");
+      reportLinkNode = part("Liên kết xác nhận nơi nhận báo cáo (dùng một lần)", secretCommand(reportLink.url), openLine);
+    } else if (caiDat.bao_cao_dang_cho) {
+      reportLinkNode = line("Đang chờ bấm Start trên Telegram qua " + caiDat.bao_cao_dang_cho.ket_noi + " (hết hạn lúc " + when(caiDat.bao_cao_dang_cho.het_han) + ").");
+    }
+
+    const reportSummary = baoCao?.den
+      ? line("Đang gửi qua " + baoCao.ket_noi + " tới " + (baoCao.ten_den ? baoCao.ten_den + " (" + baoCao.den + ")" : baoCao.den) + ", lúc " + String(baoCao.gio ?? 18).padStart(2, "0") + ":00 giờ Việt Nam.")
+      : line("Chưa chọn nơi nhận báo cáo.");
+
+    return cardWithId("team-card-telegram", "Telegram & Báo cáo",
+      topActions,
+      tgNotice && element("p", "agent-note team-said", tgNotice),
+      connList,
+      part("Nơi nhận báo cáo cho Owner", reportSummary, reportLinkNode, reportBtns.childElementCount ? reportBtns : null));
+  }
+
+  // --- channels & unassigned chats ----------------------------------------------
+  function channelSpec(channel, seenPlace) {
     const check = (name, label, on) => { const wrap = element("label", "agent-note"), box = element("input"); box.type = "checkbox"; box.id = "delivery-field-" + name; box.checked = on; wrap.append(box, " " + label); return wrap; };
-    const id = textInput("channel", channel?.ma, true);
+    const id = textInput("channel", channel?.ma || seenPlace?.ma || "", true);
     id.readOnly = Boolean(channel);
     const project = element("select"), known = data.du_an.filter(item => !item.loi);
     project.name = "project";
@@ -140,13 +452,380 @@ window.agentTeam = parts => {
     if (channel && !known.some(item => item.ma === channel.du_an)) project.prepend(new Option(projectName(channel.du_an), channel.du_an));
     if (channel) project.value = channel.du_an;
     queueMicrotask(() => wrapControl(project));
+    const peopleInput = textInput("people", channel?.nguoi_gui?.join(", ") || "", false);
+
+    let senderPicker = null;
+    if (seenPlace?.nguoi_thay?.length) {
+      senderPicker = element("fieldset", "delivery-radios team-messages");
+      senderPicker.append(element("legend", "", "Người gửi bot đã thấy (bấm chọn để điền mã)"));
+      const boxes = seenPlace.nguoi_thay.map(person => {
+        const label = element("label"), box = element("input");
+        box.type = "checkbox";
+        box.value = person.ma;
+        label.append(box, nameOf(person.ten || person.ma, "Mã: " + person.ma));
+        senderPicker.append(label);
+        return box;
+      });
+      senderPicker.addEventListener("change", () => {
+        const chosenIds = boxes.filter(b => b.checked).map(b => b.value);
+        peopleInput.value = chosenIds.join(", ");
+      });
+    }
+
     return { action: "kenh", title: channel ? "Sửa kênh" : "Gán kênh", ok: "Lưu kênh",
-      body: [line("Listener chỉ đọc kênh đã gán. Mỗi kênh chỉ để một hệ thống xử lý."), dialogField("Mã kênh, dạng ket-noi:id", id), dialogField("Dự án", project),
-        dialogField("Mã người được gửi yêu cầu, cách nhau bằng dấu phẩy (bỏ trống là mọi người)", textInput("people", channel?.nguoi_gui?.join(", "), false)), check("readonly", "Chỉ đọc, không trả lời trên kênh", channel?.chi_doc ?? false), check("on", "Đang bật", channel?.bat ?? true)],
-      payload: () => { const people = fieldValue("people").split(",").map(text => text.trim()).filter(Boolean);
-        return { ma: fieldValue("channel").trim(), du_an: fieldValue("project"), nguoi_gui: people.length ? people : null, chi_doc: $("delivery-field-readonly").checked, bat: $("delivery-field-on").checked }; } };
+      body: [
+        line("Listener chỉ đọc kênh đã gán. Mỗi kênh chỉ để một hệ thống xử lý."),
+        dialogField("Mã kênh, dạng ket-noi:id", id),
+        dialogField("Dự án", project),
+        senderPicker,
+        dialogField("Mã người được gửi yêu cầu, cách nhau bằng dấu phẩy (bỏ trống là mọi người)", peopleInput),
+        check("readonly", "Chỉ đọc, không trả lời trên kênh", channel?.chi_doc ?? false),
+        check("on", "Đang bật", channel?.bat ?? true),
+      ],
+      payload: () => {
+        const people = fieldValue("people").split(",").map(text => text.trim()).filter(Boolean);
+        return { ma: fieldValue("channel").trim(), du_an: fieldValue("project"), nguoi_gui: people.length ? people : null, chi_doc: $("delivery-field-readonly").checked, bat: $("delivery-field-on").checked };
+      } };
   }
 
+  function channelsNode() {
+    const assignedNode = data.kenh.length ? rows(data.kenh, channel => [
+      nameOf(channel.ma, [projectName(channel.du_an), channel.chi_doc ? "chỉ đọc" : "được trả lời", channel.nguoi_gui ? channel.nguoi_gui.length + " người được gửi" : "mọi người được gửi", channel.tin_cho ? channel.tin_cho + " tin chờ xử lý" : "", channel.loi].filter(Boolean).join(" · ")),
+      deliveryTag(channel.loi ? "Lỗi kết nối" : channel.bat ? "Đang bật" : "Đã tắt", channel.loi ? "danger" : channel.bat ? "ok" : "hold"),
+      deliveryButton("Sửa", "", () => decide({ id: null, ...channelSpec(channel) }), "team-kenh-" + channel.ma),
+    ]) : line("Chưa gán kênh nào.");
+
+    const seen = data.kenh_thay || [];
+    const seenNode = seen.length ? part("Nhóm bot nhìn thấy nhưng chưa gán (không lưu nội dung tin)", rows(seen, place => {
+      const peopleSummary = (place.nguoi_thay || []).slice(0, 4).map(p => (p.ten && p.ten !== p.ma ? p.ten + " (" + p.ma + ")" : p.ma)).join(", ");
+      const meta = [place.loai === "rieng" ? "Chat riêng" : "Nhóm", place.ma, place.lan_cuoi ? "lần cuối " + when(place.lan_cuoi) : "", peopleSummary ? "người gửi: " + peopleSummary : ""].filter(Boolean).join(" · ");
+      return [
+        nameOf(place.ten || place.ma, meta),
+        deliveryButton("Gán cho dự án", "", () => decide({ id: null, ...channelSpec(null, place) }), "team-assign-" + place.ma),
+      ];
+    })) : null;
+
+    return cardWithId("team-card-channels", "Kênh của Listener", assignedNode,
+      deliveryButton("Gán kênh", "", () => decide({ id: null, ...channelSpec(null) }), "team-kenh"),
+      seenNode);
+  }
+
+  // --- projects -----------------------------------------------------------------
+  async function fetchProjectDetail(ma) {
+    try {
+      const resp = await request("/api/agent-team/projects/" + encodeURIComponent(ma));
+      if (!resp || !resp.ok) return null;
+      return (await resp.json()).du_an || null;
+    } catch { return null; }
+  }
+
+  async function openProjectDialog(existing) {
+    const isEdit = Boolean(existing);
+    const templates = (data.du_an || []).filter(p => !p.loi);
+    let detailed = existing;
+    if (isEdit && !existing.ho_so) {
+      detailed = (await fetchProjectDetail(existing.ma)) || existing;
+    }
+    let firstTemplate = templates[0] || null;
+    if (!isEdit && firstTemplate && !firstTemplate.ho_so) {
+      firstTemplate = (await fetchProjectDetail(firstTemplate.ma)) || firstTemplate;
+    }
+    const initial = detailed?.ho_so || firstTemplate?.ho_so || {};
+
+    const maInput = textInput("proj-ma", detailed?.ma || "", true);
+    maInput.maxLength = 41;
+    maInput.readOnly = isEdit;
+    const tenInput = textInput("proj-ten", detailed?.ho_so?.ten || detailed?.ten || "", true);
+    const repoInput = textInput("proj-repo", detailed?.ho_so?.repo || detailed?.repo || "", true);
+    const siteInput = textInput("proj-site", detailed?.ho_so?.trang_that || "", true);
+    const moTaInput = textArea("proj-mota", detailed?.mo_ta || "", 20000, true);
+    const journalInput = textInput("proj-journal", detailed?.nhat_ky || "", false);
+
+    // Technical fields inside expandable details
+    // What says which project this is comes from its own profile or from GitHub, never from the project used as a model.
+    const own = detailed?.ho_so || {};
+    const maRepoInput = textInput("proj-marepo", own.ma_repo ? String(own.ma_repo) : "", true, true);
+    repoInput.addEventListener("input", () => { maRepoInput.value = ""; });
+    const duocSuaInput = textInput("proj-duocsua", initial.tep?.duoc_sua || "", true);
+    const khongTuSuaInput = textInput("proj-khongtusua", initial.tep?.khong_tu_sua || "", false);
+    const kiemThuMoiInput = textInput("proj-kiemthumoi", initial.tep?.kiem_thu_moi || "", false);
+    const boQuaInput = textInput("proj-boqua", initial.tep?.bo_qua || "", false);
+    const tuSinhInput = textInput("proj-tusinh", initial.tep?.tu_sinh || "", false);
+
+    const caiDatKhoaInput = textInput("proj-cd-khoa", initial.cai_dat?.khoa || "", false);
+    const caiDatCanInput = textInput("proj-cd-can", (initial.cai_dat?.can || []).join(", "), false);
+    const caiDatLenhInput = textInput("proj-cd-lenh", initial.cai_dat ? formatCommandLine(initial.cai_dat.lenh) : "", false);
+    const caiDatRaInput = textInput("proj-cd-ra", initial.cai_dat?.ra || "", false);
+
+    const chuanBiInput = textArea("proj-chuanbi", (initial.chuan_bi || []).map(formatCommandLine).join("\n"), 4000, false);
+    chuanBiInput.rows = 2;
+    const kiemTraText = (initial.kiem_tra || []).map(k => k.ten + (k.chay_lai ? " [chay-lai]" : "") + ": " + formatCommandLine(k.lenh)).join("\n");
+    const kiemTraInput = textArea("proj-kiemtra", kiemTraText, 8000, true);
+    kiemTraInput.rows = 3;
+
+    const wfIdInput = textInput("proj-wfid", own.phat_hanh?.workflow_id ? String(own.phat_hanh.workflow_id) : "", true, true);
+    const wfPathInput = textInput("proj-wfpath", own.phat_hanh?.workflow || "", true);
+    const wfJobInput = textInput("proj-wfjob", own.phat_hanh?.job || "", true);
+    const wfDeployInput = textInput("proj-wfdeploy", own.phat_hanh?.buoc_dua_len || "", true);
+    const wfCheckInput = textInput("proj-wfcheck", own.phat_hanh?.buoc_kiem || "", true);
+    const wfVerInput = textInput("proj-wfver", own.phat_hanh?.phien_ban || "", true);
+
+    const fillTech = src => {
+      if (!src) return;
+      duocSuaInput.value = src.tep?.duoc_sua || "";
+      khongTuSuaInput.value = src.tep?.khong_tu_sua || "";
+      kiemThuMoiInput.value = src.tep?.kiem_thu_moi || "";
+      boQuaInput.value = src.tep?.bo_qua || "";
+      tuSinhInput.value = src.tep?.tu_sinh || "";
+      caiDatKhoaInput.value = src.cai_dat?.khoa || "";
+      caiDatCanInput.value = (src.cai_dat?.can || []).join(", ");
+      caiDatLenhInput.value = src.cai_dat ? formatCommandLine(src.cai_dat.lenh) : "";
+      caiDatRaInput.value = src.cai_dat?.ra || "";
+      chuanBiInput.value = (src.chuan_bi || []).map(formatCommandLine).join("\n");
+      kiemTraInput.value = (src.kiem_tra || []).map(k => k.ten + (k.chay_lai ? " [chay-lai]" : "") + ": " + formatCommandLine(k.lenh)).join("\n");
+    };
+
+    // The steps are only offered: which one puts the site up is for the Owner to say, a guess could wait for the wrong one.
+    const stepList = element("datalist");
+    stepList.id = "team-proj-steps";
+    for (const input of [wfDeployInput, wfCheckInput]) input.setAttribute("list", stepList.id);
+    const offerSteps = job => {
+      stepList.replaceChildren(...(job?.steps || []).filter(name => !/^(Post |Set up job$|Complete job$)/.test(name)).map(name => new Option(name)));
+      wfJobInput.value = job?.name || "";
+      wfDeployInput.value = wfCheckInput.value = "";
+    };
+
+    const readStatus = element("p", "agent-note");
+    const wfPickerWrap = element("div");
+    let loadedWorkflows = [];
+
+    const renderWorkflowPicker = () => {
+      wfPickerWrap.replaceChildren();
+      if (!loadedWorkflows.length) return;
+      const wfSel = element("select");
+      wfSel.name = "proj-wf-pick";
+      wfSel.append(new Option("Chọn workflow đọc từ GitHub…", ""));
+      for (const wf of loadedWorkflows) wfSel.append(new Option(wf.name + " (" + wf.path + ")", String(wf.id)));
+      const jobSel = element("select");
+      jobSel.name = "proj-job-pick";
+      jobSel.hidden = true;
+      const stepsNote = element("p", "agent-note");
+      wfSel.addEventListener("change", () => {
+        const wf = loadedWorkflows.find(w => String(w.id) === wfSel.value);
+        if (!wf) return;
+        wfIdInput.value = String(wf.id);
+        wfPathInput.value = wf.path || wf.name;
+        jobSel.replaceChildren();
+        if (wf.jobs?.length) {
+          jobSel.hidden = false;
+          for (const j of wf.jobs) jobSel.append(new Option(j.name, j.name));
+          const first = wf.jobs[0];
+          offerSteps(first);
+          stepsNote.textContent = first.steps?.length ? "Các bước gần nhất: " + first.steps.join(" → ") : "";
+        } else {
+          jobSel.hidden = true;
+          stepsNote.textContent = "Chưa có lần chạy gần nhất cho workflow này.";
+        }
+      });
+      jobSel.addEventListener("change", () => {
+        const wf = loadedWorkflows.find(w => String(w.id) === wfSel.value);
+        const job = wf?.jobs?.find(j => j.name === jobSel.value);
+        if (!job) return;
+        offerSteps(job);
+        stepsNote.textContent = job.steps?.length ? "Các bước gần nhất: " + job.steps.join(" → ") : "";
+      });
+      wfPickerWrap.append(dialogField("Workflow từ GitHub", wfSel), jobSel, stepsNote);
+    };
+
+    const readBtn = deliveryButton("Đọc từ GitHub", "", async () => {
+      const repo = repoInput.value.trim();
+      if (!repo) { readStatus.textContent = "Nhập kho GitHub dạng to-chuc/ten-kho trước."; return; }
+      readStatus.textContent = "Đang đọc thông tin từ GitHub…";
+      readBtn.disabled = true;
+      try {
+        const pw = $("delivery-confirm-password")?.value || undefined;
+        const resp = await request("/api/agent-team/commands", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": data.csrf_token },
+          body: JSON.stringify({ action: "du-an-doc", id: null, seen: null, data: { repo }, ...(pw ? { confirm_password: pw } : {}) }),
+        });
+        if (!resp) return;
+        const body = await resp.json();
+        if (!resp.ok) {
+          readStatus.textContent = body.error === "reauth_required" || body.error === "reauth_failed"
+            ? "Nhập mật khẩu Admin ở ô bên dưới rồi bấm Đọc từ GitHub."
+            : (body.message || "Không đọc được từ GitHub.");
+          return;
+        }
+        const r = body.result;
+        if (r?.dang_lam) { readStatus.textContent = r.thong_bao; return; }
+        if (r) {
+          if (r.repo) repoInput.value = r.repo; // as GitHub writes it
+          maRepoInput.value = String(r.ma_repo);
+          if (!tenInput.value.trim() && r.ten) tenInput.value = r.ten;
+          if (!siteInput.value.trim() && r.trang_that) siteInput.value = r.trang_that;
+          loadedWorkflows = r.workflows || [];
+          renderWorkflowPicker();
+          readStatus.textContent = "Đã đọc mã kho " + r.ma_repo + " và " + loadedWorkflows.length + " workflow. Mở phần kỹ thuật để chọn workflow và các bước.";
+        }
+      } catch {
+        readStatus.textContent = "Chưa đọc được từ GitHub. Thử lại sau.";
+      } finally {
+        readBtn.disabled = false;
+      }
+    }, "team-proj-read");
+
+    let templateField = null;
+    if (!isEdit && templates.length) {
+      const tplSel = element("select");
+      tplSel.name = "proj-tpl";
+      for (const p of templates) tplSel.append(new Option(p.ten + " (" + p.ma + ")", p.ma));
+      tplSel.addEventListener("change", async () => {
+        const chosenTpl = templates.find(p => p.ma === tplSel.value);
+        if (!chosenTpl) return;
+        const full = chosenTpl.ho_so ? chosenTpl : await fetchProjectDetail(chosenTpl.ma);
+        if (full?.ho_so) fillTech(full.ho_so);
+      });
+      templateField = dialogField("Điền phần kỹ thuật từ dự án mẫu", tplSel);
+    }
+
+    const techDetails = element("details", "team-tech");
+    techDetails.append(
+      element("summary", "", "Phần kỹ thuật (mẫu tệp, lệnh, phát hành)"),
+      templateField,
+      wfPickerWrap, stepList,
+      dialogField("Mã kho GitHub (bấm Đọc từ GitHub để điền)", maRepoInput),
+      dialogField("Mẫu tệp được sửa (regex)", duocSuaInput),
+      dialogField("Mẫu tệp không tự sửa (tùy chọn)", khongTuSuaInput),
+      dialogField("Mẫu tệp kiểm thử mới (tùy chọn)", kiemThuMoiInput),
+      dialogField("Mẫu tệp bỏ qua (tùy chọn)", boQuaInput),
+      dialogField("Mẫu tệp tự sinh (tùy chọn)", tuSinhInput),
+      dialogField("Cài thư viện · tệp khóa (bỏ trống nếu không cần)", caiDatKhoaInput),
+      dialogField("Cài thư viện · tệp cần (cách nhau bằng dấu phẩy)", caiDatCanInput),
+      dialogField("Cài thư viện · lệnh", caiDatLenhInput),
+      dialogField("Cài thư viện · thư mục ra", caiDatRaInput),
+      dialogField("Lệnh chuẩn bị (mỗi dòng một lệnh)", chuanBiInput),
+      dialogField("Lệnh kiểm tra (mỗi dòng dạng: ten: lenh)", kiemTraInput),
+      dialogField("Workflow ID (phat_hanh.workflow_id)", wfIdInput),
+      dialogField("Đường dẫn workflow (phat_hanh.workflow)", wfPathInput),
+      dialogField("Tên job triển khai (phat_hanh.job)", wfJobInput),
+      dialogField("Bước đưa lên (phat_hanh.buoc_dua_len)", wfDeployInput),
+      dialogField("Bước kiểm trang (phat_hanh.buoc_kiem)", wfCheckInput),
+      dialogField("URL tệp phiên bản (phat_hanh.phien_ban)", wfVerInput),
+    );
+
+    techDetails.addEventListener("invalid", () => { techDetails.open = true; }, true); // a field nobody sees cannot be filled in
+
+    const buildPayload = () => {
+      const chuan_bi = chuanBiInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(parseCommandLine);
+      const kiem_tra = kiemTraInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(row => {
+        const idx = row.indexOf(":");
+        if (idx <= 0) throw new Error("Mỗi dòng lệnh kiểm tra cần dạng 'ten: lenh'.");
+        let ten = row.slice(0, idx).trim();
+        const retry = /\[chay-lai\]$/i.test(ten);
+        if (retry) ten = ten.replace(/\[chay-lai\]$/i, "").trim();
+        const lenh = parseCommandLine(row.slice(idx + 1).trim());
+        if (!lenh.length) throw new Error("Thiếu lệnh kiểm tra cho '" + ten + "'.");
+        return { ten, lenh, ...(retry ? { chay_lai: true } : {}) };
+      });
+      const cai_dat = caiDatKhoaInput.value.trim()
+        ? {
+          khoa: caiDatKhoaInput.value.trim(),
+          can: caiDatCanInput.value.split(",").map(s => s.trim()).filter(Boolean),
+          lenh: parseCommandLine(caiDatLenhInput.value.trim()),
+          ra: caiDatRaInput.value.trim(),
+        }
+        : null;
+      const tep = { duoc_sua: duocSuaInput.value.trim() };
+      if (khongTuSuaInput.value.trim()) tep.khong_tu_sua = khongTuSuaInput.value.trim();
+      if (kiemThuMoiInput.value.trim()) tep.kiem_thu_moi = kiemThuMoiInput.value.trim();
+      if (boQuaInput.value.trim()) tep.bo_qua = boQuaInput.value.trim();
+      if (tuSinhInput.value.trim()) tep.tu_sinh = tuSinhInput.value.trim();
+      return {
+        ma: maInput.value.trim(),
+        da_xem: detailed ? (detailed.da_xem ?? null) : null,
+        mo_ta: moTaInput.value,
+        nhat_ky: journalInput.value.trim(),
+        ho_so: {
+          ten: tenInput.value.trim(),
+          repo: repoInput.value.trim(),
+          ma_repo: Number(maRepoInput.value.trim()),
+          trang_that: siteInput.value.trim(),
+          tep,
+          cai_dat,
+          chuan_bi,
+          kiem_tra,
+          phat_hanh: {
+            workflow_id: Number(wfIdInput.value.trim()),
+            workflow: wfPathInput.value.trim(),
+            job: wfJobInput.value.trim(),
+            buoc_dua_len: wfDeployInput.value.trim(),
+            buoc_kiem: wfCheckInput.value.trim(),
+            phien_ban: wfVerInput.value.trim(),
+          },
+        },
+      };
+    };
+
+    let builtPayload = null;
+    decide({
+      id: null,
+      action: "du-an-luu",
+      title: isEdit ? "Sửa dự án: " + existing.ten : "Thêm dự án mới",
+      ok: "Lưu dự án",
+      guard: () => {
+        try {
+          builtPayload = buildPayload();
+          return "";
+        } catch (error) {
+          techDetails.open = true;
+          return error.message || "Dữ liệu lệnh kỹ thuật chưa hợp lệ.";
+        }
+      },
+      body: [
+        line(isEdit ? "Hồ sơ sẽ được kiểm tra hợp lệ trước khi thay bản cũ." : "Lưu hồ sơ dự án mới vào thư mục dữ liệu riêng của máy chủ."),
+        dialogField("Mã dự án (chữ thường, số, gạch ngang)", maInput),
+        dialogField("Tên dự án", tenInput),
+        dialogField("Kho GitHub (to-chuc/ten-kho)", repoInput),
+        readBtn,
+        readStatus,
+        dialogField("Website đang chạy", siteInput),
+        dialogField("Mô tả cho AI", moTaInput),
+        dialogField("Repo nhật ký từng bước (tùy chọn)", journalInput),
+        techDetails,
+      ],
+      payload: () => builtPayload || buildPayload(),
+      done: reply => {
+        if (reply?.result?.ma) projNotice = "Đã lưu dự án " + reply.result.ma + ".";
+      },
+    });
+  }
+
+  function projectsNode() {
+    const actionsBar = element("div", "delivery-actions team-choices");
+    actionsBar.append(deliveryButton("Thêm dự án", "", () => openProjectDialog(null), "team-proj-add"));
+    const listNode = (data.du_an || []).length ? rows(data.du_an, project => {
+      const notes = [project.loi || project.repo, project.nhat_ky ? "có nhật ký" : ""].filter(Boolean).join(" · ");
+      const btns = [];
+      btns.push(deliveryButton("Sửa", "", () => openProjectDialog(project), "team-proj-edit-" + project.ma));
+      if (project.trong_home) {
+        btns.push(deliveryButton("Bỏ", "delivery-danger", () => decide({
+          id: null, action: "du-an-bo", title: "Bỏ dự án " + project.ten, ok: "Bỏ dự án",
+          body: [line("Chỉ xóa tệp hồ sơ trong thư mục dữ liệu. Không bỏ được nếu còn ticket đang mở hoặc kênh đang bật.")],
+          payload: () => ({ ma: project.ma }),
+          done: () => { projNotice = "Đã bỏ dự án " + project.ma + "."; },
+        }), "team-proj-del-" + project.ma));
+      }
+      return [
+        nameOf(project.ten, notes),
+        project.loi ? deliveryTag("Hồ sơ lỗi", "danger") : project.kem_ma_nguon && !project.trong_home ? deliveryTag("Kèm mã nguồn", "idle") : null,
+        ...btns,
+      ];
+    }) : line("Chưa có dự án nào.");
+    return cardWithId("team-card-projects", "Dự án", actionsBar, projNotice && element("p", "agent-note team-said", projNotice), listNode);
+  }
+
+  // --- unclear groups & quick delegation ----------------------------------------
   /** Only the selected messages are decided together. */
   function groupSpec(group) {
     const choices = element("fieldset", "delivery-radios team-messages");
@@ -206,25 +885,29 @@ window.agentTeam = parts => {
   function overviewNodes() {
     const pause = (bot, name, on, all) => deliveryButton((on ? "Cho chạy lại" : "Tạm dừng") + (all ? " tất cả" : ""), all && !on ? "delivery-danger" : "", () => decide({ id: null, action: on ? "chay-lai" : "tam-dung", title: (on ? "Cho chạy lại " : "Tạm dừng ") + name, ok: on ? "Cho chạy lại" : "Tạm dừng",
       body: [line(on ? name + " nhận việc trở lại." : name + " không nhận việc mới, không tạo PR, không merge và không gửi tin cho khách. Việc đang làm vẫn được lưu.")], payload: () => ({ bot }) }), "team-pause-" + bot);
-    const nodes = [element("h2", "", "Tổng quan các bot"), deliveryCardBlock("Bot", rows(data.bot, bot => [nameOf(bot.ten, bot.dang_lam + " đang làm · " + bot.cho + " chờ" + (bot.tin_cho_gui ? " · " + bot.tin_cho_gui + " tin chờ gửi" : "")),
-      bot.tam_dung && deliveryTag("Tạm dừng", "hold"), data.dung_het ? null : pause(bot.ma, bot.ten, bot.tam_dung)]), pause("tat-ca", "tất cả bot", data.dung_het, true))];
-    nodes.push(botNode(pause));
-    const destination = m => [projectName(m.du_an), "#" + m.so, m.nguon, "tin gửi " + m.id].join(" · ");
-    if (data.khong_ro.length) nodes.push(deliveryCardBlock("Không rõ đã gửi tới khách chưa", line("Mở kênh để xem, rồi chọn."), rows(data.khong_ro, message => [nameOf(message.noi_dung, destination(message)),
-      ...[["Đã tới", true], ["Chưa tới, gửi lại", false]].map(([label, arrived]) => deliveryButton(label, "", () => decide({ id: null, action: "tin", title: label, ok: label,
-        body: [line(destination(message)), quote(message.noi_dung), ...(arrived && message.nguon ? [dialogField("Mã tin trên kênh, để nhận ra khi khách trả lời (có thể bỏ trống)", textInput("receipt", "", false))] : [])],
-        payload: () => { const code = arrived && message.nguon ? fieldValue("receipt").trim() : ""; return { tin: message.id, da_toi: arrived, ...(code ? { ma_tin: code } : {}) }; } }), "team-tin-" + message.id + arrived))])));
-    if (data.nhom_cho.length) nodes.push(deliveryCardBlock("Tin chưa rõ là việc gì", line("Mở kênh để xem tin và ảnh, rồi chọn nơi xử lý."), rows(data.nhom_cho, group => [
-      nameOf(group.noi_dung.trim() || "Chỉ có ảnh", [projectName(group.du_an), group.kenh, "tin " + group.tin.join(", "), group.anh + " ảnh"].join(" · ")),
-      deliveryButton("Xử lý", "", () => decide({ id: null, ...groupSpec(group) }), "team-nhom-" + group.kenh + "/" + group.nhom)]),
-      data.nhom_con_lai ? line("Còn " + data.nhom_con_lai + " nhóm. Xử lý xong một nhóm để xem nhóm tiếp theo.") : null));
-    nodes.push(machinesNode());
-    nodes.push(githubNode());
-    nodes.push(deliveryCardBlock("Kênh của Listener", data.kenh.length ? rows(data.kenh, channel => [nameOf(channel.ma, [projectName(channel.du_an), channel.chi_doc ? "chỉ đọc" : "được trả lời", channel.nguoi_gui ? channel.nguoi_gui.length + " người được gửi" : "mọi người được gửi", channel.tin_cho ? channel.tin_cho + " tin chờ xử lý" : "", channel.loi].filter(Boolean).join(" · ")),
-      deliveryTag(channel.loi ? "Lỗi kết nối" : channel.bat ? "Đang bật" : "Đã tắt", channel.loi ? "danger" : channel.bat ? "ok" : "hold"), deliveryButton("Sửa", "", () => decide({ id: null, ...channelSpec(channel) }), "team-kenh-" + channel.ma)]) : line("Chưa gán kênh nào."),
-    deliveryButton("Gán kênh", "", () => decide({ id: null, ...channelSpec(null) }), "team-kenh")));
-    nodes.push(deliveryCardBlock("Dự án", rows(data.du_an, project => [nameOf(project.ten, project.loi || project.repo), project.loi && deliveryTag("Hồ sơ lỗi", "danger")])));
-    nodes.push(numbersNode());
+    const nodes = [element("h2", "", "Tổng quan các bot")];
+    nodes.push(setupChecklistNode());
+    nodes.push(systemNode());
+    if (!data.chua_khoi_tao) {
+      nodes.push(deliveryCardBlock("Bot", rows(data.bot, bot => [nameOf(bot.ten, bot.dang_lam + " đang làm · " + bot.cho + " chờ" + (bot.tin_cho_gui ? " · " + bot.tin_cho_gui + " tin chờ gửi" : "")),
+        bot.tam_dung && deliveryTag("Tạm dừng", "hold"), data.dung_het ? null : pause(bot.ma, bot.ten, bot.tam_dung)]), pause("tat-ca", "tất cả bot", data.dung_het, true)));
+      nodes.push(botNode(pause));
+      const destination = m => [projectName(m.du_an), "#" + m.so, m.nguon, "tin gửi " + m.id].join(" · ");
+      if (data.khong_ro.length) nodes.push(deliveryCardBlock("Không rõ đã gửi tới khách chưa", line("Mở kênh để xem, rồi chọn."), rows(data.khong_ro, message => [nameOf(message.noi_dung, destination(message)),
+        ...[["Đã tới", true], ["Chưa tới, gửi lại", false]].map(([label, arrived]) => deliveryButton(label, "", () => decide({ id: null, action: "tin", title: label, ok: label,
+          body: [line(destination(message)), quote(message.noi_dung), ...(arrived && message.nguon ? [dialogField("Mã tin trên kênh, để nhận ra khi khách trả lời (có thể bỏ trống)", textInput("receipt", "", false))] : [])],
+          payload: () => { const code = arrived && message.nguon ? fieldValue("receipt").trim() : ""; return { tin: message.id, da_toi: arrived, ...(code ? { ma_tin: code } : {}) }; } }), "team-tin-" + message.id + arrived))])));
+      if (data.nhom_cho.length) nodes.push(deliveryCardBlock("Tin chưa rõ là việc gì", line("Mở kênh để xem tin và ảnh, rồi chọn nơi xử lý."), rows(data.nhom_cho, group => [
+        nameOf(group.noi_dung.trim() || "Chỉ có ảnh", [projectName(group.du_an), group.kenh, "tin " + group.tin.join(", "), group.anh + " ảnh"].join(" · ")),
+        deliveryButton("Xử lý", "", () => decide({ id: null, ...groupSpec(group) }), "team-nhom-" + group.kenh + "/" + group.nhom)]),
+        data.nhom_con_lai ? line("Còn " + data.nhom_con_lai + " nhóm. Xử lý xong một nhóm để xem nhóm tiếp theo.") : null));
+      nodes.push(machinesNode());
+      nodes.push(githubNode());
+      nodes.push(telegramNode());
+      nodes.push(channelsNode());
+      nodes.push(projectsNode());
+      nodes.push(numbersNode());
+    }
     return nodes;
   }
 
@@ -338,7 +1021,7 @@ window.agentTeam = parts => {
     if (install && install.old !== data && !here.some(item => item.ten === install.ten && item.trang_thai === "cho-cai" && item.lenh_con)) install = null;
     const own = data.may.filter(machine => !known.has(machine.ten)); // started by hand next to the queue
     const gone = tram.ds.filter(item => item.trang_thai === "da-go").map(item => item.ten);
-    return deliveryCardBlock("Máy trạm", actions, tram.loi && line(tram.loi), !tram.loi && !tram.cong.chay && line("Cổng máy trên máy chủ chưa chạy, nên chưa thêm được máy ở xa."),
+    return cardWithId("team-card-machines", "Máy trạm", actions, tram.loi && line(tram.loi), !tram.loi && !tram.cong.chay && line("Cổng máy trên máy chủ chưa chạy, nên chưa thêm được máy ở xa."),
       install && part("Chạy lệnh này trên máy " + install.ten, secretCommand(install.lenh)), guide && guideNode(),
       here.length + own.length ? rows([...here.map(item => machineRow(item, live.get(item.ten))), ...own.map(machine => [nameOf(machine.ten, machine.dang_lam ? "Đang làm " + projectName(machine.du_an) + " #" + machine.dang_lam : "Rảnh"),
         deliveryTag(!machine.noi ? "Mất kết nối" : machine.nghi ? "Bảo trì" : machine.on_dinh ? "Sẵn sàng" : "Vừa kết nối lại", !machine.noi ? "danger" : machine.nghi || !machine.on_dinh ? "hold" : "ok"),
@@ -349,16 +1032,6 @@ window.agentTeam = parts => {
 
   // --- github -------------------------------------------------------------------
   const GH_CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
-  /** The address comes from the server, and only one of GitHub becomes a link. */
-  const externalLink = url => {
-    const { protocol, host, username } = URL.canParse(url) ? new URL(url) : {};
-    if (protocol !== "https:" || host !== "github.com" || username) return element("span", "", "trang cài đặt của GitHub");
-    const a = element("a", "", url);
-    a.href = url;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    return a;
-  };
 
   function connectGitHub() {
     const tokenInput = textInput("gh-token", "", false);
@@ -380,11 +1053,12 @@ window.agentTeam = parts => {
         alt,
       ],
       payload: () => { const khoa = fieldValue("gh-token").trim(); return khoa ? { khoa } : {}; },
+      clearSecret: () => { tokenInput.value = ""; },
       done: reply => {
         const res = reply?.result;
         if (res?.loai === "pat" && res.ten) {
           ghNotice = { text: "Đã lưu khóa của @" + res.ten + (res.du_an_ghi?.length ? ". Có quyền ghi: " + res.du_an_ghi.map(projectName).join(", ") + "." : ".") + (res.ghi_chu ? " " + res.ghi_chu : "") };
-        } else {
+        } else if (!res?.dang_lam) {
           ghNotice = null;
         }
       },
@@ -447,7 +1121,7 @@ window.agentTeam = parts => {
         payload: () => ({ id: acc.id }),
         done: reply => {
           const r = reply?.result;
-          if (!r) return;
+          if (!r || r.dang_lam) return;
           ghNotice = { text: r.trang_thai === "ok" ? "Tài khoản @" + r.ten + " dùng được." + (r.ghi_chu ? " " + r.ghi_chu : "") : "Tài khoản @" + r.ten + " hỏng: " + r.loi };
         },
       }), "team-gh-kiem-" + acc.id);
@@ -463,7 +1137,7 @@ window.agentTeam = parts => {
       return [about, deliveryTag(acc.trang_thai === "ok" ? "Dùng được" : "Hỏng", acc.trang_thai === "ok" ? "ok" : "danger"), checkBtn, removeBtn];
     })) : null;
 
-    return deliveryCardBlock("GitHub", actions, gh.loi && line(gh.loi), loginPanel, noticeNode, projectList,
+    return cardWithId("team-card-github", "GitHub", actions, gh.loi && line(gh.loi), loginPanel, noticeNode, projectList,
       gh.du_an.some(item => item.trang_thai !== "ok") && element("p", "agent-note", "Dự án có khóa trong tệp routes vẫn chạy bằng khóa đó, dù ở đây chưa kết nối."), accountList);
   }
 
@@ -473,7 +1147,6 @@ window.agentTeam = parts => {
   const share = ({ dat, tong, ty_le }) => tong ? dat + "/" + tong + " (" + ty_le + "%)" : "Chưa có";
   const levels = { de: "dễ", vua: "vừa", kho: "khó", "chua-ro": "chưa rõ độ khó" };
   const few = item => item.du ? null : deliveryTag("Chưa đủ 10 để so sánh", "idle");
-  const part = (title, ...nodes) => { const node = element("section"); node.append(element("p", "agent-note", title), ...nodes); return node; };
 
   async function count(days) {
     const mine = numbers = { days };
@@ -514,6 +1187,16 @@ window.agentTeam = parts => {
   }
 
   // --- drawing ------------------------------------------------------------------
+  function settlePendingResults(answer) {
+    if (!pendingReqs.size || !Array.isArray(answer.ket_qua_yeu_cau)) return;
+    for (const [reqId, label] of [...pendingReqs.entries()]) {
+      const done = answer.ket_qua_yeu_cau.find(item => item.id === reqId);
+      if (!done) continue;
+      pendingReqs.delete(reqId);
+      sysNotice = done.ok ? label + ": đã hoàn tất." : label + " lỗi: " + (done.message || "không thành công.");
+    }
+  }
+
   function draw() {
     const id = chosen(), list = $("team-list");
     main.classList.toggle("show-ticket", id !== null || location.hash === "#agent-team" && main.dataset.overview === "1");
@@ -521,7 +1204,7 @@ window.agentTeam = parts => {
     count.hidden = !need;
     setText(count, String(need));
     if (!shown) return;
-    setStatus($("team-status"), data.ticket.length || need ? need ? need + " việc cần bạn quyết định" : "Không có việc nào chờ bạn" : "Chưa có ticket nào");
+    setStatus($("team-status"), data.chua_khoi_tao ? "Bộ chạy chưa chạy lần nào" : data.ticket.length || need ? need ? need + " việc cần bạn quyết định" : "Không có việc nào chờ bạn" : "Chưa có ticket nào");
     const key = JSON.stringify([data.ticket, data.du_an, id]), sorted = [...data.ticket.filter(mine), ...data.ticket.filter(item => !mine(item))]; // what waits for the Owner comes first
     if (key !== listKey) {
       listKey = key;
@@ -532,15 +1215,20 @@ window.agentTeam = parts => {
         foot.append(deliveryTag(item.bot ? "Bot Orca đang quyết" : item.ten_trang_thai, item.bot ? "run" : tones[item.trang_thai] || "run"), element("span", "agent-note", projectName(item.du_an) + " · Ưu tiên " + item.uu_tien));
         button.append(element("strong", "", "#" + item.so + " " + item.tieu_de), foot);
         button.addEventListener("click", () => { location.hash = "#agent-team/" + item.id; });
-        const focused = node.contains(document.activeElement);
+        const focused = !$("delivery-confirm")?.open && node.contains(document.activeElement);
         node.replaceChildren(button);
         if (focused) button.focus({ preventScroll: true });
       });
     }
-    const view = JSON.stringify(id === null ? { ...data, csrf_token: "", confirm_seconds: 0, numbers, install: install?.lenh, guide, ghNotice, may_tram: data.may_tram && { ...data.may_tram, ds: data.may_tram.ds.map(({ luc, lenh_con, viec, ...item }) => ({ ...item, luc: ago(luc), con: Math.ceil((lenh_con ?? 0) / 60000), viec: viec?.chi_tiet })) }, may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
+    const boChayKey = data.bo_chay && { ...data.bo_chay, nhip: data.bo_chay.nhip ? Math.floor(data.bo_chay.nhip / 60000) : null };
+    const view = JSON.stringify(id === null ? { ...data, csrf_token: "", confirm_seconds: 0, bo_chay: boChayKey, numbers, install: install?.lenh, guide, ghNotice, tgNotice, reportLink, projNotice, sysNotice,
+      may_tram: data.may_tram && { ...data.may_tram, ds: data.may_tram.ds.map(({ luc, lenh_con, viec, ...item }) => ({ ...item, luc: ago(luc), con: Math.ceil((lenh_con ?? 0) / 60000), viec: viec?.chi_tiet })) },
+      may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
     if (view === bodyKey) return;
     bodyKey = view;
-    const open = new Set([...body.querySelectorAll("details[open][data-key]")].map(node => node.dataset.key)), focus = body.contains(document.activeElement) ? document.activeElement.dataset.key : "";
+    const dialogOpen = Boolean($("delivery-confirm")?.open);
+    const open = new Set([...body.querySelectorAll("details[open][data-key]")].map(node => node.dataset.key));
+    const focus = !dialogOpen && body.contains(document.activeElement) ? document.activeElement.dataset.key : "";
     body.replaceChildren(...(id === null ? overviewNodes() : ticket ? ticketNodes() : [line("Không có ticket này.")]));
     for (const node of body.querySelectorAll("details[data-key]")) if (open.has(node.dataset.key)) node.open = true;
     if (drawn !== id) body.parentElement.scrollTop = 0;
@@ -560,13 +1248,14 @@ window.agentTeam = parts => {
       $("team-view-link").hidden = !answer.configured;
       if (!answer.configured) { setStatus($("team-status"), "Hệ năm bot chưa được cài trên máy này."); return; }
       let one = null;
-      if (id !== null && shown) {
+      if (id !== null && shown && !answer.chua_khoi_tao) {
         const reply = await request("/api/agent-team/tickets/" + id);
         if (!reply || turn !== asked) return;
         if (!reply.ok && reply.status !== 404) throw new Error();
         one = reply.ok ? await reply.json() : null;
         if (turn !== asked) return;
       }
+      settlePendingResults(answer);
       data = answer;
       ticket = one;
       if (shown) setConfirm(data.confirm_seconds);
@@ -574,8 +1263,8 @@ window.agentTeam = parts => {
     } catch {
       if (turn === asked && shown) setStatus($("team-status"), "Chưa đọc được hệ năm bot. Đang thử lại.");
     }
-    const waitingGh = shown && ["khoi-tao", "cho"].includes(data?.github?.dang_nhap?.trang_thai);
-    if (turn === asked && active()) timer = setTimeout(load, waitingGh ? 2000 : shown ? POLL : POLL * 12);
+    const fast = shown && (["khoi-tao", "cho"].includes(data?.github?.dang_nhap?.trang_thai) || Boolean(data?.cai_dat?.bao_cao_dang_cho) || pendingReqs.size > 0);
+    if (turn === asked && active()) timer = setTimeout(load, fast ? 2000 : shown ? POLL : POLL * 12);
   }
 
   $("team-overview").addEventListener("click", () => { main.dataset.overview = "1"; if (chosen() === null) draw(); else location.hash = "#agent-team"; });
@@ -584,6 +1273,6 @@ window.agentTeam = parts => {
     look: load,
     show() { main.hidden = false; shown = true; void load(); },
     hide() { main.hidden = true; shown = false; },
-    close() { asked++; clearTimeout(timer); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = null; listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
+    close() { asked++; clearTimeout(timer); main.hidden = true; shown = false; data = ticket = numbers = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; pendingReqs = new Map(); listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
   };
 };

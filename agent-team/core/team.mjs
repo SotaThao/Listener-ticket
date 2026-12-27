@@ -155,6 +155,16 @@ export function openTeam(path, { readOnly = false } = {}) {
     trackDay(db, LOST)
     // The project a channel left, each time. Going away and coming back leaves no other trace.
     db.exec('CREATE TABLE IF NOT EXISTS doi_kenh (id INTEGER PRIMARY KEY AUTOINCREMENT, kenh TEXT NOT NULL, du_an TEXT NOT NULL) STRICT')
+    // Which bot a connection stands for. Kept when the connection is removed: a name never changes to another bot.
+    db.exec('CREATE TABLE IF NOT EXISTS ket_noi_bot (ten TEXT PRIMARY KEY, bot INTEGER NOT NULL) STRICT')
+    // Places a bot saw messages from that are not assigned to any project yet (never stores message text, max 50 rows).
+    db.exec(`CREATE TABLE IF NOT EXISTS kenh_thay (
+      ma TEXT PRIMARY KEY,
+      ten TEXT NOT NULL,
+      loai TEXT NOT NULL,
+      nguoi_thay TEXT NOT NULL DEFAULT '[]',
+      lan_cuoi INTEGER NOT NULL
+    ) STRICT`)
   })
 
   const row = id => {
@@ -657,8 +667,46 @@ export function openTeam(path, { readOnly = false } = {}) {
         if (known && known !== du_an) run('INSERT INTO doi_kenh (kenh, du_an) VALUES (?, ?)', ma, known)
         run('INSERT INTO kenh (ma, du_an, chi_doc, bat, nguoi_gui) VALUES (?, ?, ?, ?, ?) ON CONFLICT (ma) DO UPDATE SET du_an = excluded.du_an, chi_doc = excluded.chi_doc, bat = excluded.bat, nguoi_gui = excluded.nguoi_gui',
           ma, du_an, Number(Boolean(chi_doc)), Number(Boolean(bat)), nguoi_gui && JSON.stringify(nguoi_gui))
+        run('DELETE FROM kenh_thay WHERE ma = ?', ma)
       })
     },
+    botOf: connection => one('SELECT bot FROM ket_noi_bot WHERE ten = ?', connection)?.bot ?? null,
+    rememberBot: (connection, bot) => run('INSERT OR IGNORE INTO ket_noi_bot (ten, bot) VALUES (?, ?)', connection, bot),
+    /** Disable every channel belonging to a removed connection and clear its error/unassigned entries. */
+    disableConnectionChannels(connection) {
+      if (!said(connection)) return
+      const prefix = connection + ':'
+      together(() => {
+        run('UPDATE kenh SET bat = 0 WHERE instr(ma, ?) = 1', prefix)
+        run('UPDATE ket_noi SET loi = NULL WHERE ten = ? AND loi IS NOT NULL', connection)
+        run('DELETE FROM kenh_thay WHERE instr(ma, ?) = 1', prefix)
+      })
+    },
+    /** Record a chat seen by Listener that is not assigned yet. Never stores message text. Keeps at most 50 newest places. */
+    recordUnassigned({ kenh, ten = '', loai = 'nhom', nguoi = '', ten_nguoi = '', luc = Date.now() }) {
+      if (!/^[a-z0-9-]+:[^/\s]+$/.test(kenh || '')) return
+      const kind = loai === 'rieng' ? 'rieng' : 'nhom'
+      const label = String(ten || kenh).replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+      const senderId = String(nguoi || '').trim()
+      const senderLabel = String(ten_nguoi || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+      together(() => {
+        if (one('SELECT 1 FROM kenh WHERE ma = ?', kenh)) return
+        const prev = one('SELECT nguoi_thay FROM kenh_thay WHERE ma = ?', kenh)
+        let people = []
+        if (prev?.nguoi_thay) {
+          try { people = JSON.parse(prev.nguoi_thay) } catch { people = [] }
+        }
+        if (senderId) {
+          people = [{ ma: senderId, ten: senderLabel || senderId }, ...people.filter(p => p && p.ma !== senderId)].slice(0, 20)
+        }
+        run(`INSERT INTO kenh_thay (ma, ten, loai, nguoi_thay, lan_cuoi) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (ma) DO UPDATE SET ten = excluded.ten, loai = excluded.loai, nguoi_thay = excluded.nguoi_thay, lan_cuoi = excluded.lan_cuoi`,
+          kenh, label, kind, JSON.stringify(people), Number.isFinite(luc) ? luc : Date.now())
+        run('DELETE FROM kenh_thay WHERE ma NOT IN (SELECT ma FROM kenh_thay ORDER BY lan_cuoi DESC, ma DESC LIMIT 50)')
+      })
+    },
+    unassignedChannels: () => all('SELECT ma, ten, loai, nguoi_thay, lan_cuoi FROM kenh_thay WHERE ma NOT IN (SELECT ma FROM kenh) ORDER BY lan_cuoi DESC, ma ASC LIMIT 50')
+      .map(row => ({ ma: row.ma, ten: row.ten, loai: row.loai, nguoi_thay: JSON.parse(row.nguoi_thay || '[]'), lan_cuoi: row.lan_cuoi })),
     /** The projects a channel has left, in order. */
     movesOf: kenh => all('SELECT du_an FROM doi_kenh WHERE kenh = ? ORDER BY id', kenh).map(move => move.du_an),
     channels: () => all(`SELECT kenh.*, ket_noi.loi, (SELECT count(*) FROM tin_den WHERE kenh = kenh.ma AND tin_den.trang_thai IN ('moi', 'tao', 'hoi-owner')) tin_cho

@@ -2,16 +2,18 @@
 // What the Admin page may ask and do, one request for each start:  node owner.mjs <data file>  with JSON on stdin.
 // Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { refreshHandoff } from '../bots/context.mjs'
 import { numbers, repeatedText } from '../bots/summary.mjs'
 import { guide, installCommand } from '../machines/guide.mjs'
 import { openMachines, SYSTEMS } from '../machines/registry.mjs'
 import { Refused } from '../step-journal/note.mjs'
-import { cancelLogin, checkAccount, githubView, removeAccount, saveToken, startLogin } from './github-auth.mjs'
+import { cancelLogin, githubView, removeAccount } from './github-auth.mjs'
 import { notesOf, noteText } from './contracts.mjs'
 import { FULL, ROLES, STATES } from './flow.mjs'
-import { listProjects, readProject } from './projects.mjs'
+import { listProjectsDetailed, readProject, readProjectDetailed, removeProject, saveProject } from './projects.mjs'
+import { readRecentResults, readSupervisorStatus, sendRequest } from './requests.mjs'
+import { clearReportChallenge, CONN_NAME_RE, createReportChallenge, readOwnerSettings, readReportChallengeState, removeConnectionToken, updateOwnerSettings } from './settings.mjs'
 import { EVERYTHING, openTeam } from './team.mjs'
 
 const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
@@ -57,23 +59,48 @@ function githubOf() {
   }
 }
 
-const GITHUB_ACTIONS = {
-  'gh-bat-dau': async () => startLogin(dirname(file), { team: resolve(file) }),
-  'gh-khoa': async (team, { khoa }) => {
-    const saved = await saveToken(dirname(file), khoa)
-    for (const ma of saved.du_an_ghi) team.connectionWorks('github:' + ma)
-    return saved
-  },
-  'gh-kiem': async (team, { id }) => {
-    const checked = await checkAccount(dirname(file), id)
-    if (checked.mang) throw new Refused('network', checked.loi)
-    if (checked.doi) throw new Refused('behind', 'Tài khoản vừa được gỡ, kết nối lại hoặc kiểm bởi lượt khác. Tải lại trang để xem kết quả mới.')
-    if (checked.trang_thai === 'ok') {
-      team.connectionWorks('github:' + checked.id)
-      for (const ma of checked.du_an_ghi || []) team.connectionWorks('github:' + ma)
+function settingsView(home, team) {
+  try {
+    const { data } = readOwnerSettings(home)
+    const ket_noi = Object.entries(data.ket_noi || {}).map(([ten, cfg]) => ({
+      ten,
+      loai: cfg.loai,
+      bot_id: cfg.bot_id ?? null,
+      ten_bot: cfg.ten_bot ?? null,
+      quyen_doc_nhom: cfg.quyen_doc_nhom ?? null,
+      kiem_luc: cfg.kiem_luc ?? null,
+      loi: team.connectionError(ten),
+    }))
+    return {
+      ket_noi,
+      bao_cao: data.bao_cao ?? null,
+      bao_cao_dang_cho: readReportChallengeState(home),
+      nhat_ky: data.nhat_ky || {},
+      bot_orca: data.bot_orca ?? null,
+      loi: null,
     }
-    return checked
+  } catch (error) {
+    return {
+      ket_noi: [],
+      bao_cao: null,
+      bao_cao_dang_cho: null,
+      nhat_ky: {},
+      bot_orca: null,
+      loi: error instanceof Refused ? error.message : 'Tệp cai-dat.json bị hỏng. Không thể đọc cài đặt.',
+    }
+  }
+}
+
+const GITHUB_ACTIONS = {
+  'gh-bat-dau': async () => sendRequest(dirname(file), { action: 'gh-bat-dau', data: {} }),
+  'gh-khoa': async (_team, { khoa }) => {
+    const token = typeof khoa === 'string' ? khoa.trim() : ''
+    if (!token || token.length < 10 || token.length > 400 || /[\s\r\n]/.test(token)) {
+      throw new Refused('data', 'Khóa GitHub không hợp lệ.')
+    }
+    return sendRequest(dirname(file), { action: 'gh-khoa', data: {}, secret: token })
   },
+  'gh-kiem': async (_team, { id }) => sendRequest(dirname(file), { action: 'gh-kiem', data: { id } }),
   'gh-go': (team, { id }) => {
     const removed = removeAccount(dirname(file), id)
     // It is not broken but gone. The next one that breaks is told again.
@@ -83,16 +110,109 @@ const GITHUB_ACTIONS = {
   'gh-huy': () => cancelLogin(dirname(file)),
 }
 
+const SUPERVISOR_ACTIONS = {
+  'he-chay-lai': async (_team, { bot }) => sendRequest(dirname(file), { action: 'he-chay-lai', data: { bot } }),
+}
+
+const TELEGRAM_ACTIONS = {
+  'ket-noi-them': async (_team, { ten, token }) => {
+    const name = typeof ten === 'string' ? ten.trim() : ''
+    if (!CONN_NAME_RE.test(name)) {
+      throw new Refused('data', 'Tên kết nối chỉ gồm chữ thường, số và dấu gạch ngang, bắt đầu bằng chữ cái (tối đa 31 ký tự).')
+    }
+    const cleanToken = typeof token === 'string' ? token.trim() : ''
+    if (!cleanToken || cleanToken.length > 500 || /[\s\r\n]/.test(cleanToken)) {
+      throw new Refused('data', 'Token Telegram không hợp lệ.')
+    }
+    return sendRequest(dirname(file), {
+      action: 'ket-noi-them',
+      data: { ten: name },
+      secret: cleanToken,
+    })
+  },
+  'ket-noi-kiem': async (_team, { ten }) => {
+    const name = typeof ten === 'string' ? ten.trim() : ''
+    if (!CONN_NAME_RE.test(name)) throw new Refused('data', 'Tên kết nối không hợp lệ.')
+    return sendRequest(dirname(file), { action: 'ket-noi-kiem', data: { ten: name } })
+  },
+  'ket-noi-go': (team, { ten }) => {
+    const home = dirname(file)
+    const name = typeof ten === 'string' ? ten.trim() : ''
+    if (!CONN_NAME_RE.test(name)) throw new Refused('data', 'Tên kết nối không hợp lệ.')
+    const { data } = readOwnerSettings(home)
+    if (!data.ket_noi || !Object.hasOwn(data.ket_noi, name)) {
+      throw new Refused('data', `Không tìm thấy kết nối "${name}".`)
+    }
+    const wasReport = data.bao_cao?.ket_noi === name
+    removeConnectionToken(home, name)
+    updateOwnerSettings(home, cur => {
+      const nextKetNoi = { ...(cur.ket_noi || {}) }
+      delete nextKetNoi[name]
+      const next = { ...cur, ket_noi: nextKetNoi }
+      if (cur.bao_cao?.ket_noi === name) next.bao_cao = null
+      return next
+    })
+    if (wasReport) clearReportChallenge(home)
+    team.disableConnectionChannels(name)
+    return { ten: name, da_go: true, tat_bao_cao: wasReport }
+  },
+  'bao-cao-chon': (_team, { ket_noi }) => {
+    const home = dirname(file)
+    const { data } = readOwnerSettings(home)
+    const conns = data.ket_noi || {}
+    const name = typeof ket_noi === 'string' && ket_noi.trim() ? ket_noi.trim() : Object.keys(conns)[0] || ''
+    if (!name || !Object.hasOwn(conns, name)) {
+      throw new Refused('data', 'Cần thêm ít nhất một kết nối Telegram trước khi chọn nơi nhận báo cáo.')
+    }
+    return createReportChallenge(home, { ket_noi: name, ten_bot: conns[name]?.ten_bot })
+  },
+  'bao-cao-gio': (_team, { gio }) => {
+    const home = dirname(file)
+    if (!Number.isInteger(gio) || gio < 0 || gio > 23) {
+      throw new Refused('data', 'Giờ gửi báo cáo phải là số nguyên từ 0 đến 23.')
+    }
+    const { data } = readOwnerSettings(home)
+    if (!data.bao_cao?.den) {
+      throw new Refused('data', 'Chưa chọn nơi nhận báo cáo.')
+    }
+    const next = updateOwnerSettings(home, cur => ({
+      ...cur,
+      bao_cao: { ...cur.bao_cao, gio },
+    }))
+    return { bao_cao: next.bao_cao }
+  },
+  'bao-cao-thu': async () => sendRequest(dirname(file), { action: 'bao-cao-thu', data: {} }),
+  'bao-cao-tat': () => {
+    const home = dirname(file)
+    clearReportChallenge(home)
+    updateOwnerSettings(home, cur => ({ ...cur, bao_cao: null }))
+    return { bao_cao: null }
+  },
+}
+
+const PROJECT_ACTIONS = {
+  'du-an-doc': async (_team, { repo }) => {
+    const clean = typeof repo === 'string' ? repo.trim() : ''
+    if (!/^[\w-]+\/[\w.-]+$/.test(clean)) throw new Refused('data', 'Kho mã phải có dạng "to-chuc/ten-kho".')
+    return sendRequest(dirname(file), { action: 'du-an-doc', data: { repo: clean } })
+  },
+  'du-an-luu': (team, data) => saveProject(dirname(file), data, { team, readOwnerSettings, updateOwnerSettings }),
+  'du-an-bo': (team, { ma }) => removeProject(dirname(file), ma, { team, readOwnerSettings, updateOwnerSettings }),
+}
+
 const ASKS = {
   view(team) {
+    const home = dirname(file)
+    const cai_dat = settingsView(home, team)
     const all = team.overview(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
     const groups = team.reviewGroups(10, 320)
     const nhom_cho = groups.map(({ du_an, du_an_cu, kenh, nhom, chi_tiet }) => ({ du_an, du_an_cu, kenh, nhom, chi_tiet,
       tin: chi_tiet.map(m => m.ma), anh: chi_tiet.reduce((sum, m) => sum + m.anh, 0), noi_dung: chi_tiet.find(m => m.noi_dung.trim())?.noi_dung || '' }))
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
+      bo_chay: readSupervisorStatus(home), cai_dat, ket_qua_yeu_cau: readRecentResults(home),
       bot_orca: { tam_dung: team.stopped('bot-orca'), luc: team.botSeen() },
       ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
-      may: team.machines(), may_tram: machinesOf(), github: githubOf(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
+      may: team.machines(), may_tram: machinesOf(), github: githubOf(), kenh: team.channels(), kenh_thay: team.unassignedChannels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjectsDetailed(home, cai_dat.nhat_ky) }
   },
   ticket(team, { id }) {
     const { ticket, history, tin } = team.snapshot(id)
@@ -106,6 +226,12 @@ const ASKS = {
   'huong-dan': (_, { he }) => {
     if (!Object.hasOwn(SYSTEMS, he)) throw new Refused('data', 'Chọn Windows, Linux hoặc macOS.')
     return { he, muc: guide(he) }
+  },
+  /** Full profile of one project for the Admin add/edit form. */
+  'du-an': (team, { ma }) => {
+    const home = dirname(file)
+    const cai_dat = settingsView(home, team)
+    return { du_an: readProjectDetailed(home, String(ma ?? ''), cai_dat.nhat_ky) }
   },
   /** Only on request: it reads the history of every ticket of the period. */
   kpi(team, { ngay }) {
@@ -146,6 +272,9 @@ const ASKS = {
     }
     else if (Object.hasOwn(MACHINE, action)) return { ket_qua: withMachines(machines => MACHINE[action](machines, data)) ?? null }
     else if (Object.hasOwn(GITHUB_ACTIONS, action)) return { ket_qua: await GITHUB_ACTIONS[action](team, data) ?? null }
+    else if (Object.hasOwn(SUPERVISOR_ACTIONS, action)) return { ket_qua: await SUPERVISOR_ACTIONS[action](team, data) ?? null }
+    else if (Object.hasOwn(TELEGRAM_ACTIONS, action)) return { ket_qua: await TELEGRAM_ACTIONS[action](team, data) ?? null }
+    else if (Object.hasOwn(PROJECT_ACTIONS, action)) return { ket_qua: await PROJECT_ACTIONS[action](team, data) ?? null }
     else throw new Refused('data', 'Không có thao tác này.')
     return {}
   },

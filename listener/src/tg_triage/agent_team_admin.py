@@ -10,9 +10,22 @@ import subprocess
 
 LOG = logging.getLogger(__name__)
 LIMIT = 4 << 20
-# Giving a permission, starting again, opening a channel, letting a machine in or out, and adding or removing a GitHub key always ask for the password. The rest may use the 30 minutes.
-ALWAYS_ASK = frozenset(("uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh", "may-them", "may-duyet", "may-go",
-                        "gh-bat-dau", "gh-khoa", "gh-go"))
+# Giving a permission, starting again, opening a channel, letting a machine in or out, adding or removing keys/connections/projects, and choosing report chat always ask for the password.
+ALWAYS_ASK = frozenset((
+    "uy-quyen", "uy-quyen-nhanh", "chay-lai", "kenh",
+    "may-them", "may-duyet", "may-go",
+    "gh-bat-dau", "gh-khoa", "gh-go",
+    "ket-noi-them", "ket-noi-go", "bao-cao-chon",
+    "du-an-luu", "du-an-bo",
+))
+# Explicit allowlist of commands whose non-secret `ket_qua` is returned to the Admin page as `result`.
+RESULT_ACTIONS = frozenset((
+    "gh-bat-dau", "gh-khoa", "gh-kiem", "gh-go", "gh-huy",
+    "ket-noi-them", "ket-noi-kiem", "ket-noi-go",
+    "bao-cao-chon", "bao-cao-gio", "bao-cao-thu", "bao-cao-tat",
+    "du-an-doc", "du-an-luu", "du-an-bo",
+    "he-chay-lai",
+))
 
 
 class Unavailable(Exception):
@@ -29,7 +42,8 @@ class AgentTeam:
 
     def ask(self, **request):
         env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "NODE_NO_WARNINGS": "1"}
-        env.update({key: os.environ[key] for key in ("HOME", "AGENT_TEAM_GH", "AGENT_TEAM_GITHUB_API", "AGENT_TEAM_GH_LOGIN_MS") if key in os.environ})
+        if "HOME" in os.environ:
+            env["HOME"] = os.environ["HOME"]
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]
             # SQLite may need temporary files to sort a large queue.

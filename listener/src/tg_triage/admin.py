@@ -2649,7 +2649,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if answer["ok"]:
                     # The install command of a machine is shown once and is kept nowhere, not in a log either.
                     extra = ({"install": answer["ket_qua"]} if args["action"] == "may-them"
-                             else {"result": answer["ket_qua"]} if args["action"].startswith("gh-") and "ket_qua" in answer else {})
+                             else {"result": answer["ket_qua"]} if args["action"] in agent_team_admin.RESULT_ACTIONS and "ket_qua" in answer else {})
                     self._json(202, dict({"accepted": True}, **extra))
                 else:
                     self._json(409, {"error": "refused", "message": answer["message"]})
@@ -2665,13 +2665,46 @@ class _Handler(BaseHTTPRequestHandler):
         elif team is None:
             self._json(200, {"configured": False})
         else:
-            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos))?", path)
+            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos)|/projects/([a-z][a-z0-9-]{0,40}))?", path)
             try:
-                answer = match and team.ask(**(dict(op="ticket", id=int(match[1])) if match[1] else dict(op="kpi", ngay=int(match[2])) if match[2] else {"op": "huong-dan", "he": match[3]} if match[3] else dict(op="view")))
+                answer = match and team.ask(**(
+                    dict(op="ticket", id=int(match[1])) if match[1]
+                    else dict(op="kpi", ngay=int(match[2])) if match[2]
+                    else {"op": "huong-dan", "he": match[3]} if match[3]
+                    else {"op": "du-an", "ma": match[4]} if match[4]
+                    else dict(op="view")
+                ))
             except agent_team_admin.Unavailable:
                 self._unavailable()
                 return
             if not answer or not answer["ok"]:
+                if match and not (match[1] or match[2] or match[3] or match[4]) and answer and answer.get("code") == "missing":
+                    self._json(200, {
+                        "ok": True,
+                        "configured": True,
+                        "chua_khoi_tao": True,
+                        "thong_bao": "Bộ chạy năm bot chưa chạy lần nào trên máy chủ.",
+                        "bo_chay": {"chay": False, "nhip": None, "bat_dau": None, "cong_may": False, "co_models": None, "routes_du_an": [], "bot": {}},
+                        "cai_dat": {"ket_noi": [], "bao_cao": None, "bao_cao_dang_cho": None, "nhat_ky": {}, "bot_orca": None, "loi": None},
+                        "ket_qua_yeu_cau": [],
+                        "bot": [],
+                        "tam_dung": [],
+                        "dung_het": False,
+                        "bot_orca": {"tam_dung": False, "luc": None},
+                        "ticket": [],
+                        "may": [],
+                        "may_tram": {"cong": {"dia_chi": None, "chay": False}, "ds": []},
+                        "github": {"dang_nhap": None, "trang_ma": None, "ds": [], "du_an": []},
+                        "kenh": [],
+                        "kenh_thay": [],
+                        "khong_ro": [],
+                        "nhom_cho": [],
+                        "nhom_con_lai": 0,
+                        "du_an": [],
+                        "csrf_token": context[0],
+                        "confirm_seconds": self.server.sessions.confirm_left(self._sid(), self.client_address[0]),
+                    })
+                    return
                 self._json(404, {"error": "not_found"})
                 return
             if match[1]:
