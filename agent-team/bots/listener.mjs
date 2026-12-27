@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync }
 import { join } from 'node:path'
 import { validateNotes } from '../core/contracts.mjs'
 import { STATES } from '../core/flow.mjs'
+import { verifyAndConsumeReportChallenge } from '../core/settings.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { answerOf, FOREVER, modelFor, roleGuide, sender, spend, ticketFolder, words } from './context.mjs'
 import { github } from './release.mjs'
@@ -54,7 +55,18 @@ export async function receive(ctx, name, connection, signal) {
     const wanted = (kenh, nguoi, ma) => Boolean(route(kenh, nguoi, ma))
     // Kept before the first picture is fetched: the program may be stopped right there, and the batch comes again.
     const arrived = () => { if (routed.size) keep() }
-    const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, arrived, signal, attempts: saved.retry?.attempts })
+    const onUnassigned = info => {
+      if (!now(info.kenh)) ctx.team.recordUnassigned(info)
+    }
+    const onStart = async ({ chatId, ten, payload }) => {
+      if (!payload) return
+      const acceptedStart = verifyAndConsumeReportChallenge(ctx.home, { ket_noi: name, payload, chatId, chatName: ten })
+      if (!acceptedStart) return
+      try {
+        await connection.send(chatId, 'Đã xác nhận: cuộc trò chuyện này sẽ nhận báo cáo từ hệ năm bot.')
+      } catch { /* destination is already saved */ }
+    }
+    const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, arrived, onUnassigned, onStart, signal, attempts: saved.retry?.attempts })
     const accepted = messages.filter(m => wanted(m.kenh, m.nguoi, m.ma)).map(m => ({ ...m, du_an: route(m.kenh, m.nguoi, m.ma), da_nhan: true, anh: [] }))
     // Only retain routing decisions, never the pictures or text of a batch that Telegram will deliver again.
     let retry = cursor === saved.cursor ? saved.retry : undefined

@@ -37,14 +37,19 @@ jobs:
             shard: ""
             python: false
           - id: bot-1
-            ten: "Các bot (1/2)"
+            ten: "Các bot (1/3)"
             dirs: "agent-team/bots/test"
-            shard: "1/2"
+            shard: "1/3"
             python: true
           - id: bot-2
-            ten: "Các bot (2/2)"
+            ten: "Các bot (2/3)"
             dirs: "agent-team/bots/test"
-            shard: "2/2"
+            shard: "2/3"
+            python: true
+          - id: bot-3
+            ten: "Các bot (3/3)"
+            dirs: "agent-team/bots/test"
+            shard: "3/3"
             python: true
           - id: may-tram-1
             ten: "Máy trạm (1/2)"
@@ -168,3 +173,40 @@ jobs:
         env:
           TEST_TITLE: "Kiểm tra chính sách (test_telegram_triage_policy.py)"
         run: python -B .github/scripts/run_python_tests.py --mode unittest --start-dir scripts --pattern test_telegram_triage_policy.py
+
+  agent-team-linux-install:
+    name: agent-team · Cài thử Linux (systemd + bwrap)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Cài Node 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+
+      - name: Cài bubblewrap, shellcheck và gh nếu thiếu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap shellcheck
+          if ! command -v gh >/dev/null 2>&1; then
+            sudo apt-get install -y gh
+          fi
+
+      - name: Kiểm tĩnh script, unit và shellcheck
+        run: |
+          bash -n deploy/agent-team/install-agent-team.sh
+          shellcheck -S warning deploy/agent-team/install-agent-team.sh
+          /usr/bin/python3 -B -m unittest -v deploy.test_agent_team_install
+
+      - name: Bật unprivileged user namespaces cho bubblewrap trên runner
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+
+      - name: Chạy bài cài thật trên máy Linux dùng một lần
+        run: sudo -E /usr/bin/python3 -B .github/scripts/test_agent_team_linux_install.py

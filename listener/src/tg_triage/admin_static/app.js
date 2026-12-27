@@ -153,6 +153,7 @@
     ["failed", "Lỗi GĐ2"],
   ]);
   let teamView = null;
+  let agentTeamOnly = false;
   const secretIdKey = "listener-admin.secret-job";
   const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -2584,8 +2585,8 @@
     const pending = fetch(path, options);
     options = null;
     const response = await pending;
-    // These session probes only use the status. Release their response bodies promptly.
-    if (path === "/api/me" || (path === "/api/secrets" && !response.ok)) await response.body?.cancel();
+    // Release unused error/probe bodies promptly; /api/me 200 JSON is read by checkLogin.
+    if ((path === "/api/me" && !response.ok) || (path === "/api/secrets" && !response.ok)) await response.body?.cancel();
     if (current !== session) return null;
     if (response.status === 401 && path !== "/api/login") {
       if (secretPost) {
@@ -4876,7 +4877,7 @@
       renderLive();
       // EventSource exposes no HTTP status. Probe the session before retrying a closed stream.
       if (!sessionCheck) {
-        const probe = request("/api/me").catch(() => null).finally(() => {
+        const probe = request("/api/me").then(r => r?.body?.cancel()).catch(() => null).finally(() => {
           if (sessionCheck === probe) sessionCheck = null;
         });
         sessionCheck = probe;
@@ -9506,6 +9507,20 @@
     syncTopbar();
   }
 
+  function syncAgentTeamOnlyChrome() {
+    const only = agentTeamOnly;
+    if ($("project-switcher")) $("project-switcher").hidden = !active || only;
+    for (const id of ["batch-view-link", "run-view-link", "costs-view-link", "agent-view-link"]) {
+      const node = $(id);
+      if (node) node.hidden = only;
+    }
+    const groups = [...document.querySelectorAll("#view-nav .nav-group")];
+    if (groups[1]) groups[1].hidden = only;
+    const botPill = document.querySelector(".sidebar-bot-pill");
+    if (botPill) botPill.hidden = only;
+    if (only && $("team-view-link")) $("team-view-link").hidden = false;
+  }
+
   function syncView() {
     const id = hashId();
     const secretTabMatch = /^#secrets\/(projects|accounts|models|keys|history)$/.exec(location.hash);
@@ -9514,11 +9529,19 @@
     const secretAnchor = oldAccounts ? [location.hash, "secret-card-codex-accounts"] : /^#(secret-card-[\w.-]+)$/.exec(location.hash);
     const nextResourceTab = oldAccounts ? "models" : secretTabMatch ? secretTabMatch[1] : "all";
     const ticketMatch = /^#agent-reports(?:\/([1-9]\d{0,9}))?$/.exec(location.hash);
-    const nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
-      : location.hash === "#costs" ? "costs"
-      : ticketMatch ? "agents"
-      : teamView && /^#agent-team(?:\/[1-9]\d{0,9})?$/.test(location.hash) ? "team"
-      : id !== null || location.hash === "#runs" ? "runs" : "batches";
+    let nextView;
+    if (agentTeamOnly) {
+      if (!/^#agent-team(?:\/[1-9]\d{0,9})?$/.test(location.hash)) {
+        try { history.replaceState(null, "", "#agent-team"); } catch { location.hash = "#agent-team"; }
+      }
+      nextView = "team";
+    } else {
+      nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
+        : location.hash === "#costs" ? "costs"
+        : ticketMatch ? "agents"
+        : teamView && /^#agent-team(?:\/[1-9]\d{0,9})?$/.test(location.hash) ? "team"
+        : id !== null || location.hash === "#runs" ? "runs" : "batches";
+    }
     if (narrowNav.matches) closeSidebarDrawer();
     if (nextView === view) {
       if (view === "runs") {
@@ -9629,6 +9652,8 @@
   function showLogin(message) {
     session++;
     active = false;
+    agentTeamOnly = false;
+    syncAgentTeamOnlyChrome();
     deliveryArea = deliveryNumber = null;
     deliveryPending.clear();
     clearTimeout(ticketTimer);
@@ -9769,24 +9794,28 @@
     nextBefore = null;
     needsSnapshot = false;
     document.body.classList.remove("is-login");
-    if ($("project-switcher")) $("project-switcher").hidden = false;
+    syncAgentTeamOnlyChrome();
     updateProjectSwitcherUI();
     $("load-more").hidden = true;
     $("login-view").hidden = true;
     $("startup-status").hidden = true;
-    $("live-status").hidden = false;
-    $("pause-button").hidden = false;
+    $("live-status").hidden = agentTeamOnly;
+    $("pause-button").hidden = agentTeamOnly;
     $("view-nav").hidden = $("logout").hidden = false;
     syncView();
-    refreshSecrets();
-    void watchTickets();
-    void teamView?.look();
+    if (!agentTeamOnly) {
+      refreshSecrets();
+      void watchTickets();
+      void teamView?.look();
+    }
   }
 
   async function checkLogin() {
     const response = await request("/api/me");
     if (!response) return;
     if (!response.ok) throw new Error();
+    const me = await response.json().catch(() => ({}));
+    agentTeamOnly = me?.agent_team_only === true;
     showDashboard();
   }
 
@@ -10009,6 +10038,7 @@
     }
   });
   document.addEventListener("visibilitychange", () => {
+    if (agentTeamOnly) return;
     if (view === "agents") {
       if (document.hidden) clearTimeout(agentTimer);
       else refreshAgentReports();
@@ -10049,7 +10079,7 @@
 
   // The page of the five bots lives in team.js and is built from the parts of this one.
   teamView = window.agentTeam?.({ $, element, setText, setStatus, reconcileRows, request, renderStepper, renderTrace, deliveryButton, deliveryTag,
-    deliveryCardBlock, pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active: () => active });
+    deliveryCardBlock, pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active: () => active, onlyAgentTeam: () => agentTeamOnly });
 
   initTheme();
   initSidebar();

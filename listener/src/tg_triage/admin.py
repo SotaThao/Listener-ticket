@@ -2217,7 +2217,7 @@ class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
                  secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
                  secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None,
-                 agent_team=None):
+                 agent_team=None, only_agent_team=False):
         host = ipaddress.IPv4Address(address[0])
         if not (host.is_loopback or host in ipaddress.IPv4Network("100.64.0.0/10")):
             raise ConfigError("admin.bind: expected a loopback or Tailscale IPv4 address and port")
@@ -2233,6 +2233,7 @@ class AdminServer(ThreadingHTTPServer):
         self.project_posts = threading.BoundedSemaphore(2)
         self.delivery = delivery
         self.agent_team = agent_team
+        self.only_agent_team = bool(only_agent_team)
         self.delivery_posts = threading.BoundedSemaphore(2)
         self.streams = threading.BoundedSemaphore(4)
         super().__init__(address, _Handler)
@@ -2259,15 +2260,28 @@ class AdminServer(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
+    def _allowed_agent_team_only(self):
+        path = self._path()
+        if self.command == "GET":
+            return (path in STATIC or path == "/api/me"
+                    or path == "/api/agent-team" or path.startswith("/api/agent-team/"))
+        if self.command == "POST":
+            return path in ("/api/login", "/api/logout", "/api/agent-team/commands")
+        return False
+
     def parse_request(self):
         if not super().parse_request():
             return False
         hosts = self.headers.get_all("Host", [])
-        if len(hosts) == 1 and hosts[0].lower() in self.server.allowed_hosts:
-            return True
-        self.close_connection = True
-        self._json(403, {"error": "forbidden"})
-        return False
+        if len(hosts) != 1 or hosts[0].lower() not in self.server.allowed_hosts:
+            self.close_connection = True
+            self._json(403, {"error": "forbidden"})
+            return False
+        if self.server.only_agent_team and not self._allowed_agent_team_only():
+            self.close_connection = True
+            self._json(404, {"error": "not_found"})
+            return False
+        return True
 
     def log_message(self, format, *args):
         pass
@@ -2649,7 +2663,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if answer["ok"]:
                     # The install command of a machine is shown once and is kept nowhere, not in a log either.
                     extra = ({"install": answer["ket_qua"]} if args["action"] == "may-them"
-                             else {"result": answer["ket_qua"]} if args["action"].startswith("gh-") and "ket_qua" in answer else {})
+                             else {"result": answer["ket_qua"]} if args["action"] in agent_team_admin.RESULT_ACTIONS and "ket_qua" in answer else {})
                     self._json(202, dict({"accepted": True}, **extra))
                 else:
                     self._json(409, {"error": "refused", "message": answer["message"]})
@@ -2665,13 +2679,46 @@ class _Handler(BaseHTTPRequestHandler):
         elif team is None:
             self._json(200, {"configured": False})
         else:
-            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos))?", path)
+            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos)|/projects/([a-z][a-z0-9-]{0,40}))?", path)
             try:
-                answer = match and team.ask(**(dict(op="ticket", id=int(match[1])) if match[1] else dict(op="kpi", ngay=int(match[2])) if match[2] else {"op": "huong-dan", "he": match[3]} if match[3] else dict(op="view")))
+                answer = match and team.ask(**(
+                    dict(op="ticket", id=int(match[1])) if match[1]
+                    else dict(op="kpi", ngay=int(match[2])) if match[2]
+                    else {"op": "huong-dan", "he": match[3]} if match[3]
+                    else {"op": "du-an", "ma": match[4]} if match[4]
+                    else dict(op="view")
+                ))
             except agent_team_admin.Unavailable:
                 self._unavailable()
                 return
             if not answer or not answer["ok"]:
+                if match and not (match[1] or match[2] or match[3] or match[4]) and answer and answer.get("code") == "missing":
+                    self._json(200, {
+                        "ok": True,
+                        "configured": True,
+                        "chua_khoi_tao": True,
+                        "thong_bao": "Bộ chạy năm bot chưa chạy lần nào trên máy chủ.",
+                        "bo_chay": {"chay": False, "nhip": None, "bat_dau": None, "cong_may": False, "co_models": None, "routes_du_an": [], "bot": {}},
+                        "cai_dat": {"ket_noi": [], "bao_cao": None, "bao_cao_dang_cho": None, "nhat_ky": {}, "bot_orca": None, "loi": None},
+                        "ket_qua_yeu_cau": [],
+                        "bot": [],
+                        "tam_dung": [],
+                        "dung_het": False,
+                        "bot_orca": {"tam_dung": False, "luc": None},
+                        "ticket": [],
+                        "may": [],
+                        "may_tram": {"cong": {"dia_chi": None, "chay": False}, "ds": []},
+                        "github": {"dang_nhap": None, "trang_ma": None, "ds": [], "du_an": []},
+                        "kenh": [],
+                        "kenh_thay": [],
+                        "khong_ro": [],
+                        "nhom_cho": [],
+                        "nhom_con_lai": 0,
+                        "du_an": [],
+                        "csrf_token": context[0],
+                        "confirm_seconds": self.server.sessions.confirm_left(self._sid(), self.client_address[0]),
+                    })
+                    return
                 self._json(404, {"error": "not_found"})
                 return
             if match[1]:
@@ -3110,7 +3157,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
             return
         if path == "/api/me":
-            self._json(200, {"ok": True, "server_time": self.server.clock(), "poll_ms": 1000})
+            payload = {"ok": True, "server_time": self.server.clock(), "poll_ms": 1000}
+            if self.server.only_agent_team:
+                payload["agent_team_only"] = True
+            self._json(200, payload)
             return
         if path == "/api/secrets":
             self._secret_summary()
@@ -3348,12 +3398,17 @@ def serve(config, db_path):
         secret_ipc.harden_process()
     except OSError:
         raise ConfigError("admin: process hardening unavailable") from None
-    delivery = _delivery(config)
-    with AdminServer(config.address, db_path, config.password_hash_file,
-                     session_hours=config.session_hours, secrets_store=SecretsStore(config.secrets),
-                     required_secrets=config.required_secrets,
-                     telegram_session_path=config.telegram_session_path, delivery=delivery,
-                     agent_team=agent_team_admin.configured()) as server:
+    only = config.only_agent_team
+    delivery = None if only else _delivery(config)
+    store = None if only else SecretsStore(config.secrets)
+    with AdminServer(config.address, None if only else db_path, config.password_hash_file,
+                     session_hours=config.session_hours, secrets_store=store,
+                     required_secrets=frozenset() if only else config.required_secrets,
+                     telegram_session_path="" if only else config.telegram_session_path,
+                     secret_client=None if only else secret_ipc.request,
+                     vendor_client=None if only else vendor_connect.request,
+                     delivery=delivery, agent_team=agent_team_admin.configured(),
+                     only_agent_team=only) as server:
         try:
             server.serve_forever()
         finally:

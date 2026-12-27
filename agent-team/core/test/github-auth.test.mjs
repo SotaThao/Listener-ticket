@@ -17,8 +17,42 @@ import { tokenOf } from '../../bots/tg-triage.mjs'
 import { addProject, CLEAR, place, PLAN, setup } from '../../bots/test/support.mjs'
 import { desk as makeDesk } from '../../machines/gate.mjs'
 import { openMachines } from '../../machines/registry.mjs'
+import { EventEmitter } from 'node:events'
+import { startSupervisor } from '../../bots/supervisor.mjs'
 import { checkAccount, DEVICE_URL, extractDeviceCode, finishOAuthStage, githubView, loadAccounts, readLogin, removeAccount, REVOKE_OAUTH_URL, REVOKE_TOKEN_URL, saveToken, startLogin, verifyToken } from '../github-auth.mjs'
 import { openTeam } from '../team.mjs'
+
+function noopSpawn() {
+  const child = new EventEmitter()
+  child.connected = true
+  child.send = () => { queueMicrotask(() => child.emit('exit', 0, null)) }
+  child.kill = () => { queueMicrotask(() => child.emit('exit', 0, 'SIGTERM')) }
+  return child
+}
+
+async function withSupervisor(t, home, settingsPath) {
+  writeFileSync(settingsPath, JSON.stringify({ home }))
+  const sup = await startSupervisor(settingsPath, { spawn: noopSpawn, pollReqMs: 25, heartbeatMs: 1000, watchMs: 5000 })
+  t.after(async () => { await sup.close() })
+  return sup
+}
+
+function makeEnvSetter(t) {
+  const saved = new Map()
+  t.after(() => {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  })
+  return extraEnv => {
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (!saved.has(k)) saved.set(k, Object.hasOwn(process.env, k) ? process.env[k] : undefined)
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+}
 
 const OWNER = fileURLToPath(new URL('../owner.mjs', import.meta.url))
 const FAKE_GH_SCRIPT = `
@@ -67,22 +101,33 @@ async function fakeApi(t, handler) {
   return { url: `http://127.0.0.1:${server.address().port}`, requests }
 }
 
-function makeHome(t, projects = { demo: { ma_repo: 101, repo: 'To-Chuc/demo' } }) {
+async function makeHome(t, projects = { demo: { ma_repo: 101, repo: 'To-Chuc/demo' } }) {
   const root = mkdtempSync(join(tmpdir(), 'gh-auth-'))
   const home = join(root, 'home'), dbFile = join(home, 'team.sqlite'), fakeGh = join(root, 'fake-gh.mjs')
   mkdirSync(home, { recursive: true })
   writeFileSync(fakeGh, FAKE_GH_SCRIPT)
   const team = openTeam(dbFile)
   for (const [ma, more] of Object.entries(projects)) addProject(home, ma, more)
-  t.after(() => { team.close(); rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }) })
-  const runOwner = (request, extraEnv = {}) => new Promise(done => {
-    const child = spawn(process.execPath, [OWNER, dbFile], { env: { ...process.env, ...extraEnv }, windowsHide: true })
-    let stdout = '', stderr = ''
-    child.stdout.setEncoding('utf8').on('data', d => { stdout += d })
-    child.stderr.setEncoding('utf8').on('data', d => { stderr += d })
-    child.on('close', status => done({ status, stderr, json: JSON.parse(stdout) }))
-    child.stdin.end(JSON.stringify(request))
+  const settingsPath = join(root, 'settings.json')
+  writeFileSync(settingsPath, JSON.stringify({ home }))
+  const sup = await startSupervisor(settingsPath, { spawn: noopSpawn, pollReqMs: 25, heartbeatMs: 1000, watchMs: 5000 })
+  t.after(async () => {
+    await sup.close()
+    team.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   })
+  const setEnv = makeEnvSetter(t)
+  const runOwner = (request, extraEnv = {}) => {
+    setEnv(extraEnv)
+    return new Promise(done => {
+      const child = spawn(process.execPath, [OWNER, dbFile], { env: { ...process.env, ...extraEnv }, windowsHide: true })
+      let stdout = '', stderr = ''
+      child.stdout.setEncoding('utf8').on('data', d => { stdout += d })
+      child.stderr.setEncoding('utf8').on('data', d => { stderr += d })
+      child.on('close', status => done({ status, stderr, json: JSON.parse(stdout) }))
+      child.stdin.end(JSON.stringify(request))
+    })
+  }
   return { root, home, dbFile, team, fakeGh, runOwner }
 }
 
@@ -107,7 +152,7 @@ function walkFiles(dir) {
 }
 
 test('gh device sign-in runs detached in its own GH_CONFIG_DIR, strips host tokens, ignores hostile URLs and sets 700/600 permissions', async t => {
-  const f = makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' }, kho: { ma_repo: 202, repo: 'To-Chuc/kho' } })
+  const f = await makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' }, kho: { ma_repo: 202, repo: 'To-Chuc/kho' } })
   const secret = 'gho_AliceSecretToken1234567890'
   const api = await fakeApi(t, req => {
     if (req.headers.authorization !== `Bearer ${secret}`) return { status: 401, body: { message: 'Bad credentials' } }
@@ -181,7 +226,7 @@ test('gh device sign-in runs detached in its own GH_CONFIG_DIR, strips host toke
 })
 
 test('two accounts add without replacing each other, routes wins, overlapping choice is stable and shown, and remove works at once', async t => {
-  const f = makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' }, kho: { ma_repo: 202, repo: 'To-Chuc/kho' } })
+  const f = await makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' }, kho: { ma_repo: 202, repo: 'To-Chuc/kho' } })
   const tokenA = 'ghp_AccountAToken1234567890'
   const tokenB = 'github_pat_AccountBFineGrained123456'
   const api = await fakeApi(t, req => {
@@ -235,7 +280,7 @@ test('two accounts add without replacing each other, routes wins, overlapping ch
 })
 
 test('clear Vietnamese messages for missing gh, expired code, refused, cancelled, killed helper, wrong account, moved repo, archived repo and no network', async t => {
-  const f = makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' } })
+  const f = await makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' } })
 
   // 1. Missing gh binary
   const missing = await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: join(f.root, 'no-such-gh-bin') })
@@ -263,7 +308,7 @@ test('clear Vietnamese messages for missing gh, expired code, refused, cancelled
 
   // 4. Cancelled by Owner
   writeFileSync(ghCfg, JSON.stringify({ stderr: '! First copy your one-time code: PQ12-RS34\n', sleepMs: 15000 }))
-  const active = await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: f.fakeGh, FAKE_GH_CFG: ghCfg })
+  const active = await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: f.fakeGh, FAKE_GH_CFG: ghCfg, AGENT_TEAM_GH_LOGIN_MS: undefined })
   assert.equal(active.json.ok, true)
   const cancelled = await f.runOwner({ op: 'do', action: 'gh-huy', id: null, seen: null, data: {}, actor: 'admin' })
   assert.equal(cancelled.json.ok, true)
@@ -396,19 +441,25 @@ test('safety: key never appears in Admin answers, SQLite files, logs, stderr, ar
   const machinesFile = join(s.ctx.home, 'machines.sqlite')
   const machines = openMachines(machinesFile)
   machines.close()
+  const sup = await withSupervisor(t, s.ctx.home, join(s.root, 'settings.json'))
+  const setEnv = makeEnvSetter(t)
+  setEnv({ AGENT_TEAM_GITHUB_API: api.url })
 
   // Add key via owner.mjs through stdin only (never argv).
-  const runOwner = (request, extraEnv = {}) => new Promise(done => {
-    const child = spawn(process.execPath, [OWNER, dbFile], {
-      env: { ...process.env, AGENT_TEAM_GITHUB_API: api.url, ...extraEnv },
-      windowsHide: true,
+  const runOwner = (request, extraEnv = {}) => {
+    setEnv(extraEnv)
+    return new Promise(done => {
+      const child = spawn(process.execPath, [OWNER, dbFile], {
+        env: { ...process.env, AGENT_TEAM_GITHUB_API: api.url, ...extraEnv },
+        windowsHide: true,
+      })
+      let stdout = '', stderr = ''
+      child.stdout.setEncoding('utf8').on('data', d => { stdout += d })
+      child.stderr.setEncoding('utf8').on('data', d => { stderr += d })
+      child.on('close', status => done({ status, stdout, stderr }))
+      child.stdin.end(JSON.stringify(request))
     })
-    let stdout = '', stderr = ''
-    child.stdout.setEncoding('utf8').on('data', d => { stdout += d })
-    child.stderr.setEncoding('utf8').on('data', d => { stderr += d })
-    child.on('close', status => done({ status, stdout, stderr }))
-    child.stdin.end(JSON.stringify(request))
-  })
+  }
   const added = await runOwner({ op: 'do', action: 'gh-khoa', id: null, seen: null, data: { khoa: secret }, actor: 'admin' })
   assert.equal(added.status, 0)
   assert.ok(!added.stdout.includes(secret) && !added.stderr.includes(secret), 'add answer and stderr hold no key')
@@ -456,10 +507,11 @@ test('safety: key never appears in Admin answers, SQLite files, logs, stderr, ar
 
   const removed = await runOwner({ op: 'do', action: 'gh-go', id: null, seen: null, data: { id: acctId }, actor: 'admin' })
   assert.ok(!removed.stdout.includes(secret) && !removed.stderr.includes(secret), 'remove holds no key')
+  await sup.close()
 })
 
 test('safety: symlinks, traversal IDs, malicious GitHub logins and untrusted gh codes cannot escape <home>/github/ or inject URLs', async t => {
-  const f = makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' } })
+  const f = await makeHome(t, { demo: { ma_repo: 101, repo: 'To-Chuc/demo' } })
 
   // Untrusted gh output: only strict XXXX-XXXX code is accepted.
   assert.equal(extractDeviceCode('! First copy your one-time code: <script>alert(1)</script>'), null)
@@ -498,7 +550,7 @@ test('safety: symlinks, traversal IDs, malicious GitHub logins and untrusted gh 
 })
 
 test('a cancelled sign-in stops gh, keeps no key, and never touches the account that is already connected', async t => {
-  const f = makeHome(t), good = 'ghp_AlreadyConnected1234567890', late = 'gho_ArrivesAfterCancel12345678'
+  const f = await makeHome(t), good = 'ghp_AlreadyConnected1234567890', late = 'gho_ArrivesAfterCancel12345678'
   let hold = false, asked = 0
   const waiting = []
   const api = await fakeApi(t, (req, res) => {
@@ -548,7 +600,7 @@ test('a cancelled sign-in stops gh, keeps no key, and never touches the account 
 })
 
 test('a process number left from before a restart is never killed', async t => {
-  const f = makeHome(t), other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true })
+  const f = await makeHome(t), other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true })
   t.after(() => other.kill())
   mkdirSync(join(f.home, 'github'))
   const left = het_han => writeFileSync(join(f.home, 'github', 'dang-nhap.json'), JSON.stringify({ id: '0123456789abcdef', pid: other.pid, trang_thai: 'cho', ma: 'AAAA-BBBB', bat_dau: Date.now() - 5000, het_han }))
@@ -561,7 +613,7 @@ test('a process number left from before a restart is never killed', async t => {
 })
 
 test('GitHub limiting the number of calls is not a broken key', async t => {
-  const f = makeHome(t)
+  const f = await makeHome(t)
   let limited = null
   const api = await fakeApi(t, req => limited && req.url === limited.url ? limited
     : req.url === '/user' ? { headers: { 'x-oauth-scopes': 'repo' }, body: { login: 'alice' } }
@@ -587,6 +639,22 @@ function ready(s, du_an, so, toan_bo = false) {
   return id
 }
 
+test('a project added or moved after its account was connected is looked up at the next round, not a day later', async t => {
+  const s = await setup(t), t0 = 1_700_000_000_000
+  const api = await fakeApi(t, req => req.url === '/user' ? USER('alice') : req.url === '/repos/To-Chuc/demo' ? REPO(1, 'To-Chuc/demo') : req.url === '/repos/To-Chuc/kho' ? REPO(2, 'To-Chuc/kho') : req.url === '/repos/To-Chuc/kho-moi' ? REPO(3, 'To-Chuc/kho-moi') : { status: 404 })
+  const look = now => checkGitHub(s.ctx, { now, api: api.url }), state = () => githubView(s.ctx.home).du_an.find(item => item.ma === 'kho').trang_thai
+  await saveToken(s.ctx.home, 'ghp_ProjectComesLater12345', { api: api.url, now: t0 })
+  addProject(s.ctx.home, 'kho', { ma_repo: 2, repo: 'To-Chuc/kho' })
+  assert.notEqual(state(), 'ok')
+  assert.deepEqual([(await look(t0 + 60_000)).checked, state()], [1, 'ok'])
+  assert.equal((await look(t0 + 120_000)).checked, 0, 'only once')
+  addProject(s.ctx.home, 'kho', { ma_repo: 3, repo: 'To-Chuc/kho-moi' })
+  assert.deepEqual([(await look(t0 + 180_000)).checked, state()], [1, 'ok'])
+  // One the account cannot see is known after one look too.
+  addProject(s.ctx.home, 'kho', { ma_repo: 4, repo: 'To-Chuc/la' })
+  assert.deepEqual([(await look(t0 + 240_000)).checked, (await look(t0 + 300_000)).checked], [1, 0])
+})
+
 test('an account that loses one of its projects is broken there: the Owner hears it once and only those tickets wait', async t => {
   for (const lost of [{ status: 404 }, { status: 403 }, REPO(1, 'To-Chuc/demo', false)]) for (const alone of [false, true]) {
     const s = await setup(t), t0 = 1_700_000_000_000
@@ -611,7 +679,7 @@ test('an account that loses one of its projects is broken there: the Owner hears
 })
 
 test('a check that ends after its account was removed or connected again changes nothing', async t => {
-  const f = makeHome(t), old = 'gho_OldKeyThatIsRefused12345', fresh = 'gho_FreshKeyThatWorks12345678', demo = { ma_repo: 101, repo: 'To-Chuc/demo' }
+  const f = await makeHome(t), old = 'gho_OldKeyThatIsRefused12345', fresh = 'gho_FreshKeyThatWorks12345678', demo = { ma_repo: 101, repo: 'To-Chuc/demo' }
   let hold = false, arrived, revoked = false
   const waiting = []
   const api = await fakeApi(t, (req, res) => {

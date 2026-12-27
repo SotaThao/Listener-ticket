@@ -193,11 +193,17 @@ Trước khi ghi vào `tin_den` hoặc lịch sử, chương trình gọi `holds
 **Dữ liệu hàng chờ.** Lần mở đầu tiên với mã mới, `openTeam` nâng SQLite từ phiên bản 1 hoặc 2 lên 3 trong một giao dịch. Phiên bản 3 thêm `tin.nguon` (trả lời kênh nào), `tin.hoi` (thuộc lượt hỏi hoặc lượt trạng thái nào) và `tin_den.du_an` (chỉ có khi kênh đổi dự án lúc đang nhận tin). Cột `tin_den.luu_y` kiểu `TEXT` cho phép giá trị rỗng và lưu danh sách dưới dạng JSON. Nhờ đó, Listener dừng sau khi phân loại vẫn giữ được lưu ý đến lúc tạo ticket. Lịch sử và cách lưu tiêu chí giữ nguyên. Trước khi nâng cấp cần sao lưu hàng chờ và đồng bộ mã cho mọi tiến trình dùng chung tệp này. Chương trình cũ không mở được hàng chờ phiên bản 3.
 
 ```
+# Cách khuyến nghị: chạy bộ chạy quản lý toàn bộ các bot và nhận yêu cầu từ Admin
+node agent-team/bots/run.mjs <cài đặt.json> tat-ca
+
+# Chạy lẻ từng bot (tương thích ngược khi không dùng bộ chạy)
 node agent-team/bots/run.mjs <cài đặt.json> listener|ba|dev|qa|giao|dieu-phoi
 node agent-team/bots/run.mjs <cài đặt.json> dev <tên máy>
 ```
 
-`dev` không kèm tên máy thì viết đề xuất, có tên máy thì sửa. Tắt lúc nào cũng được: chạy lại thì làm tiếp từ bước cuối.
+`tat-ca` tự tạo `home` và `team.sqlite` khi chưa có, chạy mỗi bot một tiến trình riêng (thêm `cong-may` khi có cấu hình cổng máy), tự khởi động lại bot lỗi theo mức chờ tăng dần và nhận các yêu cầu cần mạng từ trang Admin (xem thêm `admin-setup-140_engineering_261227_v1.0.0.md`). `dev` không kèm tên máy thì viết đề xuất, có tên máy thì sửa. Tắt lúc nào cũng được: chạy lại thì làm tiếp từ bước cuối.
+
+Cài đặt được tách hai tệp: tệp máy chủ `<cài đặt.json>` giữ `home`, `models`, `routes`, `sandbox`, `quota`, `cong_may`; tệp của Owner `<home>/cai-dat.json` (do Admin ghi nguyên tử, quyền `0600`) giữ `ket_noi`, `bao_cao`, `nhat_ky`, `bot_orca`. Mục nào có trong `cai-dat.json` thì thay cả mục đó của tệp máy chủ; không có `cai-dat.json` thì chạy như tệp đơn cũ:
 
 ```json
 {
@@ -225,10 +231,9 @@ Admin, thẻ **Số liệu**, đếm 7, 30 hoặc 90 ngày khi Owner bấm. Các
 
 ### Thêm một dự án
 
-1. Tạo `<mã>.json` và `<mã>.md` theo mẫu `projects/microbig.*`. Đặt trong `agent-team/projects/`, hoặc trong `<home>/projects/` nếu không muốn công khai. Trùng mã thì bản trong `home` được dùng.
-2. **Thêm khóa GitHub:** mở trang **Năm bot** trong Admin, thẻ **GitHub**, bấm **Kết nối GitHub** để đăng nhập qua trình duyệt (hoặc dán khóa giới hạn quyền fine-grained). Một tài khoản phục vụ mọi dự án mà nó có quyền ghi; có thể thêm nhiều tài khoản cùng lúc. Cách cũ dùng tệp `routes` (`{ "id": <ma_repo>, "repo": "<repo>", "mode": "live", "token": "…" }`) vẫn được ưu tiên nếu có, còn không thì có thể bỏ trống `routes`. Lưu ý giới hạn: phiên trình duyệt dùng để tải ảnh bằng chứng (`GD2_GITHUB_SESSION`) vẫn dùng chung một phiên cho mọi dự án.
-3. Thêm địa chỉ repo nhật ký vào `nhat_ky`, rồi chạy lại bot DEV. Hai bước đầu không cần chạy lại bot nào.
-4. Gán kênh cho dự án trong Admin.
+1. **Tạo hồ sơ dự án ngay trên Admin** (thẻ **Dự án** → **Thêm dự án**): nhập mã, tên, kho GitHub rồi bấm **Đọc từ GitHub** để điền sẵn `ma_repo`, danh sách workflow và job/bước triển khai; phần kỹ thuật (mẫu tệp, lệnh, phát hành) được điền sẵn từ dự án mẫu. Admin kiểm hợp lệ theo đúng luật `readProject` trước khi lưu `<mã>.json` và `<mã>.md` vào `<home>/projects/` và ghi `nhat_ky` vào `<home>/cai-dat.json`. Vẫn có thể đặt tệp thủ công vào `agent-team/projects/` hoặc `<home>/projects/` (trùng mã thì bản trong `home` được dùng).
+2. **Thêm khóa GitHub:** mở trang **Năm bot** trong Admin, thẻ **GitHub**, bấm **Kết nối GitHub** để đăng nhập qua trình duyệt (hoặc dán khóa giới hạn quyền fine-grained). Yêu cầu được gửi qua bộ chạy `tat-ca` (Admin không tự gọi mạng). Một tài khoản phục vụ mọi dự án mà nó có quyền ghi; có thể thêm nhiều tài khoản cùng lúc. Cách cũ dùng tệp `routes` (`{ "id": <ma_repo>, "repo": "<repo>", "mode": "live", "token": "…" }`) vẫn được ưu tiên nếu có, còn không thì có thể bỏ trống `routes`. Lưu ý giới hạn: phiên trình duyệt dùng để tải ảnh bằng chứng (`GD2_GITHUB_SESSION`) vẫn dùng chung một phiên cho mọi dự án.
+3. **Kết nối Telegram & gán kênh:** thêm kết nối ở thẻ **Telegram & Báo cáo** (bộ chạy kiểm token, webhook, chế độ riêng tư và tự chạy lại `listener`, `dieu-phoi`). Nhắn vào nhóm để bot nhìn thấy rồi bấm **Gán cho dự án** ngay ở danh sách nhóm chưa gán (có sẵn mã người gửi). Nếu nhập địa chỉ repo nhật ký ở bước 1, bộ chạy tự phát hiện thay đổi `nhat_ky` và chạy lại bot DEV.
 
 | Trong `<mã>.json` | Ý nghĩa |
 |---|---|

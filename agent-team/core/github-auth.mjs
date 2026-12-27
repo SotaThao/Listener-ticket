@@ -742,3 +742,120 @@ export function githubView(home, now = Date.now()) {
 export function brokenProjects(home) {
   try { return new Set(githubView(home).du_an.filter(project => project.repo && project.trang_thai === 'hong').map(project => project.ma)) } catch { return new Set() }
 }
+
+/** Read-only GitHub inspection for the Add/Edit Project form: repo id, workflows, and latest run jobs/steps. Never writes to GitHub. */
+export async function inspectGitHubRepo(home, rawRepo, { routesFile, api, fetchImpl = globalThis.fetch, ms = CHECK_MS } = {}) {
+  const repo = typeof rawRepo === 'string' ? rawRepo.trim() : ''
+  if (!/^[\w-]+\/[\w.-]+$/.test(repo)) {
+    throw new Refused('data', 'Kho mã phải có dạng "to-chuc/ten-kho".')
+  }
+  // Collect candidate tokens: routes file entry matching repo first, then connected GitHub accounts in home.
+  const tokens = []
+  const addToken = tok => {
+    if (typeof tok === 'string' && tok.trim() && !tokens.includes(tok.trim())) tokens.push(tok.trim())
+  }
+  if (routesFile && existsSync(routesFile)) {
+    try {
+      const routes = JSON.parse(readFileSync(routesFile, 'utf8'))
+      for (const item of routes?.projects || []) {
+        if (item?.repo === repo && item?.token) addToken(item.token)
+      }
+    } catch { /* ignore broken routes */ }
+  }
+  const accounts = loadAccounts(home).filter(a => a.trang_thai === 'ok')
+  const matchingAccounts = accounts.filter(a => Object.values(a.du_an || {}).some(e => e.repo === repo && e.trang_thai === 'ok'))
+  for (const acc of [...matchingAccounts, ...accounts.filter(a => !matchingAccounts.includes(a))]) {
+    addToken(readAccountToken(home, acc.id))
+  }
+  if (!tokens.length) {
+    throw new Refused('github', 'Chưa kết nối tài khoản GitHub nào dùng được để đọc kho mã.')
+  }
+
+  const base = apiBase(api)
+  const signal = AbortSignal.timeout(ms)
+  const getWith = async (token, path) => {
+    try {
+      const response = await fetchImpl(base + path, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'User-Agent': 'agent-team',
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        redirect: 'manual',
+        signal,
+      })
+      const text = await response.text()
+      let body = null
+      if (text) { try { body = JSON.parse(text) } catch { body = null } }
+      return { status: response.status, headers: response.headers, body }
+    } catch {
+      return { network: true }
+    }
+  }
+  const limited = ({ status, headers }) => status === 429 || (status === 403 && (headers.get('x-ratelimit-remaining') === '0' || headers.has('retry-after')))
+
+  let chosenToken = null
+  let repoBody = null
+  let sawNetwork = false
+  let sawLimited = false
+  for (const token of tokens) {
+    const res = await getWith(token, `/repos/${repo}`)
+    if (res.network || res.status >= 500) { sawNetwork = true; continue }
+    if (limited(res)) { sawLimited = true; continue }
+    if (res.status === 200 && res.body && Number.isInteger(res.body.id)) {
+      chosenToken = token
+      repoBody = res.body
+      break
+    }
+  }
+  if (!chosenToken || !repoBody) {
+    if (sawLimited) throw new Refused('network', 'GitHub đang giới hạn số lần gọi. Thử lại sau ít phút.')
+    if (sawNetwork) throw new Refused('network', 'Không kết nối được tới GitHub. Kiểm tra mạng trên máy chủ rồi thử lại.')
+    throw new Refused('github', `Không đọc được kho mã ${repo}. Kiểm tra tên kho hoặc quyền của tài khoản GitHub đã kết nối.`)
+  }
+
+  const wfReply = await getWith(chosenToken, `/repos/${repoBody.full_name}/actions/workflows?per_page=20`)
+  const rawWorkflows = wfReply.status === 200 && Array.isArray(wfReply.body?.workflows) ? wfReply.body.workflows : []
+  const ordered = [
+    ...rawWorkflows.filter(w => w.state === 'active'),
+    ...rawWorkflows.filter(w => w.state !== 'active'),
+  ].slice(0, 8)
+
+  const workflows = await Promise.all(ordered.map(async (wf, idx) => {
+    const entry = {
+      id: wf.id,
+      name: wf.name || wf.path || String(wf.id),
+      path: wf.path || '',
+      state: wf.state || '',
+      jobs: [],
+    }
+    // Fetch latest run jobs/steps for the first 5 workflows to keep inspection fast within timeout.
+    if (idx < 5 && Number.isInteger(wf.id)) {
+      const runs = await getWith(chosenToken, `/repos/${repoBody.full_name}/actions/workflows/${wf.id}/runs?per_page=1`)
+      const latestRun = runs.status === 200 ? runs.body?.workflow_runs?.[0] : null
+      if (latestRun?.id) {
+        const jobsRes = await getWith(chosenToken, `/repos/${repoBody.full_name}/actions/runs/${latestRun.id}/jobs?per_page=20`)
+        if (jobsRes.status === 200 && Array.isArray(jobsRes.body?.jobs)) {
+          entry.jobs = jobsRes.body.jobs.map(job => ({
+            name: job.name || '',
+            steps: Array.isArray(job.steps) ? job.steps.map(s => s?.name).filter(Boolean) : [],
+          })).filter(j => j.name)
+        }
+      }
+    }
+    return entry
+  }))
+
+  const homepage = typeof repoBody.homepage === 'string' && /^https:\/\/[^\s"'`]+$/.test(repoBody.homepage.trim())
+    ? repoBody.homepage.trim()
+    : ''
+  return {
+    ma_repo: repoBody.id,
+    repo: repoBody.full_name,
+    ten: repoBody.name || repo.split('/')[1],
+    trang_that: homepage,
+    workflows,
+  }
+}

@@ -339,6 +339,241 @@ TEAM_FLOW = r"""
   } catch (error) { document.title = "TEAM_FAIL " + error.message; }
 })();
 """
+TEAM_SETUP_HTTP = r"""
+const sent = [], stamp = "2026-12-27T08:00:00Z";
+const sup = { chay: MODE !== "fresh", nhip: MODE === "fresh" ? null : Date.now(), bat_dau: Date.now() - 60000, cong_may: false, co_models: MODE === "complete", routes_du_an: [],
+  bot: MODE === "fresh" ? {} : { listener: { trang_thai: "dang-chay", tu: Date.now() - 60000, so_lan_chay_lai: 0, loi_gan_nhat: null }, ba: { trang_thai: "dang-chay", tu: Date.now() - 60000, so_lan_chay_lai: 1, loi_gan_nhat: "Hết hạn mức" } } };
+const caiDat = {
+  ket_noi: MODE === "complete" ? [{ ten: "tg-chinh", loai: "telegram-bot", bot_id: 1, ten_bot: "nam_bot", quyen_doc_nhom: true, kiem_luc: Date.now(), loi: null }] : [],
+  bao_cao: MODE === "complete" ? { ket_noi: "tg-chinh", den: "888", gio: 18, ten_den: "Owner" } : null,
+  bao_cao_dang_cho: null, nhat_ky: {}, bot_orca: null, loi: null,
+};
+const kenh = MODE === "complete" ? [{ ma: "tg-chinh:-1001", du_an: "demo", chi_doc: false, bat: true, nguoi_gui: null, tin_cho: 0, loi: null }] : [];
+const kenhThay = MODE === "setup" ? [{ ma: "tg-chinh:-1009", ten: "Nhóm Khách", loai: "nhom", nguoi_thay: [{ ma: "4201", ten: "Anh A" }, { ma: "4202", ten: "Chị B" }], lan_cuoi: Date.now() }] : [];
+const duAn = [{ ma: "demo", ten: "Dự án mẫu", repo: "To-Chuc/demo", trong_home: false, kem_ma_nguon: true, da_xem: "h1", nhat_ky: "",
+  ho_so: { ten: "Dự án mẫu", repo: "To-Chuc/demo", ma_repo: 101, trang_that: "https://demo.example/", tep: { duoc_sua: "src/.+" }, cai_dat: null, chuan_bi: [], kiem_tra: [{ ten: "test", lenh: ["npm", "test"] }],
+    phat_hanh: { workflow_id: 1, workflow: ".github/workflows/ci.yml", job: "Deploy", buoc_dua_len: "Ship", buoc_kiem: "Check", phien_ban: "https://demo.example/v.txt" } },
+  mo_ta: "Mô tả mẫu." }];
+const gh = { dang_nhap: null, trang_ma: "https://github.com/login/device",
+  ds: MODE === "complete" ? [{ id: "gh-alice", loai: "gh", ten: "alice", trang_thai: "ok", loi: null, ghi_chu: null, kiem_luc: Date.now(), du_an: ["demo"] }] : [],
+  du_an: [{ ma: "demo", ten: "Dự án mẫu", repo: "To-Chuc/demo", nguoi: MODE === "complete" ? "alice" : null, id_nguoi: MODE === "complete" ? "gh-alice" : null, khac: [], trang_thai: MODE === "complete" ? "ok" : "chua", ten_trang_thai: MODE === "complete" ? "Dùng được" : "Chưa kết nối", loi: null, ghi_chu: null, kiem_luc: null }] };
+const may = MODE === "complete" ? [{ ten: "Máy 1", luc: Date.now(), nghi: false, noi: true, on_dinh: true, dang_lam: null }] : [];
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  const common = { configured: true, ok: true, csrf_token: "b".repeat(64), confirm_seconds: 0 };
+  if (path === "/api/me") return reply(200, {});
+  if (path === "/api/agent-team") return reply(200, {
+    ...common,
+    chua_khoi_tao: MODE === "fresh",
+    thong_bao: MODE === "fresh" ? "Bộ chạy năm bot chưa chạy lần nào trên máy chủ." : null,
+    bo_chay: sup, cai_dat: caiDat, ket_qua_yeu_cau: [],
+    dung_het: false, tam_dung: [], bot_orca: { tam_dung: false, luc: null },
+    ticket: [], may, may_tram: { cong: { dia_chi: null, chay: false }, ds: [] },
+    github: gh, kenh, kenh_thay: kenhThay, khong_ro: [], nhom_cho: [], nhom_con_lai: 0, du_an: duAn,
+    bot: [{ ma: "listener", ten: "Listener", cho: 0, dang_lam: 0, tin_cho_gui: 0, tam_dung: false }],
+  });
+  if (path === "/api/agent-team/commands") {
+    const cmd = JSON.parse(options.body);
+    sent.push(cmd);
+    if (cmd.action === "he-chay-lai") return reply(202, { accepted: true, result: { bot: cmd.data.bot, da_chay_lai: true } });
+    if (cmd.action === "ket-noi-them") {
+      caiDat.ket_noi = [{ ten: cmd.data.ten, loai: "telegram-bot", bot_id: 9, ten_bot: "shop_bot", quyen_doc_nhom: false, kiem_luc: Date.now(), loi: null }];
+      return reply(202, { accepted: true, result: { ten: cmd.data.ten, ten_bot: "shop_bot", quyen_doc_nhom: false, canh_bao_privacy: true, huong_dan_privacy: "Gửi /setprivacy ở @BotFather." } });
+    }
+    if (cmd.action === "bao-cao-chon") return reply(202, { accepted: true, result: { ket_noi: "tg-chinh", url: "https://t.me/shop_bot?start=OneTimeCode1234567890", het_han: Date.now() + 900000, phut: 15 } });
+    if (cmd.action === "du-an-doc") return reply(202, { accepted: true, result: { ma_repo: 5050, repo: cmd.data.repo, ten: "Cửa hàng", trang_that: "https://shop.example/", workflows: [{ id: 77, name: "Deploy", path: ".github/workflows/deploy.yml", jobs: [{ name: "Build", steps: ["Deploy Pages", "Verify Site"] }] }] } });
+    if (cmd.action === "du-an-luu") {
+      duAn.push({ ma: cmd.data.ma, ten: cmd.data.ho_so.ten, repo: cmd.data.ho_so.repo, trong_home: true, kem_ma_nguon: false, da_xem: "h2", nhat_ky: cmd.data.nhat_ky || "", ho_so: cmd.data.ho_so, mo_ta: cmd.data.mo_ta });
+      return reply(202, { accepted: true, result: { ma: cmd.data.ma, da_xem: "h2" } });
+    }
+    if (cmd.action === "kenh") { kenh.push({ ...cmd.data, tin_cho: 0, loi: null }); return reply(202, { accepted: true }); }
+    return reply(202, { accepted: true });
+  }
+  return reply(404, {});
+};
+"""
+TEAM_SETUP_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const v = check(); if (v) return v; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (v, what) => { if (!v) throw new Error(what); };
+  const $ = id => document.getElementById(id);
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  const press = key => document.querySelector('#team-body [data-key="' + key + '"]').click();
+  const confirm = () => { $("delivery-confirm-password").value = "secret"; $("delivery-confirm-form").requestSubmit(); };
+  addEventListener("close", e => { if (e.isTrusted) e.stopImmediatePropagation(); }, true);
+  try {
+    await until(() => !$("team-view-link").hidden, "configured");
+    go("#agent-team");
+    $("team-overview").click();
+    await until(() => $("team-card-setup"), "setup card");
+    if (MODE === "fresh") {
+      expect($("team-status").textContent.includes("chưa chạy lần nào"), "fresh status");
+      expect($("team-body").textContent.includes("Bộ chạy năm bot chưa chạy lần nào"), "fresh message");
+      expect(!$("team-body").textContent.includes("Chưa đọc được"), "no generic error on empty home");
+      expect(document.documentElement.scrollWidth <= innerWidth, "fresh fits");
+      document.title = "SETUP_PASS";
+      return;
+    }
+    if (MODE === "complete") {
+      const details = document.querySelector('[data-key="team-setup-done"]');
+      expect(details && !details.open && details.textContent.includes("Đã đủ (8/8)"), "setup collapses to one line when complete");
+      expect(document.documentElement.scrollWidth <= innerWidth, "complete fits");
+      document.title = "SETUP_PASS";
+      return;
+    }
+    expect(!/null|undefined|NaN/.test($("team-body").textContent), "no empty value is shown as text");
+    // MODE === "setup": checklist open with required vs optional distinction
+    expect($("team-card-setup").textContent.includes("Bắt buộc") && $("team-card-setup").textContent.includes("Nên có"), "required vs optional tags");
+    expect(document.documentElement.scrollWidth <= innerWidth, "setup fits at " + innerWidth);
+
+    // System restart dialog explains safe restart from latest step
+    press("team-sys-restart-ba");
+    await until(() => $("delivery-confirm").open, "restart dialog");
+    expect($("delivery-confirm-body").textContent.includes("bước gần nhất"), "restart dialog wording");
+    confirm();
+    await until(() => !$("delivery-confirm").open, "restart sent");
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    expect(sent.at(-1).action === "he-chay-lai" && sent.at(-1).data.bot === "ba", "restart payload");
+
+    // Telegram token input: password, autocomplete=off, cleared immediately on submit
+    press("team-tg-add");
+    await until(() => $("delivery-confirm").open, "tg dialog");
+    const tokInput = $("delivery-field-tg-token");
+    expect(tokInput.type === "password" && tokInput.autocomplete === "off", "token input attributes");
+    $("delivery-field-tg-name").value = "tg-chinh";
+    tokInput.value = "999999:AATempSecretTokenShouldBeCleared";
+    confirm();
+    expect(tokInput.value === "", "token input cleared immediately on submit");
+    await until(() => !$("delivery-confirm").open, "tg saved");
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    await until(() => $("team-body").textContent.includes("/setprivacy"), "privacy guide shown");
+    expect(!$("team-body").textContent.includes("AATempSecretTokenShouldBeCleared"), "token never shown on page");
+
+    // Choose report destination -> shows server-provided t.me link
+    press("team-report-choose");
+    await until(() => $("delivery-confirm").open, "report dialog");
+    confirm();
+    await until(() => !$("delivery-confirm").open, "report link created");
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    await until(() => $("team-body").textContent.includes("https://t.me/shop_bot?start=OneTimeCode1234567890"), "t.me link shown");
+
+    // Unassigned group -> Assign button prefills channel ID and lets user pick sender IDs without typing
+    press("team-assign-tg-chinh:-1009");
+    await until(() => $("delivery-confirm").open, "assign dialog");
+    expect($("delivery-field-channel").value === "tg-chinh:-1009", "channel prefilled");
+    const senderBoxes = [...$("delivery-confirm-body").querySelectorAll('.team-messages input[type="checkbox"]')];
+    expect(senderBoxes.length === 2, "two seen senders offered");
+    senderBoxes[0].click();
+    expect($("delivery-field-people").value === "4201", "sender id filled by checkbox");
+    confirm();
+    await until(() => !$("delivery-confirm").open, "channel saved");
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+
+    // Add Project -> Read from GitHub + background reload while dialog is open must NOT lose typed text
+    press("team-proj-add");
+    await until(() => $("delivery-confirm").open, "project dialog");
+    const field = name => $("delivery-field-proj-" + name), tech = document.querySelector("#delivery-confirm .team-tech");
+    expect(field("duocsua").value === "src/.+" && field("kiemtra").value === "test: npm test", "rules come from the model project");
+    expect(["marepo", "wfid", "wfpath", "wfjob", "wfdeploy", "wfcheck", "wfver"].every(name => field(name).value === ""), "identity never comes from the model project");
+    $("delivery-field-proj-ma").value = "cua-hang";
+    $("delivery-field-proj-repo").value = "To-Chuc/cua-hang";
+    $("delivery-field-proj-mota").value = "Ghi chú đang gõ không được mất";
+    $("delivery-confirm-password").value = "secret";
+    document.querySelector('[data-key="team-proj-read"]').click();
+    await until(() => $("delivery-field-proj-marepo").value === "5050", "repo read filled ma_repo");
+    // Trigger background page reload while dialog is open!
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    await new Promise(r => setTimeout(r, 80));
+    expect($("delivery-confirm").open && $("delivery-field-proj-mota").value === "Ghi chú đang gõ không được mất", "open dialog preserves typed text across reload");
+    confirm();
+    await new Promise(r => setTimeout(r, 60));
+    expect(tech.open && $("delivery-confirm").open && sent.at(-1).action === "du-an-doc", "a missing field in the closed part is shown, nothing is sent");
+    const pick = tech.querySelector('[name="proj-wf-pick"]');
+    pick.value = "77";
+    pick.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(field("wfid").value === "77" && field("wfjob").value !== "" && field("wfdeploy").value === "", "the steps are for the Owner to choose");
+    const steps = [...$("team-proj-steps").options].map(option => option.value);
+    expect(steps.length === 2, "steps offered: " + steps.join());
+    field("wfdeploy").value = steps[0];
+    field("wfcheck").value = steps[1];
+    field("wfver").value = "https://shop.example/version.txt";
+    confirm();
+    await until(() => !$("delivery-confirm").open, "project saved");
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    await until(() => $("team-body").textContent.includes("Cửa hàng"), "project shown");
+    const saved = sent.findLast(cmd => cmd.action === "du-an-luu").data.ho_so;
+    expect(saved.ma_repo === 5050 && saved.phat_hanh.workflow_id === 77 && saved.tep.duoc_sua === "src/.+", "project payload");
+    press("team-proj-edit-cua-hang");
+    await until(() => $("delivery-confirm").open, "edit dialog");
+    expect(field("marepo").value === "5050" && field("wfid").value === "77", "its own profile is shown again");
+    field("repo").value = "To-Chuc/khac";
+    field("repo").dispatchEvent(new Event("input", { bubbles: true }));
+    expect(field("marepo").value === "", "another repo needs its own number");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    expect(document.documentElement.scrollWidth <= innerWidth, "final setup fits at " + innerWidth);
+    document.title = "SETUP_PASS";
+  } catch (error) { document.title = "SETUP_FAIL " + error.message; }
+})();
+"""
+TEAM_ONLY_HTTP = r"""
+const requested = [];
+window.fetch = async (path) => {
+  requested.push(path);
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  const common = { configured: true, ok: true, csrf_token: "b".repeat(64), confirm_seconds: 0 };
+  if (path === "/api/me") return reply(200, { ok: true, server_time: 1800000000, poll_ms: 1000, agent_team_only: true });
+  if (path === "/api/agent-team") return reply(200, {
+    ...common,
+    chua_khoi_tao: false,
+    bo_chay: { chay: true, nhip: Date.now(), bat_dau: Date.now() - 60000, cong_may: false, co_models: false, routes_du_an: [],
+      bot: { listener: { trang_thai: "dang-chay", tu: Date.now(), so_lan_chay_lai: 0, loi_gan_nhat: null, cho_den: null } } },
+    cai_dat: { ket_noi: [], bao_cao: null, bao_cao_dang_cho: null, nhat_ky: {}, bot_orca: null, loi: null },
+    ket_qua_yeu_cau: [],
+    dung_het: false, tam_dung: [], bot_orca: { tam_dung: false, luc: null },
+    ticket: [], may: [], may_tram: { cong: { dia_chi: null, chay: false }, ds: [] },
+    github: { dang_nhap: null, trang_ma: "https://github.com/login/device", ds: [], du_an: [] },
+    kenh: [], kenh_thay: [], khong_ro: [], nhom_cho: [], nhom_con_lai: 0, du_an: [],
+    bot: [{ ma: "listener", ten: "Listener", cho: 0, dang_lam: 0, tin_cho_gui: 0, tam_dung: false }],
+  });
+  return reply(404, { error: "not_found" });
+};
+"""
+TEAM_ONLY_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const v = check(); if (v) return v; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (v, what) => { if (!v) throw new Error(what); };
+  const $ = id => document.getElementById(id);
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  try {
+    await until(() => !$("team-dashboard").hidden && $("team-card-setup"), "auto opens agent-team");
+    expect(location.hash === "#agent-team", "redirects old hash to #agent-team: " + location.hash);
+    const visibleLinks = [...document.querySelectorAll("#view-nav a")].filter(a => !a.hidden && !a.closest("[hidden]"));
+    expect(visibleLinks.length === 1 && visibleLinks[0].id === "team-view-link", "only one menu item visible");
+    expect($("project-switcher").hidden, "project switcher hidden");
+    expect(document.querySelector(".sidebar-bot-pill").hidden, "legacy bot pill hidden");
+    const setupText = $("team-card-setup").textContent;
+    expect(!document.querySelector('[data-key="team-setup-models"]'), "no AI & Provider button in only mode");
+    expect(!setupText.includes("Mở AI & Provider"), "no link text to old AI & Provider page");
+    expect(setupText.includes("Admin của hệ cũ"), "explains model is picked in old Admin");
+    for (const oldHash of ["#batches", "#runs", "#costs", "#secrets/models", "#agent-reports"]) {
+      go(oldHash);
+      await new Promise(r => setTimeout(r, 40));
+      expect(!$("team-dashboard").hidden && location.hash === "#agent-team", "old hash stays on agent-team: " + oldHash);
+    }
+    const forbidden = requested.filter(p => p !== "/api/me" && p !== "/api/agent-team" && !p.startsWith("/api/agent-team/"));
+    expect(forbidden.length === 0, "must not call legacy APIs: " + forbidden.join(", "));
+    expect(document.documentElement.scrollWidth <= innerWidth, "fits at " + innerWidth);
+    document.title = "ONLY_PASS";
+  } catch (error) { document.title = "ONLY_FAIL " + error.message; }
+})();
+"""
 # One ticket on which GĐ2 asks the Owner. Everything the page reads is made up here.
 ANSWER_HTTP = r"""
 const sent = [];
@@ -1558,6 +1793,20 @@ class AdminStaticTests(unittest.TestCase):
         for viewport, mode in ((390, "on"), (1440, "on"), (1440, "none")):
             with self.subTest(viewport=viewport, mode=mode):
                 self.assertEqual(self.headless_title(viewport, f'const MODE = "{mode}";' + TEAM_HTTP, TEAM_FLOW, "agent-team" if mode == "none" else "batches"), "TEAM_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_admin_setup_cards_dialogs_and_360px_in_browser(self):
+        for viewport, mode in ((360, "setup"), (1440, "setup"), (360, "fresh"), (360, "complete")):
+            with self.subTest(viewport=viewport, mode=mode):
+                self.assertEqual(self.headless_title(viewport, f'const MODE = "{mode}";' + TEAM_SETUP_HTTP, TEAM_SETUP_FLOW, "batches"), "SETUP_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_agent_team_only_mode_in_browser(self):
+        for viewport in (360, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, TEAM_ONLY_HTTP, TEAM_ONLY_FLOW, "batches"), "ONLY_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

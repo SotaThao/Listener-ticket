@@ -37,6 +37,17 @@ async function listening(t, sort, more = {}) {
   return { ...s, issues, sent, connection, says, async round() { await receive(s.ctx, 'tg', connection); await sortMessages(s.ctx); await makeTickets(s.ctx) } }
 }
 
+async function ready(t, quota) {
+  const s = await setup(t), { id } = s.add(), { team } = s
+  team.event('ba', id, 'ro-viec', CLEAR, team.claim('ba', 'ba').key)
+  team.event('dev', id, 'de-xuat', { main: s.main, ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
+  team.event('owner', id, 'duyet')
+  const file = join(s.root, 'quota.json')
+  s.ctx.quota = { codex: file }
+  if (quota) writeFileSync(file, json({ v: 1, accounts: { a: { state: 'ok', at: Date.now() / 1000, windows: [[10080, 20, null], [300, quota, 1900000000]] } } }))
+  return { ...s, id, take: () => team.claim('dieu-phoi', 'dp'), state: () => team.get(id).trang_thai }
+}
+
 describe('intake', { concurrency: 4 }, () => {
 test('every JSON example in the role guides runs through the queue, from the first messages to the reply', async t => {
   const examples = (role, count = 1) => {
@@ -972,17 +983,6 @@ test('BA: clear, a question for the customer, a question for the Owner', async t
 })
 
 /** A ticket that waits for a machine. */
-async function ready(t, quota) {
-  const s = await setup(t), { id } = s.add(), { team } = s
-  team.event('ba', id, 'ro-viec', CLEAR, team.claim('ba', 'ba').key)
-  team.event('dev', id, 'de-xuat', { main: s.main, ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
-  team.event('owner', id, 'duyet')
-  const file = join(s.root, 'quota.json')
-  s.ctx.quota = { codex: file }
-  if (quota) writeFileSync(file, json({ v: 1, accounts: { a: { state: 'ok', at: Date.now() / 1000, windows: [[10080, 20, null], [300, quota, 1900000000]] } } }))
-  return { ...s, id, take: () => team.claim('dieu-phoi', 'dp'), state: () => team.get(id).trang_thai }
-}
-
 test('a ready ticket goes to a free machine that stays; without one it waits', async t => {
   const s = await ready(t), now = Date.now()
   const waits = async () => { await assert.rejects(assign(s.ctx, s.take()), error => error.again); assert.equal(s.state(), 'san-sang') }
@@ -1037,36 +1037,6 @@ test('quota: the fullest window, and "not known" when it is old, unreadable or o
   assert.equal(quotaOf('claude:claude-opus-5-6', { vendors: file + 'x' }, now), null)
 })
 
-test('a silent machine loses its ticket to another one, but not when all are silent', async t => {
-  const s = await ready(t)
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  s.team.beat('A')
-  s.team.event('dieu-phoi', s.id, 'giao-may', { may: 'A', model: 'm@high' }, s.take().key)
-  t.mock.timers.tick(120000)
-  lookAtMachines(s.ctx)
-  assert.equal(s.state(), 'dang-lam')
-  s.team.beat('B')
-  lookAtMachines(s.ctx)
-  assert.equal(s.state(), 'dang-chuyen')
-  const ticket = await assign(s.ctx, s.take())
-  assert.deepEqual([ticket.may, ticket.model, ticket.chuyen], ['B', 'm@high', 1])
-  lookAtMachines(s.ctx)
-  assert.equal(s.state(), 'dang-lam')
-  assert.ok(s.told().some(([kind, text]) => kind === 'mat-may' && text === 'A mất kết nối.'))
-})
-
-test('a lost machine that is back for good may get its ticket again when there is no other', async t => {
-  const s = await ready(t)
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  s.team.beat('A')
-  s.team.event('dieu-phoi', s.id, 'giao-may', { may: 'A', model: 'm@high' }, s.take().key)
-  t.mock.timers.tick(250000)
-  s.team.event('dieu-phoi', s.id, 'mat-may', { ly_do: 'A mất kết nối.' })
-  for (let i = 0; i <= 13; i++) { if (i) t.mock.timers.tick(50000); s.team.beat('A') }
-  assert.equal((await assign(s.ctx, s.take())).may, 'A')
-  assert.match(s.team.history(s.id).at(-1).du_lieu.ly_do, /đã kết nối lại/)
-})
-
 test('the Owner gets every message until there is a receipt', async t => {
   const s = await ready(t)
   await assert.rejects(report(s.ctx, 'dp', async () => { throw new Error('mất mạng') }), error => error.again)
@@ -1098,5 +1068,38 @@ test('the program starts with real settings and keeps running', async t => {
   const results = await Promise.all([['ba'], ['qa'], ['giao'], ['dieu-phoi'], ['listener'], ['dev'], ['dev', 'A']].map(args => run(file, ...args)))
   for (const { killed, err } of results) assert.deepEqual([killed, err], [true, ''])
   assert.ok(s.team.machines()[0].noi)
+})
+})
+
+// The clock belongs to the whole process, so these two never run beside another test.
+describe('intake with a clock of its own', () => {
+test('a silent machine loses its ticket to another one, but not when all are silent', async t => {
+  const s = await ready(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  s.team.beat('A')
+  s.team.event('dieu-phoi', s.id, 'giao-may', { may: 'A', model: 'm@high' }, s.take().key)
+  t.mock.timers.tick(120000)
+  lookAtMachines(s.ctx)
+  assert.equal(s.state(), 'dang-lam')
+  s.team.beat('B')
+  lookAtMachines(s.ctx)
+  assert.equal(s.state(), 'dang-chuyen')
+  const ticket = await assign(s.ctx, s.take())
+  assert.deepEqual([ticket.may, ticket.model, ticket.chuyen], ['B', 'm@high', 1])
+  lookAtMachines(s.ctx)
+  assert.equal(s.state(), 'dang-lam')
+  assert.ok(s.told().some(([kind, text]) => kind === 'mat-may' && text === 'A mất kết nối.'))
+})
+
+test('a lost machine that is back for good may get its ticket again when there is no other', async t => {
+  const s = await ready(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  s.team.beat('A')
+  s.team.event('dieu-phoi', s.id, 'giao-may', { may: 'A', model: 'm@high' }, s.take().key)
+  t.mock.timers.tick(250000)
+  s.team.event('dieu-phoi', s.id, 'mat-may', { ly_do: 'A mất kết nối.' })
+  for (let i = 0; i <= 13; i++) { if (i) t.mock.timers.tick(50000); s.team.beat('A') }
+  assert.equal((await assign(s.ctx, s.take())).may, 'A')
+  assert.match(s.team.history(s.id).at(-1).du_lieu.ly_do, /đã kết nối lại/)
 })
 })

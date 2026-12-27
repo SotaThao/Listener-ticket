@@ -6578,6 +6578,9 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
 .team-messages label + label { border-top: 1px solid var(--border); }
 .team-messages input { flex-shrink: 0; }
 .team-messages .team-name { min-width: 0; overflow-wrap: anywhere; }
+.team-setup-compact > summary, .team-tech > summary { cursor: pointer; font-weight: 600; padding-block: var(--sp-1); }
+.team-tech > * + * { margin-block-start: var(--sp-3); }
+.team-tech { padding-block-start: var(--sp-2); border-top: 1px solid var(--border); }
 @media (max-width: 900px) {
   #team-dashboard { display: flex; flex-direction: column; height: auto; overflow: visible; }
   #team-back { display: inline-flex; }
