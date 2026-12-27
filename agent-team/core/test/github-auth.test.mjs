@@ -1,7 +1,7 @@
 // GitHub account connections (#135 part 2): fake gh CLI + fake localhost GitHub API. Never touches real GitHub or host gh config.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -10,12 +10,14 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { context } from '../../bots/context.mjs'
 import { checkGitHub, withoutGitHub } from '../../bots/coordinator.mjs'
+import { botDesk, command } from '../../bots/orca-bot.mjs'
+import { github } from '../../bots/release.mjs'
 import { turn } from '../../bots/run.mjs'
 import { tokenOf } from '../../bots/tg-triage.mjs'
 import { addProject, CLEAR, place, PLAN, setup } from '../../bots/test/support.mjs'
 import { desk as makeDesk } from '../../machines/gate.mjs'
 import { openMachines } from '../../machines/registry.mjs'
-import { checkAccount, DEVICE_URL, extractDeviceCode, githubView, loadAccounts, readLogin, removeAccount, REVOKE_OAUTH_URL, REVOKE_TOKEN_URL, saveToken, startLogin, verifyToken } from '../github-auth.mjs'
+import { checkAccount, DEVICE_URL, extractDeviceCode, finishOAuthStage, githubView, loadAccounts, readLogin, removeAccount, REVOKE_OAUTH_URL, REVOKE_TOKEN_URL, saveToken, startLogin, verifyToken } from '../github-auth.mjs'
 import { openTeam } from '../team.mjs'
 
 const OWNER = fileURLToPath(new URL('../owner.mjs', import.meta.url))
@@ -244,12 +246,14 @@ test('clear Vietnamese messages for missing gh, expired code, refused, cancelled
   const ghCfg = join(f.root, 'gh-err.json')
   writeFileSync(ghCfg, JSON.stringify({ stderr: '! First copy your one-time code: EF56-GH78\nerror: access_denied by user\n', exitCode: 1 }))
   const refused = await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: f.fakeGh, FAKE_GH_CFG: ghCfg })
-  assert.equal(refused.json.ok, false)
-  assert.match(refused.json.message, /từ chối xác nhận/)
+  // The page may ask between the code and the refusal. Then it shows the code first and the refusal the next time it looks.
+  if (refused.json.ok) assert.equal(refused.json.ket_qua.ma, 'EF56-GH78')
+  else assert.match(refused.json.message, /từ chối xác nhận/)
+  assert.match((await until(() => { const seen = readLogin(f.home); return seen.trang_thai === 'loi' && seen }, 'refused')).loi, /từ chối xác nhận/)
 
   // 3. Expired code (helper exits by itself)
   writeFileSync(ghCfg, JSON.stringify({ stderr: '! First copy your one-time code: JK12-LM34\n', sleepMs: 10000 }))
-  const expiring = await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: f.fakeGh, FAKE_GH_CFG: ghCfg, AGENT_TEAM_GH_LOGIN_MS: '1000' })
+  const expiring = await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: f.fakeGh, FAKE_GH_CFG: ghCfg, AGENT_TEAM_GH_LOGIN_MS: '3000' })
   assert.equal(expiring.json.ok, true)
   const expired = await until(() => {
     const st = readLogin(f.home)
@@ -568,4 +572,150 @@ test('GitHub limiting the number of calls is not a broken key', async t => {
     assert.match(checked.loi, /giới hạn số lần gọi/)
     assert.equal(githubView(f.home).du_an[0].trang_thai, 'ok')
   }
+})
+
+const USER = login => ({ status: 200, headers: { 'x-oauth-scopes': 'repo' }, body: { login } })
+const REPO = (id, full_name, push = true) => ({ status: 200, body: { id, full_name, private: true, archived: false, permissions: { push } } })
+/** A ticket that is approved and waits for a machine. */
+function ready(s, du_an, so, toan_bo = false) {
+  const { id } = s.team.create('owner', { du_an, so, tieu_de: 'Việc', noi_dung: 'Việc', toan_bo })
+  s.team.event('ba', id, 'ro-viec', CLEAR, s.team.claim('ba', 'ba').key)
+  s.team.event('dev', id, 'de-xuat', { main: s.main, nguyen_nhan: 'a', cach_sua: 'b', tep: [`src/${so}.tsx`], ke_hoach: PLAN }, s.team.claim('dev', 'dev').key)
+  s.team.event('owner', id, 'duyet')
+  return id
+}
+
+test('an account that loses one of its projects is broken there: the Owner hears it once and only those tickets wait', async t => {
+  for (const lost of [{ status: 404 }, { status: 403 }, REPO(1, 'To-Chuc/demo', false)]) for (const alone of [false, true]) {
+    const s = await setup(t), t0 = 1_700_000_000_000
+    if (!alone) addProject(s.ctx.home, 'kho', { ma_repo: 2, repo: 'To-Chuc/kho' })
+    let demo = REPO(1, 'To-Chuc/demo')
+    const api = await fakeApi(t, req => req.url === '/user' ? USER('alice') : req.url === '/repos/To-Chuc/demo' ? demo : req.url === '/repos/To-Chuc/kho' ? REPO(2, 'To-Chuc/kho') : { status: 404 })
+    const look = now => checkGitHub(s.ctx, { now, api: api.url }), state = () => githubView(s.ctx.home).du_an.find(item => item.ma === 'demo').trang_thai
+    await saveToken(s.ctx.home, 'ghp_LosesOneProject123456', { api: api.url, now: t0 })
+    demo = lost
+    for (const late of [90_000_000, 90_000_000 + 599_000]) assert.equal((await look(t0 + late)).broken, 1)
+    assert.equal(state(), 'hong')
+    assert.deepEqual(s.told().map(([kind, text]) => [kind, /^github:demo: .*To-Chuc.demo/.test(text)]), [['kenh-loi', true]])
+    s.team.beat('M1'); s.team.beat('M2')
+    const waits = ready(s, 'demo', 70), goes = alone ? null : ready(s, 'kho', 71), go = () => turn(s.ctx, 'dieu-phoi', 'dp', { leave: withoutGitHub(s.ctx) })
+    await go(); await go()
+    assert.deepEqual([s.team.get(waits).trang_thai, goes && s.team.get(goes).trang_thai], ['san-sang', goes && 'dang-lam'])
+    demo = REPO(1, 'To-Chuc/demo')
+    assert.equal((await look(t0 + 90_600_000)).checked, 1, 'looked at again after ten minutes')
+    await go()
+    assert.deepEqual([state(), s.team.get(waits).trang_thai], ['ok', 'dang-lam'])
+  }
+})
+
+test('a check that ends after its account was removed or connected again changes nothing', async t => {
+  const f = makeHome(t), old = 'gho_OldKeyThatIsRefused12345', fresh = 'gho_FreshKeyThatWorks12345678', demo = { ma_repo: 101, repo: 'To-Chuc/demo' }
+  let hold = false, arrived, revoked = false
+  const waiting = []
+  const api = await fakeApi(t, (req, res) => {
+    const reply = revoked && req.headers.authorization.endsWith(old) ? { status: 401, headers: {}, body: {} } : req.url === '/user' ? USER('alice') : { headers: {}, ...REPO(101, 'To-Chuc/demo') }
+    if (!hold) return reply
+    hold = false
+    waiting.push(() => { res.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers }); res.end(JSON.stringify(reply.body)) })
+    arrived()
+  })
+  const during = async (id, act) => {
+    const asked = new Promise(done => { arrived = done })
+    hold = true
+    const check = checkAccount(f.home, id, { api: api.url })
+    await asked
+    await act()
+    waiting.pop()()
+    return check
+  }
+  const connect = async token => {
+    const stage = join(f.home, 'github', '.login-1111111111111111')
+    mkdirSync(stage, { recursive: true })
+    writeFileSync(join(stage, 'hosts.yml'), `github.com:\n    oauth_token: ${token}\n    user: alice\n`)
+    return finishOAuthStage(f.home, stage, { api: api.url })
+  }
+  const { id } = await saveToken(f.home, old, { api: api.url })
+  assert.equal((await during(id, () => removeAccount(f.home, id))).doi, true)
+  assert.deepEqual([existsSync(join(f.home, 'github', 'tk', id)), loadAccounts(f.home)], [false, []])
+
+  const { id: again } = await connect(old)
+  revoked = true
+  assert.equal((await during(again, () => connect(fresh))).doi, true)
+  assert.equal(loadAccounts(f.home)[0].trang_thai, 'ok')
+  assert.equal(tokenOf(null, demo, f.home), fresh)
+
+  // The computer stopped after the old key was put aside and before the new one was in its place.
+  const tk = join(f.home, 'github', 'tk', again), aside = join(f.home, 'github', '.login-cu-' + again)
+  renameSync(tk, aside)
+  assert.throws(() => tokenOf(null, demo, f.home), { code: 'route' })
+  await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: join(f.root, 'no-such-gh-bin') })
+  assert.deepEqual([tokenOf(null, demo, f.home), existsSync(aside)], [fresh, false])
+})
+
+test('the bot of Orca is not asked for a machine while GitHub of the project is broken, and cannot give one', async t => {
+  const s = await setup(t), mail = []
+  let revoked = false
+  const api = await fakeApi(t, req => revoked ? { status: 401 } : req.url === '/user' ? USER('alice') : req.url === '/repos/To-Chuc/demo' ? REPO(1, 'To-Chuc/demo') : { status: 404 })
+  const { id: account } = await saveToken(s.ctx.home, 'ghp_BotOrcaAndGitHub123456', { api: api.url }), id = ready(s, 'demo', 70, true)
+  s.team.beat('M1')
+  const desk = botDesk(s.ctx, { ten: 'bot', program: 'BOT', send: async () => { mail.push(1) } }), asked = () => command(s.ctx, ['xem', 'demo#70']).can_bot
+  const give = () => command(s.ctx, ['giao', 'demo#70', '--xem', String(command(s.ctx, ['xem', 'demo#70']).da_xem)])
+  await desk.tell()
+  assert.deepEqual([mail.length, asked(), s.team.botBusy(id)], [1, 'Chọn máy và giao việc.', true])
+  // Broken after it was asked: the request is taken back.
+  revoked = true
+  await checkAccount(s.ctx.home, account, { api: api.url })
+  await desk.tell()
+  assert.deepEqual([mail.length, asked(), s.team.botBusy(id)], [1, null, false])
+  assert.throws(give, { code: 'github' })
+  // An entry in the routes file still works.
+  const routes = join(s.root, 'routes-song.json')
+  writeFileSync(routes, JSON.stringify({ projects: [{ id: 1, repo: 'To-Chuc/demo', mode: 'live', token: 'x' }] }))
+  s.ctx.cfg.routes = routes
+  assert.equal(asked(), 'Chọn máy và giao việc.')
+  delete s.ctx.cfg.routes
+  revoked = false
+  await checkAccount(s.ctx.home, account, { api: api.url })
+  await desk.tell()
+  assert.equal(mail.length, 2, 'asked anew when it works')
+  assert.equal(give().trang_thai, 'Đang làm')
+})
+
+test('one broken key is one message, whoever finds it first, and the next key that breaks is told again', async t => {
+  const s = await setup(t, {}, { github: async () => ({ status: 'error', code: 'github_401' }) }), t0 = 1_700_000_000_000
+  let revoked = false
+  const api = await fakeApi(t, req => revoked ? { status: 401 } : req.url === '/user' ? USER('alice') : req.url === '/repos/To-Chuc/demo' ? REPO(1, 'To-Chuc/demo') : { status: 404 })
+  const { id } = await saveToken(s.ctx.home, 'ghp_FoundAtWork1234567890', { api: api.url, now: t0 }), ctx = s.ctx.of('demo')
+  const work = () => assert.rejects(github(ctx, { op: 'landing' }), /401/), look = now => checkGitHub(s.ctx, { now, api: api.url }), told = () => s.told().map(([kind]) => kind)
+  await look(t0 + 1000)
+  revoked = true
+  await work()
+  assert.equal((await look(t0 + 599_000)).checked, 0)
+  assert.equal((await look(t0 + 600_000)).checked, 1, 'a key that was refused at work does not wait for the next day')
+  assert.equal(githubView(s.ctx.home).du_an[0].trang_thai, 'hong')
+  await work()
+  assert.deepEqual(told(), ['kenh-loi'])
+  revoked = false
+  assert.equal((await checkAccount(s.ctx.home, id, { api: api.url, now: t0 + 700_000 })).trang_thai, 'ok')
+  await look(t0 + 700_001)
+  await work()
+  assert.deepEqual(told(), ['kenh-loi'])
+})
+
+test('one check has one limit for all its questions, and asks for several projects at once', async t => {
+  const projects = Array.from({ length: 8 }, (_, i) => ({ ma: 'p' + i, ma_repo: i + 1, repo: 'To-Chuc/p' + i })), token = 'ghp_ManyProjects1234567890'
+  let now = 0, most = 0, stuck = false
+  const api = await fakeApi(t, (req, res) => {
+    if (req.url === '/user') return USER('alice')
+    if (stuck && req.url.endsWith('p7')) return
+    most = Math.max(most, ++now)
+    const i = Number(req.url.at(-1))
+    setTimeout(() => { now--; res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(REPO(i + 1, 'To-Chuc/p' + i).body)) }, 30)
+  })
+  const all = await verifyToken(token, projects, { api: api.url })
+  assert.deepEqual([all.du_an_ghi, most > 1 && most <= 4], [projects.map(project => project.ma), true])
+  stuck = true
+  const start = Date.now(), late = await verifyToken(token, projects, { api: api.url, ms: 500 })
+  assert.equal(late.mang, true)
+  assert.ok(Date.now() - start < 5000)
 })

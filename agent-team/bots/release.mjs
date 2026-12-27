@@ -36,7 +36,7 @@ function guardFor({ home, team, project }, request, ticket) {
 /** Asks GitHub. No answer is not a failure of the ticket: the same request can be made again later. */
 export async function github(ctx, request, ticket) {
   const token = ctx.token(), guard = guardFor(ctx, request, ticket)
-  const answer = await ctx.deps.github({ ...request, project: ctx.project.github, guard }, token), name = 'github ' + ctx.project.ma
+  const answer = await ctx.deps.github({ ...request, project: ctx.project.github, guard }, token), name = 'github:' + ctx.project.ma
   if (answer.status === 'stale') throw stale()
   const key = JSON.stringify([ctx.home, ctx.project.ma, request.op, request.source ?? request.number, request.pr])
   if (answer.status === 'error' && answer.code === 'github_422') {

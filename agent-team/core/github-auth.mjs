@@ -14,6 +14,7 @@ export const REVOKE_OAUTH_URL = 'https://github.com/settings/applications'
 export const REVOKE_TOKEN_URL = 'https://github.com/settings/tokens'
 export const DAY_MS = 86400000
 const LOGIN_MS = 15 * 60 * 1000
+const CHECK_MS = 12000 // for all questions of one check together: Admin waits 20 seconds for its answer
 const LOGIN_HELPER = fileURLToPath(new URL('./github-login.mjs', import.meta.url))
 // `_` is in the names of accounts that a company manages.
 const LOGIN_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}$/
@@ -234,8 +235,8 @@ export function cleanGhEnv(extra = {}) {
   return { ...env, NO_COLOR: '1', BROWSER: '', ...extra }
 }
 
-/** Read-only GitHub API probe: GET /user and GET /repos/{repo}. Never writes to GitHub. */
-export async function verifyToken(token, projects, { api, loai = 'pat', now = Date.now(), fetchImpl = globalThis.fetch } = {}) {
+/** Read-only GitHub API probe: GET /user and GET /repos/{repo}. Never writes to GitHub. No answer within `ms` is a network fault. */
+export async function verifyToken(token, projects, { api, loai = 'pat', now = Date.now(), fetchImpl = globalThis.fetch, ms = CHECK_MS } = {}) {
   const base = apiBase(api)
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -243,11 +244,10 @@ export async function verifyToken(token, projects, { api, loai = 'pat', now = Da
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
   }
+  const signal = AbortSignal.timeout(ms)
   const get = async path => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 15000)
     try {
-      const response = await fetchImpl(base + path, { method: 'GET', headers, redirect: 'manual', signal: controller.signal })
+      const response = await fetchImpl(base + path, { method: 'GET', headers, redirect: 'manual', signal })
       let body = null
       const text = await response.text()
       if (text) {
@@ -256,8 +256,6 @@ export async function verifyToken(token, projects, { api, loai = 'pat', now = Da
       return { status: response.status, headers: response.headers, body }
     } catch {
       return { network: true }
-    } finally {
-      clearTimeout(timer)
     }
   }
 
@@ -285,8 +283,10 @@ export async function verifyToken(token, projects, { api, loai = 'pat', now = Da
 
   const du_an = {}
   let writable = 0, anyMoved = null
-  for (const project of projects) {
-    const reply = await get(`/repos/${project.repo}`)
+  const replies = [], next = projects.entries()
+  await Promise.all(Array.from({ length: 4 }, async () => { for (const [i, project] of next) replies[i] = await get(`/repos/${project.repo}`) }))
+  for (const [i, project] of projects.entries()) {
+    const reply = replies[i]
     if (later(reply)) return later(reply)
     if (reply.status === 401) {
       return { mang: false, tai_khoan: login, trang_thai: 'hong', loi: 'Khóa đã hết hạn hoặc bị thu hồi.', kiem_luc: now, du_an: {} }
@@ -353,6 +353,19 @@ export async function verifyToken(token, projects, { api, loai = 'pat', now = Da
   }
 }
 
+/** What the account serves after a check. A project it could write to and no longer can is broken, not "never connected":
+ *  the Owner has to hear of it and its tickets have to wait. */
+function served(before, checked, now) {
+  const found = { ...checked.du_an }
+  for (const [ma, prev] of Object.entries(before || {})) {
+    if (!['ok', 'hong'].includes(prev.trang_thai)) continue
+    // No answer for any project: the whole key is refused.
+    if (!Object.keys(checked.du_an).length && checked.trang_thai === 'hong') found[ma] = { ...prev, trang_thai: 'hong', loi: checked.loi, kiem_luc: now }
+    else if (found[ma]?.trang_thai === 'khong-quyen') found[ma] = { ...found[ma], trang_thai: 'hong' }
+  }
+  return found
+}
+
 /** Save a pasted fine-grained (or personal) token after verifying it against GitHub. */
 export async function saveToken(home, rawToken, { api, now = Date.now(), fetchImpl } = {}) {
   const token = typeof rawToken === 'string' ? rawToken.trim() : ''
@@ -386,6 +399,7 @@ export async function saveToken(home, rawToken, { api, now = Date.now(), fetchIm
   return { id, loai: 'pat', ten: checked.tai_khoan, du_an_ghi: checked.du_an_ghi, ghi_chu: checked.ghi_chu }
 }
 
+const ASIDE = '.login-cu-'
 /** Finalize a completed gh OAuth login by verifying the staged config dir and moving it into place. */
 /** `wanted`: asked again after GitHub has answered, because the Owner can cancel meanwhile. */
 export async function finishOAuthStage(home, stageDir, { api, now = Date.now(), fetchImpl, wanted = () => true } = {}) {
@@ -421,12 +435,13 @@ export async function finishOAuthStage(home, stageDir, { api, now = Date.now(), 
     trang_thai: 'ok',
     loi: null,
     ghi_chu: checked.ghi_chu,
-    du_an: checked.du_an,
+    du_an: served(old?.du_an, checked, now),
   }
   writeJsonAtomic(base, join(stageDir, 'meta.json'), meta)
   tightenTree(stageDir)
   // The key in use is only put aside until the new one is in its place.
-  const aside = join(base, `.login-cu-${randomBytes(4).toString('hex')}`), had = existsSync(target)
+  const aside = join(base, ASIDE + id), had = existsSync(target)
+  rmSync(aside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   if (had) renameSync(target, aside)
   try { renameSync(stageDir, target) } catch (error) {
     if (had) renameSync(aside, target)
@@ -437,7 +452,8 @@ export async function finishOAuthStage(home, stageDir, { api, now = Date.now(), 
   return { ok: true, id, ten: checked.tai_khoan, du_an_ghi: checked.du_an_ghi, ghi_chu: checked.ghi_chu }
 }
 
-/** Check one connected account. A network fault leaves the stored state intact. */
+/** Check one connected account. A network fault leaves the stored state intact. `doi`: it was removed or connected again while GitHub
+ *  answered, so the answer is about a key that is no longer here and nothing is stored. */
 export async function checkAccount(home, id, { api, now = Date.now(), fetchImpl } = {}) {
   if (!validAccountId(id)) throw new Refused('data', 'Tài khoản GitHub không hợp lệ.')
   const { base, tk } = ensureGithubDirs(home)
@@ -446,24 +462,19 @@ export async function checkAccount(home, id, { api, now = Date.now(), fetchImpl 
   const meta = readMeta(base, dir)
   if (!meta) throw new Refused('data', 'Không tìm thấy tài khoản GitHub này.')
   const token = readAccountToken(home, id)
+  const store = next => {
+    if (readAccountToken(home, id) !== token || !readMeta(base, dir)) return false
+    writeJsonAtomic(base, join(dir, 'meta.json'), next)
+    return true
+  }
   if (!token) {
     const broken = { ...meta, kiem_luc: now, trang_thai: 'hong', loi: 'Không đọc được tệp khóa trên máy chủ.' }
-    writeJsonAtomic(base, join(dir, 'meta.json'), broken)
+    if (!store(broken)) return { mang: false, doi: true, id, ten: meta.ten }
     return { mang: false, id, ten: meta.ten, trang_thai: 'hong', loi: broken.loi, du_an_ghi: [], du_an: broken.du_an }
   }
   const projects = validKnownProjects(home)
   const checked = await verifyToken(token, projects, { api, loai: meta.loai, now, fetchImpl })
   if (checked.mang) return { mang: true, id, ten: meta.ten, loi: checked.loi }
-  // When the whole account token is revoked (401/403), mark only projects this account previously served as broken.
-  let nextProjects = checked.du_an
-  if (checked.trang_thai === 'hong' && Object.keys(checked.du_an).length === 0) {
-    nextProjects = {}
-    for (const [ma, prev] of Object.entries(meta.du_an || {})) {
-      if (prev.trang_thai === 'ok' || prev.trang_thai === 'hong') {
-        nextProjects[ma] = { ...prev, trang_thai: 'hong', loi: checked.loi, kiem_luc: now }
-      }
-    }
-  }
   const next = {
     ...meta,
     ten: checked.tai_khoan || meta.ten,
@@ -471,9 +482,9 @@ export async function checkAccount(home, id, { api, now = Date.now(), fetchImpl 
     trang_thai: checked.trang_thai,
     loi: checked.loi,
     ghi_chu: checked.ghi_chu ?? null,
-    du_an: nextProjects,
+    du_an: served(meta.du_an, checked, now),
   }
-  writeJsonAtomic(base, join(dir, 'meta.json'), next)
+  if (!store(next)) return { mang: false, doi: true, id, ten: meta.ten }
   return { mang: false, id, ten: next.ten, trang_thai: next.trang_thai, loi: next.loi, ghi_chu: next.ghi_chu, du_an_ghi: checked.du_an_ghi || [], du_an: next.du_an }
 }
 
@@ -573,10 +584,15 @@ export function readLogin(home, now = Date.now()) {
 
 /** Start a detached gh OAuth login helper and briefly wait for the one-time code or an immediate error. */
 export async function startLogin(home, { now = Date.now(), waitMs = 4000 } = {}) {
-  const { base } = ensureGithubDirs(home)
+  const { base, tk } = ensureGithubDirs(home)
   const current = readLogin(home, now)
   if (current && (current.trang_thai === 'khoi-tao' || current.trang_thai === 'cho')) {
     throw new Refused('busy', 'Đang có một phiên kết nối GitHub chờ xác nhận. Hoàn tất hoặc hủy phiên hiện tại trước.')
+  }
+  // The computer stopped while a new key was being put in place: the one that was put aside is still the only one.
+  for (const name of readdirSync(base)) {
+    const id = name.startsWith(ASIDE) && name.slice(ASIDE.length)
+    if (id && validAccountId(id) && !existsSync(join(tk, id))) renameSync(join(base, name), join(tk, id))
   }
   // What a helper that was killed has left can hold a key.
   for (const name of readdirSync(base)) if (/^\.(?:login|huy)-[\w-]+$/.test(name)) rmSync(join(base, name), { recursive: true, force: true })

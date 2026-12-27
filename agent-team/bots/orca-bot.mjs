@@ -12,7 +12,7 @@ import { orca } from '../machines/orca-cli.mjs'
 import { openMachines } from '../machines/registry.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { refreshHandoff } from './context.mjs'
-import { workOf } from './coordinator.mjs'
+import { withoutGitHub, workOf } from './coordinator.mjs'
 import { decidedBy, displayLine } from './handoff.mjs'
 
 const NEEDS = { duyet: 'Duyệt đề xuất của DEV, hoặc trả lại kèm lý do.', 'tra-loi': 'Trả lời câu hỏi của bot trong nhóm.', 'giao-may': 'Chọn máy và giao việc.' }
@@ -29,7 +29,9 @@ const machinesOf = ctx => {
   return ctx.team.machines().map(machine => ({ ten: machine.ten, ranh: free.has(machine.ten), ket_noi: machine.noi, dang_lam: machine.dang_lam === null ? null : `${machine.du_an}#${machine.dang_lam}`, tai_khoan: known.get(machine.ten) ?? [] }))
 }
 const line = (ctx, ticket) => ({ ticket: `${ticket.du_an}#${ticket.so}`, tieu_de: displayLine(ticket.tieu_de), trang_thai: ticket.ten_trang_thai, uu_tien: ticket.uu_tien, uy_quyen: LEVEL[ticket.uy_quyen] || 'chưa', may: ticket.may,
-  can_bot: NEEDS[ctx.team.botTurn(ticket.id)] || null })
+  can_bot: NEEDS[ctx.team.botTurn(ticket.id, free(ctx, ticket))] || null })
+/** Without GitHub nobody can work on it, so no machine is free for it. */
+const free = (ctx, ticket, broken = withoutGitHub(ctx)) => broken(ticket) ? false : undefined
 
 function find(ctx, name) {
   const [, du_an, so] = /^([\w-]+)#(\d+)$/.exec(name || '') || []
@@ -71,7 +73,7 @@ export function command(ctx, given) {
   const wanted = rest[0] ? find(ctx, rest[0]) : null
   ctx.team.botHere(name === 'xem' ? wanted?.id : undefined)
   if (name === 'xem') {
-    if (wanted) ctx.team.botUnable(wanted.id) // it sees that there is nothing to do and goes away
+    if (wanted) ctx.team.botUnable(wanted.id, free(ctx, wanted)) // it sees that there is nothing to do and goes away
     return show(ctx, rest[0])
   }
   const ticket = wanted ?? find(ctx), { id } = ticket, lenh = values.lenh === undefined ? {} : { lenh: values.lenh }, history = ctx.team.history(id)
@@ -79,6 +81,7 @@ export function command(ctx, given) {
   if (!/^\d+$/.test(values.xem || '')) throw new Refused('data', 'Thiếu --xem. Chạy "xem" cho ticket này, đọc, rồi ghi số da_xem của nó.')
   const seen = Number(values.xem), say = (event, data = {}) => [['bot-orca', id, event, { ...data, ...lenh }, undefined, seen]]
   const give = (may, from) => { const { model, main } = workOf(ctx, from, history); return { may, model: modelGiven(values.model) || model, main, ...(from.trang_thai === 'san-sang' ? {} : { ly_do: values['ly-do'] || 'Bot Orca chuyển máy.' }) } }
+  if (['giao', 'chuyen'].includes(name) && free(ctx, ticket) === false) throw new Refused('github', 'Kết nối GitHub của dự án này đang hỏng nên chưa máy nào làm được. Ticket chờ trong hàng đến khi Owner kết nối lại trong Admin.')
   const list = {
     duyet: () => say('duyet'),
     'tra-lai': () => say('tra-lai', { ly_do: values['ly-do'] }),
@@ -115,11 +118,12 @@ export function botDesk(ctx, { ten, program, send = orca }) {
     leave: (ticket, now) => team.botTurn(ticket.id) === 'giao-may' && team.botWait(ticket.id, now),
     async tell(now) {
       let reached = true
+      const broken = withoutGitHub(ctx)
       for (const ticket of team.list()) {
         if (ticket.uy_quyen !== FULL || STATES[ticket.trang_thai].het) continue
-        const request = team.botRequest(ticket.id, undefined, true)
+        const there = free(ctx, ticket, broken), request = team.botRequest(ticket.id, there, true)
         if (!request) {
-          team.botUnable(ticket.id)
+          team.botUnable(ticket.id, there)
           continue
         }
         const name = `${ticket.du_an}#${ticket.so}`, { wants, number, name: label, delivered } = request

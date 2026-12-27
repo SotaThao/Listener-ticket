@@ -67,6 +67,7 @@ const GITHUB_ACTIONS = {
   'gh-kiem': async (team, { id }) => {
     const checked = await checkAccount(dirname(file), id)
     if (checked.mang) throw new Refused('network', checked.loi)
+    if (checked.doi) throw new Refused('behind', 'Tài khoản vừa được gỡ hoặc kết nối lại. Tải lại trang để xem bản mới.')
     if (checked.trang_thai === 'ok') {
       team.connectionWorks('github:' + checked.id)
       for (const ma of checked.du_an_ghi || []) team.connectionWorks('github:' + ma)

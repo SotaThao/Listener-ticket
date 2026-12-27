@@ -73,7 +73,7 @@ test('trouble with one project does not hold up another', async t => {
   }
   await assert.rejects(makeTickets(s.ctx), refused(/"mat"/))
   assert.deepEqual(s.team.list().map(ticket => [ticket.du_an, ticket.so]), [['demo', 50]])
-  assert.match(s.told()[0][1], /^github kho: 401/)
+  assert.match(s.told()[0][1], /^github:kho: 401/)
   // A ticket whose project is gone goes to the Owner like any other failure.
   const { id } = s.team.create('owner', { du_an: 'mat', so: 1, tieu_de: 'x', noi_dung: 'x' }), failures = new Map()
   const first = s.team.claim('ba', 'khac') // the one of demo is somebody else's

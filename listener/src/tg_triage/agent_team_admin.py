@@ -29,7 +29,7 @@ class AgentTeam:
 
     def ask(self, **request):
         env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "NODE_NO_WARNINGS": "1"}
-        env.update({key: os.environ[key] for key in ("AGENT_TEAM_GH", "AGENT_TEAM_GITHUB_API", "AGENT_TEAM_GH_LOGIN_MS") if key in os.environ})
+        env.update({key: os.environ[key] for key in ("HOME", "AGENT_TEAM_GH", "AGENT_TEAM_GITHUB_API", "AGENT_TEAM_GH_LOGIN_MS") if key in os.environ})
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]
             # SQLite may need temporary files to sort a large queue.

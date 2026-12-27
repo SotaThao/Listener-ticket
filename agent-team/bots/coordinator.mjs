@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { lastMachine, MOVES } from '../core/flow.mjs'
 import { brokenProjects, checkAccount, DAY_MS, githubView, loadAccounts } from '../core/github-auth.mjs'
 import { DECIDED, heading } from '../core/owner-mail.mjs'
+import { readProject } from '../core/projects.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { modelFor, sender } from './context.mjs'
 import { quotaOf } from './quota.mjs'
@@ -19,24 +20,29 @@ function routeHasToken(routesFile, project) {
 }
 
 const AGAIN = 600000
+const good = new Map() // when each project was last found to work: only a new look says that a connection works again
 /** Look at the connected GitHub accounts once a day, and at a broken one every ten minutes. A network fault is not a broken key.
- *  The Owner hears once when a connection breaks, and again only after it has worked. */
+ *  The Owner hears once when a connection breaks, and again only after it has worked. A key GitHub has refused at work (401) counts as broken. */
 export async function checkGitHub(ctx, { now = Date.now(), api, fetchImpl } = {}) {
   let accounts
   try { accounts = loadAccounts(ctx.home) } catch { return { checked: 0, broken: 0 } }
   if (!accounts.length) return { checked: 0, broken: 0 }
   let checked = 0, mang = false
   for (const account of accounts) {
-    const broken = account.trang_thai === 'hong' || Object.values(account.du_an || {}).some(entry => entry.trang_thai === 'hong')
+    const broken = account.trang_thai === 'hong' || Object.entries(account.du_an || {}).some(([ma, entry]) => entry.trang_thai === 'hong' || entry.trang_thai === 'ok' && ctx.team.connectionError('github:' + ma)?.startsWith('401'))
     if (now - (account.kiem_luc || 0) < (broken ? AGAIN : DAY_MS)) continue
-    if ((await checkAccount(ctx.home, account.id, { now, api, fetchImpl })).mang) mang = true
-    else checked++
+    const found = await checkAccount(ctx.home, account.id, { now, api, fetchImpl })
+    if (found.mang) mang = true
+    else if (!found.doi) checked++
   }
   const view = githubView(ctx.home, now), told = new Set()
   let broken = 0
   for (const item of view.du_an) {
-    if (item.trang_thai === 'ok') ctx.team.connectionWorks('github:' + item.ma)
-    else if (item.trang_thai === 'hong' && item.repo) {
+    const key = JSON.stringify([ctx.home, item.ma])
+    if (item.trang_thai === 'ok') {
+      if (good.get(key) !== item.kiem_luc) ctx.team.connectionWorks('github:' + item.ma)
+      good.set(key, item.kiem_luc)
+    } else if (item.trang_thai === 'hong' && item.repo) {
       broken++
       told.add(item.id_nguoi)
       ctx.team.connectionFailed('github:' + item.ma, `${item.ten} (${item.repo}): ${item.loi}`)
@@ -58,7 +64,7 @@ export function withoutGitHub(ctx) {
   return ticket => {
     broken ??= brokenProjects(ctx.home)
     if (!broken.has(ticket.du_an)) return false
-    try { return !routeHasToken(ctx.cfg?.routes, ctx.of(ticket.du_an).project) } catch { return true }
+    try { return !routeHasToken(ctx.cfg?.routes, readProject(ctx.home, ticket.du_an)) } catch { return true }
   }
 }
 

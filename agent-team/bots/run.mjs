@@ -83,7 +83,7 @@ async function main() {
   const settings = JSON.parse(readFileSync(file, 'utf8')), team = openTeam(join(settings.home, 'team.sqlite'))
   if (bot === 'cong-may') { const gate = await runGate({ settings: file, given: settings, team }); console.log(`[cong-may] ${gate.address.url}`); for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { gate.close(); process.exit(0) }); return }
   if (bot === 'bot') {
-    try { console.log(JSON.stringify(command({ home: settings.home, team, models: settings.models }, process.argv.slice(4)), null, 2)) } catch (error) {
+    try { console.log(JSON.stringify(command({ home: settings.home, team, models: settings.models, cfg: { routes: settings.routes } }, process.argv.slice(4)), null, 2)) } catch (error) {
       console.error(error instanceof Refused ? error.message : error.stack)
       process.exitCode = 1
     } finally { team.close() }
@@ -119,7 +119,7 @@ async function main() {
   } else if (bot === 'dieu-phoi') {
     const { ten } = settings.bot_orca || {}, desk = ten && botDesk(ctx, { ten, program: `node "${fileURLToPath(import.meta.url)}" "${resolve(file)}" bot` })
     const to = settings.bao_cao, connection = to && connect(settings)[to.ket_noi]
-    await Promise.all([loop(() => { const broken = withoutGitHub(ctx); return turn(ctx, bot, name, { failures, leave: ticket => Boolean(desk?.leave(ticket)) || broken(ticket) }) }), loop(async () => { lookAtMachines(ctx); return PAUSE }),
+    await Promise.all([loop(() => { const broken = withoutGitHub(ctx); return turn(ctx, bot, name, { failures, leave: ticket => broken(ticket) || Boolean(desk?.leave(ticket)) }) }), loop(async () => { lookAtMachines(ctx); return PAUSE }),
       loop(async () => { await checkGitHub(ctx); return LATER }),
       ...(desk ? [loop(async () => await desk.tell() ? PAUSE : LATER)] : []),
       ...(connection ? [loop(async () => more(await report(ctx, name, text => connection.send(to.den, text)))),

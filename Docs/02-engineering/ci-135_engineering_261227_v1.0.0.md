@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #135 · Kiểm thử tự động trên GitHub"
-version: "1.1.0"
+version: "1.2.0"
 status: draft
 area: platform
 created: 2026-12-27
@@ -11,7 +11,7 @@ owner: AlexChu
 # Engineering #135 · Kiểm thử tự động trên GitHub
 
 - **Ticket:** #135 · **Nhánh tích hợp:** `staging`
-- **Phiên bản** v1.1.0 · **Tệp workflow:** `.github/workflows/kiem-thu.yml`
+- **Phiên bản** v1.2.0 · **Tệp workflow:** `.github/workflows/kiem-thu.yml`
 - **Tệp hỗ trợ CI:** `.github/scripts/run-node-tests.mjs`, `.github/scripts/run_python_tests.py`
 - **Kết nối GitHub trong Admin (phần 2):** `agent-team/core/github-auth.mjs`, `agent-team/core/github-login.mjs`, `agent-team/core/owner.mjs`, `agent-team/bots/tg-triage.mjs`, `agent-team/bots/coordinator.mjs`, `listener/src/tg_triage/admin_static/team.js`
 
@@ -49,6 +49,7 @@ Mỗi pull request hiện từng kết quả riêng cho từng phần:
 - **Mọi bài bỏ qua đều hiện rõ:** cả hai script hỗ trợ đều ghi bảng tóm tắt vào mục **Summary** của job, tách riêng cột **Bỏ qua** (không cộng vào **Đạt**) và liệt kê tên cùng lý do từng bài bị bỏ qua.
 - **Tìm Git động trên Windows:** `listener/gd2-native/microbig-workspace.mjs` mặc định gọi `/usr/bin/git` nếu thiếu `MICROBIG_GIT`. Workflow tìm đường dẫn `git` sẵn có trên runner Windows ở lúc chạy (`Get-Command git`) và đặt `MICROBIG_GIT` qua `GITHUB_ENV`.
 - **Tách lỗi lazy-import gói riêng trong `listener`:** một số bài đơn lẻ trong tệp nạp được (như `test_autonomous_budget.py`, `test_qa_draft.py`) chỉ đụng `ModuleNotFoundError` cho `agentfleet_common` lúc chạy thân hàm kiểm thử. `run_python_tests.py` tách đúng các bài có ngoại lệ cuối cùng là `ModuleNotFoundError` của `agentfleet_common` sang mục riêng **Chưa chạy được vì thiếu gói riêng** (không tính vào **Đạt** và không dừng các bài khác cùng tệp); mọi lỗi khác (kể cả khi bài test tự bắt ngoại lệ rồi trượt assertion) vẫn làm trượt job. Đầu mỗi lần chạy có bước tự kiểm tra quy tắc này.
+- **GitHub thiếu máy macOS:** job macOS có thể bị hủy sau 15 phút mà chưa chạy bước nào, kèm lời báo "The job was not acquired by Runner". Đó không phải lỗi mã; bấm **Re-run failed jobs**.
 - **Chạy song song không dừng sớm:** ma trận Node đặt `fail-fast: false` để luôn thấy đủ kết quả của cả ba hệ điều hành. Tổng cộng có 5 phần macOS (vừa đúng hạn mức song song của runner macOS công khai) và 18 job.
 
 ### Các action đã khóa SHA
@@ -180,7 +181,9 @@ Owner kết nối tài khoản GitHub ngay trên trang **Năm bot** (thẻ **Git
   1. **Đăng nhập trình duyệt (mặc định):** chạy `gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key --insecure-storage` trong một tiến trình phụ tách rời (`agent-team/core/github-login.mjs`) với thư mục `GH_CONFIG_DIR` riêng dưới `<home>/github/` (thư mục quyền `700`, tệp quyền `600`), đã bỏ `GH_TOKEN`/`GITHUB_TOKEN` khỏi môi trường. Trang Admin hiện mã dùng một lần (có nút sao chép) cùng liên kết cố định `https://github.com/login/device`, tự chờ và thông báo dự án nào tài khoản ghi được. Thêm tài khoản mới không thay thế tài khoản cũ.
   2. **Dán khóa giới hạn quyền (fine-grained token):** lựa chọn gọn trong cùng hộp thoại cho Owner muốn cấp quyền hẹp cho vài kho mã. Khóa đi qua `stdin` tới `owner.mjs`, không đi qua tham số lệnh. Vì GitHub không trả phạm vi ghi của fine-grained token qua API chỉ đọc, giao diện ghi rõ phần chưa thể xác nhận nếu không thử ghi.
 - **Thứ tự lấy khóa (`tokenOf` trong `agent-team/bots/tg-triage.mjs`):** mục trong tệp `routes` (nếu có) vẫn ưu tiên trước; tệp `routes` nay có thể không tồn tại. Nếu không có trong `routes`, `tokenOf` đọc mới mỗi lần dùng từ `<home>/github/tk/`, chọn tài khoản đầu tiên (ổn định theo thời điểm thêm rồi theo mã tài khoản) ghi được đúng cặp `ma_repo` + `repo`. Gỡ tài khoản là dừng ngay và hiện đường dẫn thu hồi hẳn trên GitHub (`settings/applications` hoặc `settings/tokens`).
-- **Kiểm tra chỉ đọc và cảnh báo:** dùng `GET /user` và `GET /repos/{repo}` (khớp `id === ma_repo`, `full_name === repo`, `permissions.push === true`, không bị `archived`/`disabled`, không theo chuyển hướng đổi tên kho). Bot Điều phối kiểm tra mỗi ngày một lần, và 10 phút một lần khi có kết nối hỏng. Ticket của dự án hỏng khóa nằm lại hàng chờ, ticket của dự án khác vẫn được giao. Owner nhận một tin mỗi đợt hỏng. Lỗi mạng và việc GitHub giới hạn số lần gọi không bị coi là khóa hỏng.
+- **Kiểm tra chỉ đọc và cảnh báo:** dùng `GET /user` và `GET /repos/{repo}` (khớp `id === ma_repo`, `full_name === repo`, `permissions.push === true`, không bị `archived`/`disabled`, không theo chuyển hướng đổi tên kho). Bot Điều phối kiểm tra mỗi ngày một lần, và 10 phút một lần khi có kết nối hỏng hoặc GitHub vừa từ chối khóa lúc làm việc (`401`). Tài khoản từng ghi được một dự án mà nay mất quyền thì dự án đó là **Hỏng**, không phải "Chưa kết nối". Ticket của dự án hỏng khóa nằm lại hàng chờ, ticket của dự án khác vẫn được giao; bot Orca không được mời và không giao được các ticket đó. Owner nhận một tin mỗi đợt hỏng, dù bot nào phát hiện trước. Lỗi mạng và việc GitHub giới hạn số lần gọi không bị coi là khóa hỏng.
+- **Giới hạn thời gian:** một lần kiểm hỏi tối đa 4 kho cùng lúc và dừng sau 12 giây, để Admin (chờ 20 giây) luôn nhận được câu trả lời. Quá giờ tính là lỗi mạng.
+- **Gỡ hoặc kết nối lại lúc đang kiểm:** kết quả cũ bị bỏ, không ghi đè lên tài khoản mới.
 - **Hủy đăng nhập:** tiến trình phụ thấy yêu cầu hủy thì dừng `gh` và xóa thứ đã lưu. Tài khoản đang dùng chỉ được thay khi tài khoản mới đã kiểm xong. Đã thử với `gh` 2.106 thật trên Windows: lấy mã, hủy, không còn tiến trình hay khóa nào. Chưa ai xác nhận mã thật đến cuối.
 - **`gh` không nằm trong `PATH` của Admin** (thường gặp trên macOS khi chạy bằng launchd): đặt `AGENT_TEAM_GH` thành đường dẫn đầy đủ của `gh`.
 - **Dự án có khóa trong `routes`** vẫn chạy bằng khóa đó, dù thẻ GitHub ghi chưa kết nối.
@@ -193,3 +196,4 @@ Owner kết nối tài khoản GitHub ngay trên trang **Năm bot** (thẻ **Git
 |---|---|---|
 | v1.0.0 | 2026-12-27 | Bản đầu: workflow `.github/workflows/kiem-thu.yml`, hai script hỗ trợ và tài liệu hướng dẫn |
 | v1.1.0 | 2026-12-27 | Sửa `MICROBIG_GIT` trên Windows và tách lỗi lazy-import gói riêng ở `listener`; thêm phần 2 kết nối GitHub trong Admin |
+| v1.2.0 | 2026-12-27 | Sửa 5 mục từ lượt kiểm tra chéo phần 2: mất quyền ở một dự án, gỡ hoặc kết nối lại lúc đang kiểm, bot Orca, tin báo trùng, thời gian chờ của Admin |
