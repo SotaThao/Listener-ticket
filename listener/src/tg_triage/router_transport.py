@@ -58,6 +58,7 @@ class RouterReply:
     model: str | None
     latency_ms: int
     reasoning_text: str | None = field(default=None, repr=False)
+    auth_kind: str | None = field(default=None, repr=False)
 
 
 def bounded_text(value: str | None, limit: int = CAPTURE_TEXT_BYTES) -> str | None:
@@ -109,7 +110,8 @@ def _parse(raw: bytes, latency_ms: int, *, decide=False, hosted=False) -> Router
         reasoning_text = message.get('reasoning_content')
         return RouterReply(content, tuple(calls), finish, prompt, completion,
                            reasoning, cached, model, latency_ms,
-                           bounded_text(reasoning_text) if isinstance(reasoning_text, str) else None)
+                           bounded_text(reasoning_text) if isinstance(reasoning_text, str) else None,
+                           auth_kind="key")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
         raise RouterError("schema") from None
 

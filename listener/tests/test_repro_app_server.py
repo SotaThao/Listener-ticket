@@ -179,7 +179,9 @@ class AppServerTurnTests(unittest.TestCase):
                 failure = {"status": "failed", "error": {"codexErrorInfo": variant}}
                 client, peer = socket.socketpair()
                 with client, peer:
-                    stub = MirrorModel(peer, [failure, conclusion()] if retry else [failure])
+                    counts = dict(inputTokens=111, cachedInputTokens=13, outputTokens=23, reasoningOutputTokens=7)
+                    answer = dict(conclusion(), usage={"total": counts})
+                    stub = MirrorModel(peer, [failure, answer] if retry else [failure])
                     stub.start()
 
                     @contextmanager
@@ -199,6 +201,8 @@ class AppServerTurnTests(unittest.TestCase):
                         else:
                             self.assertTrue(retry)
                             self.assertEqual((result.model, models[chosen]), (OTHER_MODEL, OTHER_MODEL))
+                            self.assertEqual((result.prompt_tokens, result.cached_tokens, result.completion_tokens,
+                                              result.reasoning_tokens, result.auth_kind), (111, 13, 23, 7, "login"))
                             self.assertEqual(disabled, {MODEL})
 
                     try:
@@ -213,6 +217,9 @@ class AppServerTurnTests(unittest.TestCase):
                 expected_models = [MODEL, OTHER_MODEL] if retry else [MODEL]
                 self.assertEqual([req["model"] for req in stub.sent("thread/start")], expected_models)
                 self.assertEqual([req["effort"] for req in stub.sent("turn/start")], ["high", "low"] if retry else ["high"])
+        rows = self.store.connection.execute(
+            "SELECT prompt_tokens,cache_hit_tokens,completion_tokens FROM model_usage ORDER BY id")
+        self.assertEqual([tuple(row) for row in rows], [(0, 0, 0), (111, 13, 23)] + [(0, 0, 0)] * 3)
         self.assertEqual([(row[1], row[-1]) for row in self.usage()],
                          [(MODEL, "high"), (OTHER_MODEL, "low"), (MODEL, "high"), (MODEL, "high"), (MODEL, "high")])
 

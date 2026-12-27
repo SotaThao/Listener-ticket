@@ -10,13 +10,25 @@ import { createCodexTraceParser, isLoginError, isQuotaError, quotaReset, splitMo
 import { sweepOnce } from '../gd2-runner.mjs'
 import { options } from '../microbig-gd2.mjs'
 import { processJob } from '../microbig-gd3.mjs'
-import { holdsSecret, reader, runAgent } from '../vendor-agent.mjs'
+import { authOf, holdsSecret, reader, runAgent } from '../vendor-agent.mjs'
 import { answer, failure, serve } from '../vendor-chat.mjs'
 import { agent, fakes, fixture, job, place } from './support.mjs'
 
 const vendors = process.env.MICROBIG_VENDORS = mkdtempSync(join(tmpdir(), 'vendors-'))
 after(() => rmSync(vendors, { recursive: true, force: true }))
 const linux = { skip: process.platform === 'win32' && 'the CLIs run on the server' }
+
+test('record the actual payment method, leaving an old mixed connection unknown', () => {
+  const login = { command: ['sign-in'], keys: { KEY: '', SIGN_IN: '' }, token: { SIGN_IN: 'pattern' } }
+  assert.equal(authOf({ login, auth: 'key' }), 'key')
+  assert.equal(authOf({ login, auth: 'login' }), 'login')
+  assert.equal(authOf({ login }), undefined)
+  assert.equal(authOf({ login }, 'SIGN_IN'), 'login')
+  assert.equal(authOf({ login }, 'KEY'), 'key')
+  assert.equal(authOf({ login }, 'OTHER'), undefined)
+  assert.equal(authOf({ login: { command: ['sign-in'] } }), 'login')
+  assert.equal(authOf({ login: { keys: { KEY: '' } } }), 'key')
+})
 
 const steps = (output, events) => {
   const parser = createCodexTraceParser(), read = reader(output)
@@ -119,11 +131,11 @@ const line = event => `echo '${JSON.stringify(event).replaceAll("'", '’')}'`
 
 using('a vendor is called the way its description says, always inside the sandbox', async f => {
   load('mau', `cat > in.txt; echo "$1 $2" > model.txt; ${line(claude('assistant', { type: 'text', text: 'Xong' }))}; ${line({ type: 'result', usage: { output_tokens: 3 } })}`,
-    { files: { '.mau/mcp.json': '{"retries":1,"mcpServers":{servers}}' }, stdin: { hỏi: '{prompt}', ở: '{work}' } })
+    { login: { command: ['sign-in'], keys: { KEY: '' } }, files: { '.mau/mcp.json': '{"retries":1,"mcpServers":{servers}}' }, stdin: { hỏi: '{prompt}', ở: '{work}' } })
   place(f.root, { 'context/telegram/01.png': 'x' })
   const seen = []
-  const out = await runAgent({ ticketDir: f.root, prompt: 'Sửa "ảnh" {này}', model: 'mau:lon-1', effort: 'low', codexBin: sandbox(f), onProgress: e => seen.push([e.provider, e.model, e.action]) })
-  assert.deepEqual([out.provider, out.model, out.usage.tokens_out, seen[0]], ['mau', 'lon-1', 3, ['mau', 'lon-1', 'mau_start']])
+  const out = await runAgent({ ticketDir: f.root, prompt: 'Sửa "ảnh" {này}', model: 'mau:lon-1', effort: 'low', codexBin: sandbox(f), onProgress: e => seen.push([e.provider, e.model, e.action, e.auth]) })
+  assert.deepEqual([out.provider, out.model, out.usage.tokens_out, out.usage.auth, seen[0]], ['mau', 'lon-1', 3, 'key', ['mau', 'lon-1', 'mau_start', 'key']])
   const args = readFileSync(join(f.root, 'args'), 'utf8').split('\0').slice(0, -1)
   assert.deepEqual([args.slice(0, 4), args.slice(5)], [['--vendor', 'mau', '--put', '.mau/mcp.json'], ['--', join(vendors, 'mau', 'program/cli'), 'lon-1', 'low']])
   const { retries, mcpServers: { playwright } } = JSON.parse(args[4])

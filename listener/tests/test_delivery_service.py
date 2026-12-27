@@ -77,7 +77,7 @@ class AdminApi(unittest.TestCase):
         return status, json.loads(data or b"{}")
 
     def body(self, **changes):
-        value = dict(self.env.body("emergency_stop"), confirm_password=PASSWORD)
+        value = self.env.body("emergency_stop")
         value.update(changes)
         return value
 
@@ -96,11 +96,28 @@ class AdminApi(unittest.TestCase):
         status, _, _ = self.request("/api/delivery/commands", method="POST", headers=headers,
                                     raw=b"{" + b" " * 9000)
         self.assertIn(status, (400, 413))
-        self.assertEqual(self.post(self.body(confirm_password="wrong"), headers), (401, {"error": "reauth_failed"}))
+        wrong = dict(self.env.body("set_policy", None, dict(key="auto_send", value=True)), confirm_password="wrong")
+        self.assertEqual(self.post(wrong, headers), (401, {"error": "reauth_failed"}))
         for _ in range(12):
-            status, result = self.post(self.body(confirm_password="wrong"), headers)
+            status, result = self.post(wrong, headers)
         self.assertEqual(status, 429, result)
         self.assertEqual(commands(), before)
+
+    def test_one_ticket_still_requires_session_origin_csrf_and_the_current_revision(self):
+        self.env.to_merge_wait(101)
+        headers = self.session()
+        body = self.env.body("merge", 101, self.env.merge_payload(101))
+        before = set(self.env.paths.commands.iterdir())
+        for status, auth in ((401, {}), (403, dict(headers, Origin="https://other.example")),
+                             (403, {**headers, "X-CSRF-Token": "0" * 64})):
+            self.assertEqual(self.post(body, auth)[0], status)
+        self.assertEqual(self.post(dict(body, revision=body["revision"] - 1), headers)[0], 409)
+        self.assertEqual(set(self.env.paths.commands.iterdir()), before)
+        with patch.object(self.server.sessions, "reauthenticate", side_effect=AssertionError):
+            self.assertEqual(self.post(dict(body, confirm_password="old-client-secret"), headers)[0], 202)
+        commands = set(self.env.paths.commands.iterdir()) - before
+        self.assertEqual(len(commands), 1)
+        self.assertNotIn("old-client-secret", commands.pop().read_text())
 
     def test_switches_ask_for_the_password_every_time_and_a_ticket_does_not(self):
         self.env.new_ticket(101)
@@ -108,15 +125,14 @@ class AdminApi(unittest.TestCase):
         def silent(*what):
             return self.post(self.env.body(*what), headers)
         stop = ("stop_ticket", 101)
-        self.assertEqual(silent(*stop), (401, {"error": "reauth_required"}))
         switch = ("set_policy", None, dict(key="auto_send", value=True))
         self.assertEqual(silent(*switch), (400, {"error": "bad_request"}))
         # The password of a switch is for that switch.
         self.assertEqual(self.post(dict(self.env.body(*switch), confirm_password=PASSWORD), headers)[0], 202)
-        self.assertEqual(silent(*stop), (401, {"error": "reauth_required"}))
         self.env.cycle()
-        self.assertEqual(self.post(dict(self.env.body(*stop), confirm_password=PASSWORD), headers)[0], 202)
-        self.assertEqual(silent("emergency_stop")[0], 202)
+        self.assertEqual(silent(*stop)[0], 202)
+        with patch.object(self.server.sessions, "reauthenticate", side_effect=AssertionError):
+            self.assertEqual(self.post(dict(self.env.body("emergency_stop"), confirm_password="ignored"), headers)[0], 202)
         self.env.cycle()
         for bad in (switch, ("resume",), ("set_policy", 101, switch[2])):
             self.assertEqual(silent(*bad)[0], 400, bad)
@@ -142,6 +158,17 @@ class AdminApi(unittest.TestCase):
         self.assertEqual(ticket["title"], title)
         self.assertEqual(ticket["headline"], overview["tickets"][0]["headline"])
         self.assertEqual(self.env.github.issues[101]["title"], title)
+
+    def test_board_includes_linked_pr_file_names_without_reading_ticket_views(self):
+        self.env.to_merge_wait(101)
+        headers = self.session()
+        names = self.env.view(101)["pr"][0]["files"]
+        with patch.object(files, "read_json", wraps=files.read_json) as read:
+            summary = json.loads(self.request("/api/delivery", headers=headers)[2])["overview"]["tickets"][0]
+        self.assertEqual([c.args[0].name for c in read.call_args_list], ["overview.json"])
+        self.assertEqual(summary["files"], dict(source="patch", paths=[dict(repo="", path=p) for p in names]))
+        self.assertNotIn("pr", summary)
+        self.assertNotIn("patch", summary)
 
     def test_views_require_a_session_and_carry_the_patch(self):
         for path in ("/api/delivery", "/api/delivery/history", "/api/delivery/tickets/101"):

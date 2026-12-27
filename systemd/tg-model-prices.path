@@ -1,0 +1,9 @@
+[Unit]
+Description=Check public model prices when requested by Listener Admin
+
+[Path]
+PathChanged=/run/tg-triage-admin/prices-asked
+Unit=tg-model-prices.service
+
+[Install]
+WantedBy=multi-user.target

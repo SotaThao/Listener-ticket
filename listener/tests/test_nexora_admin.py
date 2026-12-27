@@ -1,6 +1,8 @@
 """Two independent installations on one authenticated Admin. No remote services."""
 import json
 import os
+import sqlite3
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 import sys
@@ -12,6 +14,28 @@ from tests import test_delivery_service as http
 from tg_triage import admin, delivery_files as files, delivery_gate as gate, microbig_models as models
 from tg_triage.delivery_admin import DeliveryAdmin
 from tg_triage.delivery_profiles import MICROBIG, NEXORA, PROFILES
+from tg_triage.models import IncomingMessage
+from tg_triage.project_router import ProjectRouter
+from tg_triage.store import Store
+
+
+class ProjectDetails(unittest.IsolatedAsyncioTestCase):
+    async def test_main_group_names_are_local_and_scoped(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        telegram = SimpleNamespace(chat_ids=(-1, -2, -3), ops_chat_id=-4, listen_all_groups=False)
+        config = SimpleNamespace(telegram=telegram, db_path=root / "listener.db", gh_repo="own/main", mode="live")
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        for chat, number, title in [(-1, 1, "Old"), (-1, 2, "Main"), (-4, 1, "Ops"), (-5, 1, "Other")]:
+            store.enqueue(IncomingMessage(chat, number, store.clock(), "name", "private", chat_title=title))
+        router = ProjectRouter(config, SimpleNamespace(store=store), None, None, None)
+        router.groups = {-2: "From scan", -6: "Unrelated"}
+        data = await router.command("list", {})
+        self.assertEqual(data["legacy_groups"], [-3, -2, -1])
+        self.assertEqual(data["legacy_ops_chat_id"], -4)
+        self.assertEqual(data["legacy_titles"], {"-1": "Main", "-2": "From scan", "-4": "Ops"})
+        self.assertNotIn("private", json.dumps(data))
+        self.assertIsNone(router.scanned)
 
 
 class Projects(unittest.TestCase):
@@ -106,7 +130,7 @@ class Projects(unittest.TestCase):
         self.change(self.api + "/order", 409, order=[], seen=[])
         self.change(self.api + "/order", 400, order=[101], seen=[], project="all")
         self.assertEqual(self.get(self.api + "?project=legacy")["order"], [101])
-        decision = dict(action="approve", revision=item["revision"], delivery=True, confirm_password=http.PASSWORD)
+        decision = dict(action="approve", revision=item["revision"], delivery=True)
         self.change(self.detail + "/decision", 400, **decision, project=None)
         self.change(self.detail + "/decision", 409, **dict(decision, revision="0"*64))
         self.assertTrue(self.change(self.detail + "/decision", 202, **decision)["delivery"])
@@ -136,21 +160,21 @@ class Projects(unittest.TestCase):
         payload.update(changes)
         return dict(project=NEXORA, action=action, ticket=101, revision=2, payload=payload)
 
-    def test_master_always_reauthenticates_and_rejects_a_forged_target(self):
+    def test_master_uses_session_and_rejects_a_forged_target(self):
         self.install()
         send = lambda b: self.post(b, self.headers)[0]
         self.cell["target"] = "staging"
         self.publish()
-        self.assertEqual(send(dict(self.body(staging_release_id=None), confirm_password=http.PASSWORD)), 202)
+        self.assertEqual(send(self.body(staging_release_id=None)), 202)
         self.cell.update(target="master", pr=43)
         self.publish()
         self.assertEqual(send(self.body(target="staging", staging_release_id=None)), 409)
         with patch.object(self.server.sessions, "reauthenticate", wraps=self.server.sessions.reauthenticate) as auth:
             for action in ("approve_external", "merge"):
-                self.assertEqual(send(self.body(action)), 401)
-                self.assertEqual(send(dict(self.body(action), confirm_password=http.PASSWORD)), 202)
-                self.assertEqual(send(self.body(action)), 401)
-            self.assertEqual(auth.call_count, 2)
+                self.assertEqual(send(self.body(action)), 202)
+                self.assertEqual(send(self.body(action)), 202)
+            auth.assert_not_called()
+        self.assertEqual(len(list(self.paths.commands.iterdir())), 3)
         for path in self.paths.commands.iterdir():
             self.assertNotIn(http.PASSWORD, path.read_text())
             self.assertNotIn("project", files.read_json(path))
@@ -165,16 +189,16 @@ class Projects(unittest.TestCase):
                              (self.ticket, dict(paused=True)), (self.overview, dict(tickets=[]))):
             with self.subTest(changes=changes), patch.dict(obj, changes):
                 self.publish()
-                body = dict(self.body(head_sha="a"*40), confirm_password=http.PASSWORD)
+                body = self.body(head_sha="a"*40)
                 self.assertEqual(self.post(body, self.headers)[0], 409)
         self.publish()
         for action, payload in (("approve_external", dict(staging_release_id="d"*64)), ("merge", dict(base_sha="d"*40)),
                                 ("merge", dict(tree_sha="a"*40))):
-            self.assertEqual(self.post(dict(self.body(action, **payload), confirm_password=http.PASSWORD), self.headers)[0], 409)
+            self.assertEqual(self.post(self.body(action, **payload), self.headers)[0], 409)
         self.assertFalse(list(self.paths.commands.iterdir()))
         # The team merges into a branch that others move: the approval outlives a new base.
         moved = self.body(base_sha="d"*40, tree_sha="a"*40)
-        self.assertEqual(self.post(dict(moved, confirm_password=http.PASSWORD), self.headers)[0], 202)
+        self.assertEqual(self.post(moved, self.headers)[0], 202)
 
     def test_owner_confirms_a_merge_the_team_made_before_the_approval(self):
         self.install()
@@ -183,18 +207,17 @@ class Projects(unittest.TestCase):
                                       ("merge_unknown", "approve_external", 202)):
             self.cell.update(state=state, actions=["approve_external", "merge"])
             self.publish()
-            self.assertEqual(self.post(dict(self.body(action), confirm_password=http.PASSWORD), self.headers)[0], status)
+            self.assertEqual(self.post(self.body(action), self.headers)[0], status)
 
-    def test_owner_confirms_the_site_for_one_release_and_master_asks_again(self):
+    def test_owner_confirms_the_site_for_one_release_using_session(self):
         self.install()
         live = self.ticket["live"]
         live["staging"]["verdict"] = "unsure"
         self.ticket.update(state="live_hold", actions=["recheck", "confirm_live"])
-        def send(env, release="f"*64, password=http.PASSWORD):
+        def send(env, release="f"*64):
             self.publish()
             return self.post(dict(project=NEXORA, ticket=101, revision=2, action="confirm_live",
-                                  payload=dict(env=env, release_id=release),
-                                  **(dict(confirm_password=password) if password else {})), self.headers)[0]
+                                  payload=dict(env=env, release_id=release)), self.headers)[0]
         self.assertEqual(send("staging", "e"*64), 409)
         self.assertEqual(send("master"), 409)
         for verdict in ("fixed", "requested"):
@@ -205,15 +228,13 @@ class Projects(unittest.TestCase):
         self.assertFalse(list(self.paths.commands.iterdir()))
         self.assertEqual(send("staging"), 202)
         live.update(staging=dict(release_id="f"*64, verdict="fixed"), master=dict(release_id="d"*64, verdict="still"))
-        self.assertEqual(send("master", "d"*64, None), 401)
         self.assertEqual(send("master", "d"*64), 202)
-        self.assertEqual(send("master", "d"*64, None), 401)
 
     def test_a_stopped_ticket_is_handed_over_again_under_its_old_approval(self):
         self.install()
         revision = self.ticket["report"]["revision"]
         self.save(f"decisions/101-{revision}.json", dict(number=101, action="approve", revision=revision))
-        body = dict(project=NEXORA, ticket=101, revision=2, action="execute", confirm_password=http.PASSWORD,
+        body = dict(project=NEXORA, ticket=101, revision=2, action="execute",
                     payload=dict(report_revision=revision))
         for decision, status in ((dict(action="approve", revision="0"*64), 409), (dict(action="reject", revision=revision), 409),
                                  (dict(action="approve", revision=revision), 202)):
@@ -230,15 +251,15 @@ class Projects(unittest.TestCase):
                              (self.ticket["gates"], dict(github_write=False)), (self.ticket, dict(gates={}))):
             with patch.dict(obj, changes):
                 self.publish()
-                self.assertEqual(self.post(dict(self.body("merge"), confirm_password=http.PASSWORD), self.headers)[0], 409)
+                self.assertEqual(self.post(self.body("merge"), self.headers)[0], 409)
         self.assertFalse(list(self.paths.commands.iterdir()))
         self.cell.update(can_merge=False)
         self.publish()
-        self.assertEqual(self.post(dict(self.body(), confirm_password=http.PASSWORD), self.headers)[0], 202)
+        self.assertEqual(self.post(self.body(), self.headers)[0], 202)
 
     def test_ticket_commands_need_the_current_draft_and_report(self):
         self.install()
-        body = dict(project=NEXORA, ticket=101, revision=2, confirm_password=http.PASSWORD)
+        body = dict(project=NEXORA, ticket=101, revision=2)
         for action, payload in (("execute", dict(report_revision="0"*64)), ("recheck", {}),
                                 ("edit_draft",dict(draft_revision=1, text="Ghi chú.")),
                                 ("approve_send",dict(draft_revision=1,draft_sha="a"*64,source_sha="b"*64))):
@@ -257,7 +278,7 @@ class Projects(unittest.TestCase):
         revision = self.ticket["report"]["revision"]
         self.ticket.update(state="tracking", actions=["execute"], prs=[])
         self.publish()
-        body = dict(project=NEXORA, ticket=101, revision=2, action="execute", confirm_password=http.PASSWORD,
+        body = dict(project=NEXORA, ticket=101, revision=2, action="execute",
                     payload=dict(report_revision=revision))
         self.assertEqual(self.post(body,self.headers)[0], 409)
         self.save(f"decisions/101-{revision}.json",dict(number=101, action="reject", revision=revision))
@@ -269,9 +290,9 @@ class Projects(unittest.TestCase):
         self.ticket.update(state="tracking", actions=["execute"], prs=[], permitted=False)
         self.publish()
         revision = self.ticket["report"]["revision"]
-        body = dict(project=NEXORA, ticket=101, revision=2, action="execute", confirm_password=http.PASSWORD,
+        body = dict(project=NEXORA, ticket=101, revision=2, action="execute",
                     payload=dict(report_revision=revision))
-        self.change(self.detail + "/decision", 202, action="approve", revision=revision, confirm_password=http.PASSWORD)
+        self.change(self.detail + "/decision", 202, action="approve", revision=revision)
         item = self.get(self.detail + "?project=legacy")
         self.assertEqual(item["approved_revision"],revision)
         self.assertEqual(self.get(self.api + "?project=legacy")["items"][0]["approved_revision"],revision)
@@ -291,7 +312,7 @@ class Projects(unittest.TestCase):
         self.ticket["gates"]["telegram_send"] = True
         live = self.ticket["live"]
         live["master"] = dict(verdict="fixed", release_id="f"*64)
-        body = dict(project=NEXORA, ticket=101, revision=2, action="approve_send", confirm_password=http.PASSWORD,
+        body = dict(project=NEXORA, ticket=101, revision=2, action="approve_send",
                     payload=payload)
         for obj, changes in ((live["master"],dict(verdict="still")), (live["master"],dict(release_id=None)),
                              (self.ticket["source"],dict(source_sha="c"*64)), (self.ticket["reply"],dict(draft_sha="d"*64))):
@@ -304,7 +325,7 @@ class Projects(unittest.TestCase):
 
     def test_unavailable_or_changed_views_cannot_grant(self):
         self.install()
-        body = dict(self.body(), confirm_password=http.PASSWORD)
+        body = self.body()
         self.validator.side_effect = None
         self.validator.return_value = False
         self.assertEqual(self.post(body, self.headers)[0], 409)
@@ -324,11 +345,11 @@ class Projects(unittest.TestCase):
         for state in ("merged", "deploy_wait", "verified", "merge_unknown", "merging"):
             self.cell["state"] = state
             self.publish()
-            self.change(self.detail + "/decision", 409, action="cancel", confirm_password=http.PASSWORD)
+            self.change(self.detail + "/decision", 409, action="cancel")
         self.assertFalse(list(self.decisions.iterdir()))
         self.cell.update(state="draft")
         self.publish()
-        self.change(self.detail + "/decision", 202, action="cancel", confirm_password=http.PASSWORD)
+        self.change(self.detail + "/decision", 202, action="cancel")
         self.assertTrue(gate.cancelled(self.paths, 101))
         self.assertTrue((self.decisions / "101.cancel.json").exists())
         self.assertFalse(gate.cancelled(self.env.paths, 101))
@@ -336,9 +357,11 @@ class Projects(unittest.TestCase):
     def test_policy_and_emergency_stop_are_local(self):
         self.install()
         before = gate.read_ledger(self.env.paths)
-        body = dict(project=NEXORA, ticket=None, revision=3, action="set_policy", confirm_password=http.PASSWORD)
-        self.assertEqual(self.post(dict(body, payload=dict(key="auto_merge", value=True)), self.headers)[0], 400)
-        self.assertEqual(self.post(dict(body, payload=dict(key="enabled", value=False)), self.headers)[0], 202)
+        body = dict(project=NEXORA, ticket=None, revision=3, action="set_policy")
+        self.assertEqual(self.post(dict(body, payload=dict(key="auto_merge", value=True), confirm_password=http.PASSWORD), self.headers)[0], 400)
+        switch = dict(body, payload=dict(key="enabled", value=False))
+        self.assertEqual(self.post(switch, self.headers)[0], 400)
+        self.assertEqual(self.post(dict(switch, confirm_password=http.PASSWORD), self.headers)[0], 202)
         self.assertEqual(self.post(dict(body, action="emergency_stop", payload={}), self.headers)[0], 202)
         after = gate.read_ledger(self.paths)
         self.assertEqual((after["disable"], after["stop"]), (1, 1))
@@ -358,7 +381,7 @@ class Projects(unittest.TestCase):
         self.assertEqual(self.get(path)["projects"][NEXORA], {"gd2": True, "gd3": False})
         self.assertEqual(self.get(self.api + "?project=legacy")["off"], ["gd3"])
         self.change(self.detail + "/decision", 202, action="reject",
-                    revision=self.get(self.detail + "?project=legacy")["revision"], **password)
+                    revision=self.get(self.detail + "?project=legacy")["revision"])
         self.change(path, 400, stage="gd3", on=True)
         self.change(path, 400, stage="gd3", on=1, **password)
         self.assertFalse(local.exists())
@@ -408,7 +431,7 @@ class Projects(unittest.TestCase):
         revision = self.ticket["report"]["revision"]
         self.ticket.update(state="tracking", actions=["execute"], prs=[])
         self.publish()
-        self.change(self.detail + "/decision", 202, action="approve",revision=revision,confirm_password=http.PASSWORD)
+        self.change(self.detail + "/decision", 202, action="approve",revision=revision)
         self.save("issue-101.json",dict(self.report,title="Đã đổi"))
         self.assertFalse(self.server.nexora.permit(101,revision,"admin-ui."+"a"*12))
         self.assertFalse(list(self.paths.commands.iterdir()))
@@ -464,6 +487,88 @@ class Projects(unittest.TestCase):
         self.assertTrue(summary()["cancel_reason"])
         self.assertEqual(summary()["prs"][0]["pr"], 42)
 
+    def test_board_files_keep_repo_and_skip_unknown_sources_without_opening_patches(self):
+        self.install()
+        endpoint = self.api + "?project=legacy"
+        plan = dict(self.report["plan"], findings=[dict(repo=k, path="src/view.ts", observation="PRIVATE")
+                                                   for k in ("fe", "other", None, "be")])
+        self.save("issue-101.json", dict(self.report, plan=plan))
+        item = self.get(endpoint)["items"][0]
+        self.assertNotIn("PRIVATE", str(item))
+        self.assertEqual(item["files"], dict(source="plan", paths=[dict(repo=k, path="src/view.ts") for k in ("fe", "be")]))
+        patches = dict(fe=dict(changed=["src/new.ts"]), be=dict(changed=["backend/new.cs"]),
+                       other=dict(changed=["src/foreign.ts"]))
+        self.save("issue-101.json", dict(self.report, state="review-ready", patches=patches))
+        summary = self.get(endpoint)["items"][0]["files"]
+        self.assertEqual(summary["source"], "patch")
+        self.assertCountEqual(summary["paths"], [dict(repo="fe", path="src/new.ts"), dict(repo="be", path="backend/new.cs")])
+        self.get(self.detail + "?project=legacy", 404)
+
+    def test_published_repro_hints_are_read_only_scoped_and_replaced_by_an_analysis(self):
+        self.install()
+        self.server.db_path = Path(self.env.tmp) / "early.sqlite3"
+        item = dict(self.report, state="waiting-gd2", plan={})
+        self.save("issue-101.json", item)
+
+        def board():
+            return self.get(self.api + "?project=legacy")["items"][0]
+
+        self.assertNotIn("files", board())  # No database yet.
+        self.assertFalse(self.server.db_path.exists())
+        db = sqlite3.connect(self.server.db_path)
+        self.addCleanup(db.close)
+        self.assertNotIn("files", board())  # No Code Repro tables.
+        db.executescript("""
+            CREATE TABLE code_repro_jobs(job_id,worker_epoch,repo,status,kind,issue_number);
+            CREATE TABLE code_repro_runs(run_id,job_id,worker_epoch,repo,issue_number,outcome,published_at,result);
+            CREATE INDEX code_repro_published_baseline ON code_repro_runs(repo,issue_number,published_at);
+        """)
+        repo = self.nx.repository("be").name
+        points = [dict(target=t, path="src/checkout.ts", line=7, note="PRIVATE") for t in ("be", "fe_webapp", "fe_app")]
+        result = dict(contract="code_repro/v1", conclusion="matched", cause="src/guess.ts", flow=[
+            dict(target="be", path="src/read.ts", line=1)], excerpts=[dict(target="fe_webapp", path="only-read.ts")],
+            change_points=points + [dict(target="be", path="../bad", line=1), dict(target="be", path=".env", line=1)])
+        db.execute("INSERT INTO code_repro_jobs VALUES('job','epoch',?,'done','create',NULL)", (repo,))
+        db.execute("INSERT INTO code_repro_runs VALUES('run','job','epoch',?,101,'ok',NULL,?)", (repo, json.dumps(result)))
+        db.commit()
+        self.assertNotIn("files", board())
+        db.execute("UPDATE code_repro_runs SET published_at='2026-12-25T09:10:00+00:00'")
+        db.commit()
+        expected = dict(source="repro", paths=[dict(repo=key, path="src/checkout.ts") for key in ("be", "fe")])
+        self.assertEqual(board()["files"], expected)
+        self.assertNotIn("PRIVATE", json.dumps(board()))
+        source = admin.admin_sources.Source(self.server.db_path, repo=repo)
+        progress = [dict(issue_number=101, status="running")]
+        self.assertEqual(admin._board_progress([source], progress)["items"][0]["files"], expected)
+        self.assertNotIn("files", admin._board_progress([replace(source, repo="else/other")], progress)["items"][0])
+        db.execute("INSERT INTO code_repro_jobs VALUES('more','again',?,'done','followup',101)", (repo,))
+        follow = dict(result, conclusion="located", change_points=[dict(target="be", path="src/later.ts", line=10)])
+        db.execute("INSERT INTO code_repro_runs VALUES('new','more','again',?,101,'ok','2026-12-26',?)",
+                   (repo, json.dumps(follow)))
+        db.commit()
+        self.assertEqual(board()["files"], dict(source="repro", paths=[dict(repo="be", path="src/later.ts")]))
+        self.save("issue-101.json", self.report)
+        self.assertEqual(board()["files"]["source"], "plan")
+        self.save("issue-101.json", dict(self.report, patches=dict(fe=dict(changed=["src/patch.ts"]))))
+        self.assertEqual(board()["files"]["source"], "patch")
+        self.save("issue-101.json", dict(item, state="closed"))
+        self.assertNotIn("files", board())
+        self.save("issue-101.json", item)
+        db.execute("DELETE FROM code_repro_runs WHERE run_id='run'")
+        for raw in ("{", "[]", "x"*65537, json.dumps(dict(follow, contract="other")),
+                    json.dumps(dict(follow, conclusion="need_info")), json.dumps(dict(follow, change_points=[])),
+                    json.dumps(dict(follow, change_points=[{}, None, dict(target=[], path="a", line=2),
+                               dict(target="be", path="x", line=False), dict(target="neither", path="x", line=1)]))):
+            db.execute("UPDATE code_repro_runs SET result=?", (raw,))
+            db.commit()
+            self.assertNotIn("files", board())
+        db.execute("UPDATE code_repro_runs SET result=?,worker_epoch='stale'", (json.dumps(follow),))
+        db.commit()
+        self.assertNotIn("files", board())
+        db.execute("UPDATE code_repro_runs SET worker_epoch='again',repo='other/repo'")
+        db.commit()
+        self.assertNotIn("files", board())
+
     def test_scoped_views_patches_and_images(self):
         self.install()
         files.write_json(self.paths.view / "history.json", dict(schema=1, rows=[dict(ticket=101)]))
@@ -509,7 +614,7 @@ class Projects(unittest.TestCase):
 
     def test_no_validator_or_other_source_never_grants(self):
         self.install()
-        body = dict(self.body(), confirm_password=http.PASSWORD)
+        body = self.body()
         with patch.dict(sys.modules, {"tg_triage.nexora_flow": None}):
             self.assertEqual(self.post(body, self.headers)[0], 503)
         with patch.dict(os.environ, GH_REPO="other/repo"):
@@ -521,11 +626,11 @@ class Projects(unittest.TestCase):
         self.install()
         self.overview["policy"]["enabled"] = "no"
         self.publish()
-        self.assertNotEqual(self.post(dict(self.body(), confirm_password=http.PASSWORD), self.headers)[0], 202)
+        self.assertNotEqual(self.post(self.body(), self.headers)[0], 202)
         self.assertFalse(list(self.paths.commands.iterdir()))
         self.save("start.json", dict(self.start, repo=123))
         self.change(self.detail + "/decision", 503, action="approve", revision=files.digest(
-            (self.root / "issue-101.json").read_bytes()), confirm_password=http.PASSWORD)
+            (self.root / "issue-101.json").read_bytes()))
         self.assertFalse(list(self.decisions.iterdir()))
 
 class Overview(unittest.TestCase):

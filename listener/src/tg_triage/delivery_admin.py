@@ -13,7 +13,8 @@ import time
 from . import delivery_files as files
 from . import delivery_flow as flow
 from . import delivery_gate as gate
-from .delivery_profiles import TARGETS
+from . import delivery_people
+from .delivery_profiles import MICROBIG, TARGETS
 from .delivery_worker import POLICY_ACTIONS, narrowing, valid_payload
 
 LOG = logging.getLogger(__name__)
@@ -46,6 +47,7 @@ class Rejected(Exception):
 class DeliveryAdmin:
     def __init__(self, paths, *, decisions, telegram_send=False, clock=time.time, lock_timeout=2.0, profile=None):
         self.profile = profile
+        self.accounts = None
         self.paths = paths
         self.decisions = Path(decisions)
         self.telegram_send = telegram_send is True
@@ -110,7 +112,7 @@ class DeliveryAdmin:
         return result
 
     def merge_target(self, number, payload):
-        """Look up by GitHub identity before deciding whether a remembered password counts."""
+        """Verify the requested target against the ticket's unique repository and PR."""
         if type(number) is not int or number <= 0 or not isinstance(payload, dict):
             return None
         ticket = self._view_of(number, self.overview()["overview"])
@@ -326,8 +328,10 @@ class DeliveryAdmin:
         # database restarts its revisions, so the same click must also get a new identity there.
         view = self.overview()["overview"]
         store = view.get("store_id") if view else None
-        command_id = files.digest("|".join((str(store), action, str(number), str(revision),
-                                            files.canonical(payload).decode())))
+        project = self.profile.project if self.profile else MICROBIG
+        person = self.accounts.person(actor) if self.accounts else None
+        grant = person.get("merge", {}).get(project) if person else None
+        command_id = delivery_people.command_id(store, action, number, revision, payload, actor, grant)
         inflight = lambda: gate.unfinished_claims(self.paths, ticket=number)
         if self.profile:
             # Even a repeated click has to match the current cell and its authority.

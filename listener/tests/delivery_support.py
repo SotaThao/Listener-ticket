@@ -26,7 +26,7 @@ from tg_triage.store import Store
 
 GEN = "ac9e9f70348e4c04bd11cca287804e3b"
 OPS_GROUP = -100777
-ACTOR = "admin-ui.0123456789ab"
+ACTOR = "admin-ui.000000000000"
 FILE_A, FILE_B = "src/app.js", "src/other.js"
 
 

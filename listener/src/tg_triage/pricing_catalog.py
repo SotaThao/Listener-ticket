@@ -1,6 +1,9 @@
 """Platform-aligned API token cost estimation for Listener Admin (GĐ1 + GĐ2)."""
 
 import re
+from bisect import bisect_right
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -57,6 +60,7 @@ BILLING_LABELS = {
     "local": "Local ($0)",
     "zero": "0 token",
     "unknown": "Chưa có bảng giá",
+    "unclassified": "Chưa rõ cách thanh toán",
 }
 
 
@@ -116,45 +120,110 @@ def is_deepseek_peak(ts):
     return (1 <= dt.hour < 4) or (6 <= dt.hour < 10)
 
 
+_EFFORT = re.compile(r"-(?:xhigh|high|medium|low|n)\Z")
+
+
 def normalize_model(model, provider=None):
+    """Remove known routing namespaces, the actual vendor prefix and the effort of a built-in model.
+    Preserve case and every other suffix: a dated or special variant can have its own price."""
     prov = (provider or "").strip().lower()
-    raw = (model or "").strip().lower()
+    raw = (model or "").strip()
     if prov == "ollama":
         return "ollama-local"
     if not raw:
         return None
-    # Strip router prefixes like cx/, ag/, openai/, google/, deepseek/
-    if "/" in raw:
-        raw = raw.split("/", 1)[1]
-    # Strip trailing effort suffixes (-low, -medium, -high, -xhigh, -n)
-    for suffix in ("-xhigh", "-medium", "-high", "-low", "-n"):
-        if raw.endswith(suffix) and len(raw) > len(suffix) + 3:
-            candidate = raw[: -len(suffix)]
-            if candidate in _BY_CANONICAL:
-                return candidate
-    if raw in _BY_CANONICAL:
-        return raw
-    # Prefix matching for versioned model snapshots
-    for canonical in sorted(_BY_CANONICAL, key=len, reverse=True):
-        if canonical != "ollama-local" and raw.startswith(canonical):
-            return canonical
-    # A provider connected on Admin may serve the same names, at a price that is not known here.
-    if prov in ("", "ollama") and any(token in raw for token in ("qwen", "llama", "mistral", "gemma", "phi")):
+    prefix, sep, rest = raw.partition(":")
+    if sep and (prefix == prov or prefix in ("antigravity", "openai", "google", "deepseek", "codex")):
+        raw = rest
+    prefix, sep, rest = raw.partition("/")
+    if sep and prefix in ("cx", "ag", "openai", "google", "gemini", "deepseek"):
+        raw = rest
+    if (not prov and raw.startswith(("qwen", "llama", "mistral", "gemma", "phi"))
+            and re.search(r":[0-9]+(?:\.[0-9]+)?[bB]$", raw)):
         return "ollama-local"
-    return None
+    # The router puts the effort into the name of its model. It never changes the price of a token.
+    base = _EFFORT.sub("", raw)
+    return base if base in _BY_CANONICAL else raw or None
 
 
-def billing_mode(provider, rate_card, total_tokens):
+def connection(provider):
+    return "codex" if provider in ("codex", "app_server", "codex_app_server") else provider
+
+
+def billing_mode(provider, rate_card, total_tokens, auth=None):
     if total_tokens <= 0:
         return "zero"
-    prov = (provider or "").strip().lower()
-    if rate_card is not None and rate_card.is_local or prov == "ollama":
+    if (rate_card is not None and rate_card.is_local) or provider == "ollama":
         return "local"
-    if rate_card is None:
-        return "unknown"
-    if prov in ("app_server", "codex_app_server", "codex"):
+    # How the connection is paid is independent of whether we know the model's price.
+    return connection_mode(provider, auth)
+
+
+def connection_mode(provider, auth=None):
+    if auth in ("login", "key"):
+        return "oauth_equivalent" if auth == "login" else "api"
+    # Only single-method transports can be classified from an old provider name.
+    if connection(provider) in ("codex", "antigravity"):
         return "oauth_equivalent"
-    return "api"
+    if provider in ("deepseek", "openai", "google", "router", "9router", "gemini"):
+        return "api"
+    return "unclassified"
+
+
+class Catalog:
+    """Immutable for one request. Equal start times resolve to the last approved version."""
+    def __init__(self, versions=(), note=None):
+        self.note = note
+        self.baseline = _BY_CANONICAL.copy()
+        self.timeline = {}
+        self.backfill = {}
+        for entry in versions:
+            if entry.get("withdrawn"):
+                continue
+            model, platform = entry["model"], entry["platform"]
+            base = _BY_CANONICAL.get(model)
+            factor = base.off_peak_multiplier if base else (0.5 if platform == "deepseek" else 1.0)
+            card = ModelRate(model, platform, entry["label"], *entry["prices"], factor, platform == "google")
+            if entry["fill"] and not base:
+                self.backfill.setdefault(model, (entry["at"], card))
+            self.timeline.setdefault(model, []).append((entry["start"], card))
+        for rows in self.timeline.values():
+            rows.sort(key=lambda pair: pair[0])
+
+    def at(self, model, ts):
+        rows = self.timeline.get(model)
+        if rows and ts is not None:
+            i = bisect_right(rows, ts, key=lambda pair: pair[0])
+            if i:
+                return rows[i - 1][1]
+        if ts is not None and model in self.backfill:
+            saved_at, card = self.backfill[model]
+            if ts < saved_at:
+                return card
+        return self.baseline.get(model)
+
+
+_DEFAULT = Catalog()
+_REQUEST = ContextVar("price_catalog", default=None)
+
+
+@contextmanager
+def request_catalog(load):
+    # Lazy: static assets, login and non-cost pages never open the settings socket.
+    token = _REQUEST.set([load, None])
+    try:
+        yield
+    finally:
+        _REQUEST.reset(token)
+
+
+def current():
+    request = _REQUEST.get()
+    if request is None:
+        return _DEFAULT
+    if request[1] is None:
+        request[1] = request[0]()
+    return request[1]
 
 
 def estimate_cost(
@@ -166,6 +235,8 @@ def estimate_cost(
     cache_hit=0,
     reasoning_tokens=0,
     ts=None,
+    auth=None,
+    catalog=None,
 ):
     """Estimate USD cost for a single run, step, or GĐ2 ticket turn."""
     t_in = max(0, int(tokens_in or 0))
@@ -174,7 +245,7 @@ def estimate_cost(
     t_reas = max(0, int(reasoning_tokens or 0))
 
     canonical = normalize_model(model, provider)
-    card = _BY_CANONICAL.get(canonical) if canonical else None
+    card = (catalog or current()).at(canonical, ts)
 
     billable_in_miss = max(0, t_in - t_cache)
     if card is not None and card.reasoning_added_to_output:
@@ -183,7 +254,7 @@ def estimate_cost(
         billable_out = max(t_out, t_reas) if t_out == 0 and t_reas > 0 else t_out
 
     total_tokens = t_in + billable_out
-    mode = billing_mode(provider, card, total_tokens)
+    mode = billing_mode(provider, card, total_tokens, auth)
 
     if total_tokens <= 0:
         return {
@@ -205,8 +276,8 @@ def estimate_cost(
     if card is None:
         return {
             "cost_usd": None,
-            "billing_mode": "unknown",
-            "billing_label": BILLING_LABELS["unknown"],
+            "billing_mode": mode,
+            "billing_label": BILLING_LABELS[mode],
             "pricing_model": None,
             "platform": None,
             "platform_label": None,
@@ -251,7 +322,8 @@ def estimate_cost(
     }
 
 
-def rate_cards_public():
+def rate_cards_public(ts=None):
+    catalog = current()
     return [
         {
             "model": card.canonical,
@@ -264,5 +336,6 @@ def rate_cards_public():
             "reasoning_added_to_output": card.reasoning_added_to_output,
             "is_local": card.is_local,
         }
-        for card in RATE_CARDS
+        for name in dict.fromkeys((*catalog.baseline, *catalog.timeline))
+        if (card := catalog.at(name, ts))
     ]

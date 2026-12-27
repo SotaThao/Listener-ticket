@@ -4,6 +4,10 @@ Owner/controller commands only. Nothing below has been executed on production by
 agent. Use a reviewed split commit and finish the independent production gate first.
 Keep configs, credentials, sessions, browser profiles and backups outside Git.
 
+Before inviting anyone to Listener Admin, follow the [personal accounts runbook](../Docs/02-engineering/admin-people-noissue_runbook_261227_v1.0.0.md).
+Install the Admin `people.conf` drop-in and upgrade the Admin, secrets helper, delivery workers and Listener sender together.
+The staged unit fixture does not install the drop-in.
+
 For GĐ2 on `gw-01`, check the [capture records and release checklist](../Docs/04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md) and the [worker deployment and rollback runbook](../Docs/02-engineering/gd2-runtime-noissue_runbook_261216_v1.0.0.md) for the reviewed commit. Verify free space and worker write access beside `[gd2].db_path`. Keep the two private journal files outside the image vault.
 
 ## Build stages from one commit
@@ -30,6 +34,63 @@ Server (`systemd/tg-triage.service.d/codex-app.conf`) is never installed by a de
 only `codex-app enable` writes it, from the checkout the driver runs from. The stage does not carry the
 App Server unit fixtures, so `listener/tests/test_codex_app_units.py` skips
 their cases there and runs in the full checkout.
+
+## Giá model và gói tháng
+
+Áp dụng cho bản Listener có `tg_triage.model_prices`. Chỉ thực hiện sau khi Owner duyệt cửa sổ triển khai. Ghi lại release, trạng thái các unit và bản sao các file sắp thay. Để các job ghi cài đặt và Agent đang chạy kết thúc trước khi đổi bản.
+
+1. Triển khai wheel Listener đã duyệt theo quy trình bên dưới. Dùng cùng bản cho bot, `tg-triage-secretd` và Admin. Cập nhật các bản mã đang dùng của `listener/gd2-native` theo runbook của từng worker, gồm `add-vendor.sh`, `vendor-agent.mjs`, `vendor-chat.mjs`, `gd2-runner.mjs`, `microbig-gd3.mjs` và `nexora-agent.mjs`. Khởi động lại các tiến trình giữ mã cũ theo trạng thái trước khi chuyển. Bot tự bổ sung cột `auth_kind` khi mở CSDL. Chỉ các lượt mới ghi thêm cách đăng nhập.
+2. Từ gốc cây nguồn đã duyệt, chạy bằng Bash với quyền quản trị. Dùng lại thư mục runtime của quota. Không sửa `IPAddressDeny` của Admin, không truyền key hay file môi trường của bot cho dịch vụ mới.
+
+~~~sh
+install -d -m 0755 /etc/systemd/system/tg-triage-admin.service.d
+install -m 0644 systemd/tg-triage-admin.service.d/quota.conf /etc/systemd/system/tg-triage-admin.service.d/
+install -m 0644 systemd/tg-model-prices.{service,timer,path} /etc/systemd/system/
+systemd-analyze verify /etc/systemd/system/tg-model-prices.{service,timer,path}
+systemctl daemon-reload
+systemctl try-restart tg-triage-secretd.service
+systemctl try-restart tg-triage-admin.service
+systemctl enable --now tg-model-prices.timer tg-model-prices.path
+systemctl start tg-model-prices.service
+~~~
+
+3. Kiểm tra sau cài. Timer chạy mỗi ngày và sau khi khởi động máy. Nút **Kiểm tra giá ngay** ghi `/run/tg-triage-admin/prices-asked` tối đa một lần mỗi phút. Unit path gọi cùng dịch vụ. Tiến trình dùng tài khoản tạm, chỉ đọc danh mục công khai đầy đủ của LiteLLM và models.dev, tối đa 16 MiB mỗi nguồn. File kết quả tối đa 1 MiB, thay nguyên file. Lệnh sau chỉ in mốc kiểm tra và số model theo nguồn. `None` là nguồn chưa đọc được.
+
+~~~sh
+systemctl is-active tg-model-prices.timer tg-model-prices.path
+systemctl list-timers tg-model-prices.timer
+systemctl show tg-model-prices.service -p Result -p ExecMainStatus
+/opt/agentfleet/listener/.venv/bin/python -I -B -c 'from tg_triage import model_prices as m
+d=m.validate(m.FILE.read_bytes())
+print(d["checked"], {k: len(v) if v else None for k,v in d["sources"].items()})'
+~~~
+
+Trong **AI & Provider → Giá model**, đối chiếu giờ kiểm tra, bấm kiểm tra và xem kết quả mới. Mở **Thêm model** rồi hủy để kiểm tra đường nhập tay. Kiểm tra **Chi phí** vẫn tính theo giá cũ trước khi Chủ chấp thuận thay đổi. Không lưu giá thử vào hệ thống thật. Nếu không thấy kết quả, kiểm tra `journalctl -u tg-model-prices.service`, quyền đọc file và sự hiện diện của drop-in. Một nguồn lỗi vẫn dùng được nguồn còn lại.
+
+**Quay lui.** Để dừng riêng việc lấy giá, chạy `systemctl disable --now tg-model-prices.timer tg-model-prices.path` rồi `systemctl stop tg-model-prices.service`. Nhập tay, lịch sử và gói tháng vẫn hoạt động. Để gỡ hẳn, khôi phục ba unit từ bản sao hoặc chỉ gỡ ba file trên nếu cài lần đầu, chạy `systemctl daemon-reload` và trả trạng thái ban đầu. Giữ drop-in `quota.conf` nếu quota đang dùng. Nếu cần lùi mã, khôi phục đồng bộ wheel và bộ mã GĐ2, GĐ3, rồi khởi động lại các dịch vụ trước đó đã chạy. Giữ CSDL Listener và `/var/lib/tg-triage-secretd/jobs.sqlite3` cùng WAL. Bản cũ bỏ qua cột mới và bảng `price_audit`, chỉ hiện giá có sẵn. Khi trở lại bản mới, các quyết định đã lưu vẫn còn.
+
+## Dự án chính trong Listener Admin
+
+**Cài đặt.** Triển khai cùng một bản đã duyệt cho bot, Admin, secretd và GĐ2, kể cả tệp tĩnh của Admin. Cài unit `systemd/tg-triage.service` từ bản đó rồi `systemctl daemon-reload`. Giữ các drop-in đang dùng. Bot cần `RuntimeDirectory=tg-triage-main` với mode `0711`. systemd tạo thư mục khi bot chạy. Socket `/run/tg-triage-main/control.sock` chỉ nhận lệnh từ đúng UID, GID và cgroup của secretd. Hai phía kiểm tra tiến trình qua pidfd. Giữ `ProtectSystem=strict` và giới hạn của secretd với thư mục dữ liệu Telegram. Không cấp quyền ghi /etc cho bot. Không tạo tệp cấu hình rỗng.
+
+**Kiểm tra trước và sau triển khai.**
+
+1. Ghi lại trạng thái các unit, kiểm tra không có thao tác thay key hoặc thay dự án đang chạy. Sao lưu bằng quy trình triển khai bên dưới. Xác nhận cả bốn tiến trình dùng chung tệp cấu hình, thư mục secrets và giá trị nền `GH_REPO`. Chạy `sudo /opt/agentfleet/listener/.venv/bin/tg-triage check-config --env-file /etc/agentfleet/tg-triage.env` với mã đang kiểm tra. Dùng đúng đường dẫn của stage nếu kiểm tra trước cài đặt.
+2. Sau khi cài mã và unit, khởi động lại `tg-triage-secretd.service`, `tg-triage.service`, `tg-triage-admin.service` và `tg-gd2-worker.service` nếu GĐ2 đang dùng. Kiểm tra PID, số lần tự khởi động, journal, socket của bot và **Dự án → Chi tiết**. Nếu chưa có lựa chọn lưu, nhóm vẫn theo TOML và phạm vi đã xác nhận trong sổ dự án, kho theo biến môi trường.
+3. **Kiểm tra** chỉ gửi GET. Đối chiếu ID, tên và trạng thái riêng tư. Xác nhận lại quyền của token và các quyền độc lập theo tên kho của GĐ2 khi chuyển chủ. Không tạo issue thử. Sau một lần lưu được Chủ cho phép, kiểm tra Lịch sử và `sudo stat -c '%U:%G %a %n' /etc/tg-triage/secrets/main-project.json`. Kết quả phải là `root:tglistener 640`. Admin đọc lại mỗi yêu cầu và so phiên bản với bot. GĐ2 kiểm tra trước lượt quét và trước khi ghi, tạm dừng khi đang thử cấu hình hoặc kho công khai.
+
+**Tệp và khôi phục.** Chỉ secretd ghi `/etc/tg-triage/secrets/main-project.json` (hoặc thư mục secrets đã cấu hình). Tệp lưu nhóm, tên nhóm, mốc thời gian nhận tin mới, quyền quyết định, tên và ID kho, tên ban đầu dùng để tra cứu ticket, phiên bản, người và giờ thay đổi cùng lựa chọn trước. Không có token hay nội dung tin. Bản sao riêng ở `.prev/main-project.json`. Nhật ký phục hồi ở `/var/lib/tg-triage-secretd/main-project-recovery.json`, đi kèm cơ sở dữ liệu công việc và audit hiện có. Không chép nội dung này vào Git. Khi mất điện, để secretd đối chiếu bản ghi audit với công việc dang dở trước khi cho phép lần ghi kế tiếp. Bản chưa ghi nhận được khôi phục. Bản đã ghi nhận được kích hoạt lại. Nếu không xác nhận được, kiểm tra `secretd --list-recovery` và journal trước khi xử lý thủ công.
+
+**Quay lại.** Ưu tiên **Quay về lựa chọn trước** trong Admin. Nếu phải gỡ hẳn lựa chọn hoặc lùi về release chưa hỗ trợ nó, làm trong cửa sổ bảo trì sau khi đảm bảo không có việc dở dang. Dừng các unit đang dùng và ngăn thao tác Admin mới. Kiểm tra lại nhóm, Ops và quyền quyết định trong TOML, phạm vi wildcard đã chốt và ID GitHub thực của tên trong `GH_REPO`. Nếu tên cũ đổi chủ hoặc không còn đúng ID, giữ bot dừng. Không khởi động bản cũ với một tên kho chưa xác minh.
+
+~~~sh
+# Chạy với quyền root, sau khi đã kiểm tra các điều kiện trên.
+backup=$(mktemp -d /root/tg-main-backup.XXXXXXXX)
+mv /etc/tg-triage/secrets/main-project.json "$backup/main-project.json"
+/opt/agentfleet/listener/.venv/bin/tg-triage check-config --env-file /etc/agentfleet/tg-triage.env
+~~~
+
+Gỡ tệp đang dùng khôi phục nguồn cấu hình ban đầu. Giữ nguyên TOML, env, cơ sở dữ liệu, audit và sổ dự án. Khi cần phục hồi, cài lại đúng bản đã kiểm tra bằng `install -o root -g tglistener -m 0640 "$backup/main-project.json" /etc/tg-triage/secrets/main-project.json` rồi kiểm tra cấu hình. Chỉ khởi động lại các unit vốn đang sử dụng khi cấu hình và quyền truy cập đã đúng. Kiểm tra lại danh sách nhóm và kho trong Admin.
 
 ## Listener key cut-over (giai đoạn 1)
 
@@ -1690,6 +1751,7 @@ for 24h after cutover; offline tests do not establish those production facts.
 
 | Ngày | Thay đổi |
 |---|---|
+| 2026-12-27 | Cài đặt, kiểm tra, khôi phục và gỡ cấu hình dự án chính của Listener Admin. |
 | 2026-12-09 (GATE 0b vòng 3) | Replay dựng cohort theo lô và giữ `input_not_provable` ngoài mọi cổng. `--diagnostic-reconstructed` là chế độ chẩn đoán riêng. |
 | 2026-12-10 (GATE 0b closeout) | Audit lịch sử thiếu bằng chứng để so đầu vào. Cổng replay báo thiếu mẫu trước khi gửi. Lượt PR-2 dùng cổng synthetic 15 ca đã đóng băng và cửa sổ App Server độc quyền, giữ canary/drill sau chuyển riêng. |
 | 2026-12-09 (GATE 0b vòng 2) | Mục "Chuyển phân loại tin": lệnh preflight dùng đúng layout stage (`<LISTENER_STAGE>/source/scripts`, `source/listener`, không có `.venv`) với interpreter production và `PYTHONPATH` của mã ứng viên; mã riêng cho từng lần chuyển (`<ROLLOUT_ID>`) cho backup cấu hình, cấu hình stage (thư mục `0750 root:tglistener`) và bản sao DB (thư mục `0700 tglistener`); replay mô tả cohort có bằng chứng, hạn chót riêng cho từng lô, lô đã gửi và lô chấm được, `--strict-history`, dòng tóm tắt mỗi pass và `--compare` quyết mã thoát sau cả hai pass; lúc đổi socket dừng Admin (driver bật lại nó) và kiểm lại không còn phiên ngay trước restart; rollback khi bot đã dừng kiểm cấu hình cũ, kiểm socket, khởi động bot bằng systemd và đọc sức khoẻ. |

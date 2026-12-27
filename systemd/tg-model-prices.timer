@@ -1,0 +1,11 @@
+[Unit]
+Description=Check public model prices once a day
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*-*-* 05:00:00 Asia/Ho_Chi_Minh
+RandomizedDelaySec=5min
+Unit=tg-model-prices.service
+
+[Install]
+WantedBy=timers.target

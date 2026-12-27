@@ -262,7 +262,7 @@ class ReproTrace:
         self._tokens = dict(tokens_in=0, tokens_out=0, cache_hit_tokens=0)
         self._reasoning = None
         self._provider = self._model = self._finish = None
-        self._effort = None
+        self._effort = self._auth_kind = None
         self._closed = False
         self._latency = 0
 
@@ -369,6 +369,8 @@ class ReproTrace:
                 self._provider = _token(provider) or self._provider
                 self._model = details.get('model') or self._model
                 self._effort = _token(effort)
+                auth = getattr(reply, 'auth_kind', None)
+                self._auth_kind = details['auth_kind'] = auth if auth in ('key', 'login') else None
             # The provider that ran the call (the trace names the App Server link `codex_app_server`).
             log.record_model_call(self._store, self.run_id, seq, link=link, provider=(
                 'app_server' if link == 'codex_app_server' else link if link != 'listener' else None),
@@ -430,6 +432,7 @@ class ReproTrace:
             if clean:
                 group['counters'] = dict(sorted(clean.items())[:16])
             values = dict(model=self._model, provider=self._provider, effort=self._effort, finish_reason=self._finish,
+                          auth_kind=self._auth_kind,
                           reasoning_tokens=self._reasoning, error_class=None if outcome == 'ok' else outcome,
                           outcomes_json=_dump([group]),
                           model_calls=max(self._model_calls, clean.get('model_calls', 0)),

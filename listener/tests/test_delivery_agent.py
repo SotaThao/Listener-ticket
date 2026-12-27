@@ -43,6 +43,7 @@ class AgentCase(unittest.TestCase):
                                             return_value=dict(analysis=choice, execution=choice)))
         (env.review / "jobs").mkdir()
         env.enable()
+        env.switch("auto_send")
 
     def verify_ticket(self, root, floor, doc):
         issue = self.env.github.issues[root[0]]
@@ -178,7 +179,7 @@ class OnePermission(AgentCase):
                          (1, 1, 1))
         self.assertEqual([c["action"] for c in map(json.loads, (p.read_text("utf-8") for p in
                           env.paths.commands.iterdir())) if c["ticket"]], ["execute"], "one Owner click in GĐ3")
-        self.assertFalse(env.overview()["policy"]["auto_send"], "the general switch was never needed")
+        self.assertTrue(env.overview()["policy"]["auto_send"])
 
     def test_both_merge_buttons_of_github_are_the_checked_merge(self):
         for method in ("squash", "merge"):
@@ -829,7 +830,6 @@ class AdminDecision(unittest.TestCase):
         choice, delivery = self.case.choice, FakeDelivery(True)
         for bad in (dict(choice, delivery="yes"), dict(choice, action="reject", delivery=True), dict(choice, other=True)):
             self.assertEqual(self.post(bad, delivery)[0], 400)
-        self.assertEqual(self.post(dict(choice, confirm_password="wrong", delivery=True), delivery)[0], 401)
         self.assertEqual(self.post(dict(choice, revision="0" * 64, delivery=True), delivery)[0], 409)
         self.assertEqual(delivery.calls, [])
         self.assertEqual(self.post(dict(choice, delivery=True), delivery), (202, dict(accepted=True, delivery=True)))

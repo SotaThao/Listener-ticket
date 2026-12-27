@@ -54,6 +54,7 @@ CATALOG = {
     CODEX_MODEL_NAME: "Model Code Repro (App Server)",
 }
 RESOURCE_LABELS = {
+    "main-project.json": "Dự án chính",
     **CATALOG,
     workflow_models.ASSISTANT: "Model Assistant",
     workflow_models.LIMITS: "Dự phòng khi App Server hết hạn mức",

@@ -488,14 +488,20 @@ def main(argv=None, *, editor_factory=None) -> int:
                         store.enable_topic_registry()
                     from .telegram_io import run
                     # Fail at startup, not per window, when the topics prompt is not installed.
+                    from .main_project import ledger_config
+                    from .main_github import MainGitHub, MainUploader
+                    config = ledger_config(config)
                     classifier = _build_classifier(config, store)
-                    github = (GitHubIssues(config.gh_repo, config.gh_token)
-                              if config.mode == "live" else None)
+                    github = None
+                    if config.mode == "live":
+                        github = (MainGitHub(config) if config.main_project
+                                  else GitHubIssues(config.gh_repo, config.gh_token))
                     # GĐ1 uses the CLI uploader unless a test injects an editor.
                     editor = uploader = None
                     if config.mode == "live":
                         if editor_factory is None:
-                            uploader = GhCliUploader(config.gh_repo, config.gh_token)
+                            uploader = (MainUploader(config, github) if config.main_project
+                                        else GhCliUploader(config.gh_repo, config.gh_token))
                         else:
                             editor = editor_factory(store, config)
                             from .editor_supervisor import SupervisedEditor

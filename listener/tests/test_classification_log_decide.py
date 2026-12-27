@@ -66,8 +66,8 @@ class ClassificationLogDecideTests(unittest.TestCase):
         with store.connection:
             log.init_store(store.connection)
         migrated, = store.connection.execute('SELECT * FROM classification_runs')
-        self.assertEqual(tuple(migrated.keys()), (*columns, 'code_precheck_json', 'log_thread_id'))
-        self.assertEqual(tuple(migrated), (*original, None, None))
+        self.assertEqual(tuple(migrated.keys()), (*columns, 'code_precheck_json', 'log_thread_id', 'auth_kind'))
+        self.assertEqual(tuple(migrated), (*original, None, None, None))
         lookup = store.connection.execute('EXPLAIN QUERY PLAN SELECT run_id FROM classification_runs '
                                           'WHERE chat_id=? ORDER BY run_id DESC LIMIT 500', (-1,)).fetchall()
         thread = store.connection.execute('EXPLAIN QUERY PLAN SELECT COUNT(*) FROM classification_runs '

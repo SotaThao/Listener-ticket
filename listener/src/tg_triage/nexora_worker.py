@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from . import delivery_files as files, delivery_gate as gate, nexora_git as git, nexora_proof as proof
+from . import delivery_people
 from .delivery_flow import SHA256, PLACEHOLDER, check_text, needs_description
 from .delivery_github import GitHubError
 from .delivery_profiles import NEXORA, TARGETS
@@ -185,7 +186,7 @@ class Worker:
                     continue
                 try:
                     self.advance(n)
-                except git.Waiting:
+                except (git.Waiting, delivery_people.Pending):
                     pass
                 except ERRORS as error:
                     if self.s.ticket(n):
@@ -204,6 +205,7 @@ class Worker:
             key = name[:-5]
             if not SHA256.fullmatch(key) or self.s.one("SELECT 1 FROM commands WHERE command_id=?", key):
                 continue
+            validated = None
             try:
                 c = files.read_json(self.paths.commands / name, 16384, keys=_COMMAND_KEYS)
                 a, n, payload = c["action"], c["ticket"], c["payload"]
@@ -214,6 +216,7 @@ class Worker:
                 require(gate.valid_vector(snapshot) and set(snapshot["tickets"]) == ({str(n)} if n else set())
                         and all(type(snapshot[k]) is int for k in gate.COUNTERS)
                         and (not n or type(snapshot["tickets"][str(n)]["reply"]) is int), REVOKED)
+                validated = c
                 if not narrowing(a, payload):
                     require(c["store"] == self.store_id and 0 <= self.clock()-c["at"] <= 900
                             and c["revision"] == (self.s.ticket(n) if n else self.s.policy())["revision"], CHANGED)
@@ -223,14 +226,21 @@ class Worker:
                 with self.s.tx():
                     self.command(c)
                     self.record(c)
+            except delivery_people.Pending:
+                # Keep the unconsumed command, including its original 900 second deadline.
+                continue
             except ERRORS as error:
-                self.s.insert("commands", command_id=key, action="rejected", actor="worker", status="rejected",
-                              code=reason(error), at=self.s.now())
+                if validated is None:  # Never attribute malformed input to the actor it claims.
+                    self.s.insert("commands", command_id=key, action="rejected", actor="worker", status="rejected",
+                                  code=reason(error), at=self.s.now())
+                else:
+                    with self.s.tx():
+                        self.record(validated, reason(error))
 
-    def record(self, c):
+    def record(self, c, code=None):
         self.s.insert("commands", command_id=c["command_id"], action=c["action"], ticket=c["ticket"],
-                      actor=c["actor"], status="accepted", at=self.s.now())
-        self.s.audit(c["actor"], c["action"], ticket=c["ticket"])
+                      actor=c["actor"], status="rejected" if code else "accepted", code=code, at=self.s.now())
+        self.s.audit(c["actor"], c["action"], ticket=c["ticket"], detail=dict(result=code) if code else None)
 
     def command(self, c):
         a, n, p, ledger = c["action"], c["ticket"], c["payload"], c["ledger"]
@@ -288,6 +298,7 @@ class Worker:
             require(self.s.approval(n, "execute") and row["github_number"] == p["pr"]
                     and row["head_sha"] == p["head_sha"], CHANGED)
             if a == "merge":
+                require(delivery_people.can_merge(self.paths, c, row["target"]), REVOKED)
                 require(row["state"] == "merge_wait" and row["can_merge"]
                         and all(row[k] == p[k] for k in ("base_sha", "tree_sha")), CHANGED)
             else:
@@ -440,6 +451,9 @@ class Worker:
             if precheck:
                 precheck()
             self.authorise(n, kind, target, vector)
+        except delivery_people.Pending:
+            self.finish(key, claim, "not_sent", "retry")
+            raise
         except ERRORS:
             # Our own check stopped it before the call, so the next pass may simply try again.
             self.finish(key, claim, "not_sent", "retry")
@@ -710,7 +724,8 @@ class Worker:
                 self.finish(op["op_key"], op["claim"], "done", result)
         for kind in ("ready", "merge"):
             approval = self.merge_approval(n, row, vector)
-            if not (method and approval and approval["kind"] == "merge" and 0 <= self.clock()-approval["at"] <= 900):
+            if not (method and approval and approval["kind"] == "merge" and 0 <= self.clock()-approval["at"] <= 900
+                    and delivery_people.can_merge(self.paths, approval, target)):
                 self.withdraw(n, row, "Lượt duyệt gộp đã hết hiệu lực")
                 raise Hold("Lượt duyệt gộp đã hết hiệu lực")
             pr = git.pull(hub, info, row)
@@ -727,6 +742,9 @@ class Worker:
                         and current["merge_commit_sha"] == pr["merge_commit_sha"] and tip == git.ref(hub, target)
                         and current["mergeable"] is True
                         and (kind == "ready" or current["mergeable_state"] == "clean"), CHANGED)
+                if not 0 <= self.clock()-approval["at"] <= 900 or not delivery_people.can_merge(self.paths, approval, target):
+                    self.withdraw(n, row, REVOKED)
+                    raise Hold(REVOKED)
             if kind == "ready":
                 if pr["draft"] is False:
                     settle("ready", pr["node_id"])
@@ -1004,8 +1022,6 @@ class Worker:
         self.s.replace("releases", ticket=n, release_id=rid, versions=json.dumps(versions), checked_at=self.now())
         directory = self.paths.view / "releases"
         directory.mkdir(mode=0o750, exist_ok=True)
-        files.write_json(directory / f"{n}.json", dict(schema=1, issue_id=t["issue_id"], release_id=rid, versions=versions,
-                         verdict="fixed", vector=vector, at=self.now()))
         self.s.move(n, "reply_wait")
         if not t["source_sha"] and t["verify_id"]:
             receipt = self.receipt(t["verify_id"])
@@ -1019,6 +1035,10 @@ class Worker:
                 raise Stuck("Chưa xác nhận được tin gốc trên Telegram")
         kind = "send" if t["source_sha"] else "verify"
         approval = self.s.approval(n, "reply")
+        if kind == "send" and not approval and self.effective()["auto_send"]:
+            vector["auto_send_off"] = self.s.policy()["auto_send_off"]
+        files.write_json(directory / f"{n}.json", dict(schema=1, issue_id=t["issue_id"], release_id=rid, versions=versions,
+                         verdict="fixed", vector=vector, at=self.now()))
         origin = "owner" if approval else "auto"
         if kind == "send":
             if missing:
@@ -1029,7 +1049,7 @@ class Worker:
             if approval:
                 require(approval["binding_sha"] == rid and json.loads(approval["vector"]) == vector
                         and 0 <= self.clock()-approval["at"] <= 900, REVOKED)
-            elif previous and previous["code"] != "expired" or t["content_changed"]:
+            elif vector["auto_send_off"] is None or previous and previous["code"] != "expired" or t["content_changed"]:
                 self.actions[n] = ["approve_send"]
                 return
             if "fe" in versions:

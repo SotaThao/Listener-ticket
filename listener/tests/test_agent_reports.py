@@ -264,6 +264,34 @@ class ReportApiTests(unittest.TestCase):
             self.assertEqual(self.http.request(self.api+suffix,cookie=self.cookie)[0],404)
         self.assertIn(self.http.request(self.api+"/34",cookie=self.cookie,method="POST",body={})[0],(404,405))
 
+    def test_summary_only_exposes_bounded_relative_file_names_from_the_best_source(self):
+        self.save("start.json", BASE)
+        plan = dict(PLAN, findings=[dict(path=FILE, observation="PRIVATE"), dict(path=FILE), {},
+                                    dict(path="../escape"), dict(path=123), dict(path=".env")])
+        item = dict(number=34, state="awaiting-approval", plan=plan)
+        self.save("issue-34.json", item)
+        status, _, body = self.http.request(self.api, cookie=self.cookie)
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"PRIVATE", body)
+        self.assertEqual(json.loads(body)["items"][0]["files"], dict(source="plan", paths=[dict(repo="", path=FILE)]))
+        changed = ["src/main.ts", "src/main.ts", None, "/absolute", "C:/drive", "src\\x", "a//b",
+                   "a/./b", "a/../b", "x\ny", "s"*251, "src/other.ts"]
+        self.save("issue-34.json", dict(item, state="review-ready", changed=changed, patch="PRIVATE"))
+        with patch.object(admin, "_report_file", wraps=admin._report_file) as read:
+            summary = admin._report(self.root, 34, False)
+            read.assert_called_once_with(self.root, "issue-34.json", 131072)
+        self.assertEqual(summary["files"], dict(source="patch", paths=[dict(repo="", path=name)
+                                                                       for name in ("src/main.ts", "src/other.ts")]))
+        self.assertNotIn("patch", summary)
+        with self.assertRaises(FileNotFoundError):
+            admin._report(self.root, 34, True)
+        self.save("issue-34.json", dict(item, changed=[f"{i}.js" for i in range(200)]))
+        self.assertEqual(len(admin._report(self.root, 34, False)["files"]["paths"]), 12)
+        for bad in (dict(plan={"findings": "bad"}, changed="bad"), dict(state="closed"), dict(state="rejected"),
+                    dict(state="cancelled")):
+            self.save("issue-34.json", dict(item, **bad))
+            self.assertNotIn("files", admin._report(self.root, 34, False))
+
     def test_png_gate(self):
         self.save("start.json",BASE)
         self.save("issue-34.json",dict(number=34,state="awaiting-approval",plan=dict(PLAN,ui=True)))

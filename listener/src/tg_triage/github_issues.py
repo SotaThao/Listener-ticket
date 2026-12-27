@@ -43,7 +43,7 @@ class GitHubIssues:
             raise ValueError("GH_REPO: expected owner/repo")
         if not token.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
             raise ValueError("GH_TOKEN: expected non-empty token without control characters")
-        self.repo = repo
+        self.repo = self.destination = repo
         self._token = token
         self.opener = build_opener(_NoRedirect()).open if opener is None else opener
 
@@ -52,7 +52,7 @@ class GitHubIssues:
             raise ValueError("Issue labels must come from the fixed label set")
         body = {"title": issue.title, "body": issue.body, "labels": list(issue.labels)}
         request = Request(
-            f"https://api.github.com/repos/{self.repo}/issues",
+            f"https://api.github.com/repos/{self.destination}/issues",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
             headers={"Authorization": f"Bearer {self._token}",
                      "Accept": "application/vnd.github+json",
@@ -67,7 +67,7 @@ class GitHubIssues:
             url = data.get("html_url")
             if type(number) is not int or number <= 0:
                 raise ValueError
-            expected = f"https://github.com/{self.repo}/issues/{number}"
+            expected = f"https://github.com/{self.destination}/issues/{number}"
             if not isinstance(url, str) or url.casefold() != expected.casefold():
                 LOG.warning("GitHub URL mismatch issue_number=%s", number)
             # A usable number proves creation even if optional URL metadata is bad.
@@ -93,7 +93,7 @@ class GitHubIssues:
         if type(issue_number) is not int or issue_number <= 0 or not isinstance(body, str) or not body.strip():
             raise ValueError("Invalid issue comment")
         request = Request(
-            f"https://api.github.com/repos/{self.repo}/issues/{issue_number}/comments",
+            f"https://api.github.com/repos/{self.destination}/issues/{issue_number}/comments",
             data=json.dumps({"body": body}, ensure_ascii=False).encode("utf-8"), method="POST",
             headers={"Authorization": f"Bearer {self._token}",
                      "Accept": "application/vnd.github+json", "Content-Type": "application/json",
@@ -126,7 +126,7 @@ class GitHubIssues:
             raise BudgetExhausted('decision_deadline_exhausted')
         headers={"Authorization":f"Bearer {self._token}","Accept":"application/vnd.github+json",
                  "Content-Type":"application/json","X-GitHub-Api-Version":"2022-11-28"}
-        request=Request(f'https://api.github.com/repos/{self.repo}/issues/{number}',
+        request=Request(f'https://api.github.com/repos/{self.destination}/issues/{number}',
             data=json.dumps(payload,ensure_ascii=False).encode() if payload is not None else None,
             method=method,headers=headers)
         try:
@@ -136,7 +136,7 @@ class GitHubIssues:
                 data=json.loads(raw)
                 response_etag=getattr(response,'headers',{}).get('ETag')
             if (not isinstance(data,dict) or data.get('number')!=number or type(data.get('number')) is not int
-                    or data.get('html_url','').casefold()!=f'https://github.com/{self.repo}/issues/{number}'.casefold()
+                    or data.get('html_url','').casefold()!=f'https://github.com/{self.destination}/issues/{number}'.casefold()
                     or not isinstance(data.get('body'),str) or not isinstance(data.get('title'),str)):
                 raise ValueError
             return data,response_etag
@@ -237,7 +237,7 @@ class GitHubIssues:
         from http.client import HTTPException
 
         try:
-            resource = "/user" if viewer else f"/repos/{self.repo}" + (f"/{path}" if path else "")
+            resource = "/user" if viewer else f"/repos/{self.destination}" + (f"/{path}" if path else "")
             request = Request(
                 "https://api.github.com" + resource,
                 method="GET",
@@ -314,7 +314,7 @@ class GitHubIssues:
             monitor.start()
             if cancel.is_set() or time.monotonic() >= deadline:
                 raise ValueError
-            connection.request('GET', f'/repos/{self.repo}/issues/{number}', headers={
+            connection.request('GET', f'/repos/{self.destination}/issues/{number}', headers={
                 'Authorization': f'Bearer {self._token}', 'Accept': 'application/vnd.github+json',
                 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'tg-triage',
             })
@@ -326,7 +326,7 @@ class GitHubIssues:
             if len(raw) > cap or cancel.is_set() or time.monotonic() >= deadline:
                 raise ValueError
             data = json.loads(raw)
-            expected = f'https://github.com/{self.repo}/issues/{number}'
+            expected = f'https://github.com/{self.destination}/issues/{number}'
             if (not isinstance(data, dict) or type(data.get('number')) is not int or data['number'] != number
                     or str(data.get('html_url', '')).casefold() != expected.casefold() or 'pull_request' in data
                     or data.get('state') not in ('open', 'closed') or not isinstance(data.get('title'), str)
@@ -355,7 +355,7 @@ class GitHubIssues:
         data, _ = self._readback_get("")
         return (isinstance(data, dict) and data.get("id") == 1411467012
                 and isinstance(data.get("full_name"), str)
-                and data["full_name"].casefold() == self.repo.casefold()
+                and data["full_name"].casefold() == self.destination.casefold()
                 and data.get("private") is True and data.get("visibility") == "private")
 
     def issue_node(self, number: int) -> str:
@@ -366,7 +366,7 @@ class GitHubIssues:
         if not isinstance(data, dict):
             raise GitHubError("Invalid issue node readback")
         url, node_id = data.get("html_url"), data.get("node_id")
-        expected_url = f"https://github.com/{self.repo}/issues/{number}"
+        expected_url = f"https://github.com/{self.destination}/issues/{number}"
         if (type(data.get("number")) is not int or data["number"] != number
                 or not isinstance(url, str) or url.casefold() != expected_url.casefold()
                 or "pull_request" in data or not isinstance(node_id, str) or not node_id.strip()):
@@ -393,7 +393,7 @@ class GitHubIssues:
         if type(max_pages) is not int or max_pages <= 0:
             raise ValueError("Invalid issue comment page limit")
 
-        expected_url = f"https://api.github.com/repos/{self.repo}/issues/{number}"
+        expected_url = f"https://api.github.com/repos/{self.destination}/issues/{number}"
         comments = []
         # Long comment bodies need smaller batches than lightweight REST lists.
         per_page = 15
@@ -421,7 +421,7 @@ class GitHubIssues:
         comment, _ = self._readback_get(f"issues/comments/{comment_id}")
         fields = self._comment_fields(comment)
         issue_url = comment.get("issue_url")
-        issue_pattern = rf"https://api\.github\.com/repos/{re.escape(self.repo)}/issues/[1-9][0-9]*"
+        issue_pattern = rf"https://api\.github\.com/repos/{re.escape(self.destination)}/issues/[1-9][0-9]*"
         if (fields["id"] != comment_id or not isinstance(issue_url, str)
                 or not re.fullmatch(issue_pattern, issue_url, re.IGNORECASE | re.ASCII)):
             raise GitHubError("Invalid issue comment readback")

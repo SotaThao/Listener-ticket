@@ -78,6 +78,10 @@
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>
             <span>Key &amp; Secrets</span>
           </a>
+          <a id="people-link" href="#people">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a7 6 0 0 1 14 0v2M16 4a4 4 0 0 1 0 8m3 3q3 1 3 6"/></svg>
+            <span>Người dùng</span>
+          </a>
           <a id="res-history-link" href="#secrets/history" data-resource-link="history">
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
             <span>Lịch sử thay đổi</span>
@@ -111,6 +115,7 @@
           </div>
         </div>
         <div class="topbar-right">
+          <button id="personal-button" class="action-btn" type="button" aria-haspopup="dialog" title="Đổi mật khẩu" hidden></button>
           <span id="live-status" class="live" data-status="offline" hidden>
             <span class="dot" aria-hidden="true"></span>
             <span id="connection-label" role="status">Đang kết nối</span>
@@ -161,13 +166,82 @@
         <div class="c">
           <h2 id="login-title">Đăng nhập</h2>
           <form id="login-form" method="post" action="/api/login">
+            <label for="login-name">Tên đăng nhập <span class="agent-note">· Chủ để trống</span></label>
+            <input id="login-name" class="field" type="text" autocomplete="username" maxlength="60">
             <label for="password">Mật khẩu</label>
             <input id="password" class="field" type="password" autocomplete="current-password" aria-describedby="login-error" required>
             <p id="login-error" class="error login-error" role="alert" hidden></p>
             <button id="login-submit" class="action-btn" type="submit">Đăng nhập</button>
           </form>
+          <form id="invitation-form" method="post" hidden>
+            <label for="invitation-password">Mật khẩu mới · ít nhất 12 ký tự</label>
+            <input id="invitation-password" class="field" type="password" autocomplete="new-password" minlength="12" required>
+            <label for="invitation-repeat">Nhập lại mật khẩu</label>
+            <input id="invitation-repeat" class="field" type="password" autocomplete="new-password" required>
+            <p id="invitation-error" class="error" role="alert" hidden></p>
+            <button id="invitation-submit" class="action-btn" type="submit">Đặt mật khẩu</button>
+            <a href="/" class="delivery-link">Quay lại đăng nhập</a>
+          </form>
         </div>
       </section>
+
+  <main id="people-dashboard" aria-labelledby="people-title" hidden>
+    <div class="people-heading">
+      <div><h2 id="people-title">Người dùng</h2><p class="agent-note">Mỗi người chỉ thấy ticket trong dự án được giao.</p></div>
+      <button type="button" class="action-btn secret-primary" id="people-add">Mời người dùng</button>
+    </div>
+    <p id="people-status" role="status" hidden></p>
+    <div id="people-list"></div>
+    <h3>Quyền theo vai trò</h3>
+    <table class="people-rights">
+      <thead><tr><th>Vai trò</th><th>Việc được làm</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Người xem</th><td>Xem ticket, tiến trình, ảnh và bản vá.</td></tr>
+        <tr><th scope="row">Người duyệt</th><td>Thêm quyền trả lời GĐ2, duyệt, yêu cầu sửa, từ chối, hủy, dừng và tiếp tục từng ticket. Được sửa và gửi phản hồi Telegram. Chỉ merge khi Chủ cấp quyền theo dự án.</td></tr>
+        <tr><th scope="row">Chủ</th><td>Toàn quyền. Chỉ Chủ được merge vào master của Nexora, xác nhận trang thật, quản lý tài khoản và cài đặt.</td></tr>
+      </tbody>
+    </table>
+  </main>
+
+  <dialog id="people-dialog" class="filter-dialog" aria-labelledby="person-title">
+    <form id="person-form" method="post">
+      <h2 id="person-title"></h2>
+      <p id="person-note" class="agent-note"></p>
+      <div id="person-fields">
+        <label for="person-name">Tên đăng nhập</label>
+        <input id="person-name" class="field" maxlength="60" autocomplete="off" required>
+        <label for="person-role">Vai trò</label>
+        <div class="control"><select id="person-role">
+          <option value="viewer">Người xem</option><option value="reviewer">Người duyệt</option>
+        </select></div>
+        <fieldset id="person-projects"><legend>Dự án được giao</legend></fieldset>
+      </div>
+      <label id="person-old-label" for="person-old">Mật khẩu Admin</label>
+      <input id="person-old" class="field" type="password" autocomplete="current-password" required>
+      <div id="person-passwords">
+        <label for="person-new">Mật khẩu mới · ít nhất 12 ký tự</label>
+        <input id="person-new" class="field" type="password" autocomplete="new-password" minlength="12" required>
+        <label for="person-repeat">Nhập lại mật khẩu</label>
+        <input id="person-repeat" class="field" type="password" autocomplete="new-password" required>
+      </div>
+      <p id="person-error" class="error" role="alert" hidden></p>
+      <div class="filter-actions">
+        <button class="action-btn" type="button" id="person-cancel">Hủy</button>
+        <button class="action-btn secret-primary" type="submit" id="person-submit">Lưu</button>
+      </div>
+    </form>
+    <div id="person-result" hidden>
+      <h2 id="person-link-title">Liên kết mời</h2>
+      <p id="person-expires"></p>
+      <label for="person-url">Sao chép ngay. Liên kết chỉ hiện một lần.</label>
+      <input id="person-url" class="field" readonly autocomplete="off">
+      <p id="invite-copy-status" role="status">Gửi riêng cho người nhận. Hệ thống không gửi email.</p>
+      <div class="filter-actions">
+        <button type="button" class="action-btn" id="person-done">Đóng</button>
+        <button type="button" class="action-btn secret-primary" id="person-copy">Sao chép</button>
+      </div>
+    </div>
+  </dialog>
 
   <main id="agent-dashboard" hidden>
     <p id="stages-off" class="stages-off" role="status" hidden><span id="stages-off-text"></span> <a href="#secrets/projects">Mở Dự án</a></p>
@@ -195,7 +269,6 @@
       </div>
       <div class="delivery-phase">
         <span id="delivery-phase" class="delivery-tag" role="status"></span>
-        <button type="button" class="action-btn" id="confirm-lock" hidden></button>
         <button type="button" class="action-btn delivery-stop delivery-danger" id="delivery-stop">Dừng khẩn cấp</button>
       </div>
     </div>
@@ -213,13 +286,18 @@
       <p id="agent-status" role="status" class="agent-note"></p>
       <ol id="agent-list"></ol>
     </aside>
-    <section class="agent-detail" aria-label="Chi tiết báo cáo">
-      <button class="action-btn" id="agent-back" type="button">Danh sách ticket</button>
-      <div id="delivery-card" hidden></div>
+    <section class="agent-detail" aria-label="Chi tiết ticket">
+      <div class="ticket-head">
+        <button class="action-btn" id="agent-back" type="button">Danh sách ticket</button>
+        <div id="delivery-card"></div>
+      </div>
+      <div id="ticket-steps"></div>
       <div id="agent-body"></div>
-      <div id="delivery-detail" hidden></div>
     </section>
   </main>
+  <div id="decision-dock" hidden>
+    <button type="button" class="action-btn" id="decision-jump" aria-controls="ticket-decision">↑ Việc tiếp theo</button>
+  </div>
 
   <main id="batch-dashboard" hidden>
     <aside class="batch-sidebar" aria-labelledby="batches-title">
@@ -335,6 +413,7 @@
         </div>
         <button id="costs-refresh" type="button" class="action-btn">Làm mới</button>
       </div>
+      <div id="costs-prices" class="price-area" hidden></div>
       <div class="costs-toolbar" aria-label="Bộ lọc thống kê chi phí">
         <div class="costs-filter-group" role="group" aria-label="Khoảng thời gian">
           <button type="button" class="chip" data-cost-days="1" aria-pressed="false">24 giờ</button>
@@ -378,7 +457,7 @@
               <th scope="col" class="num-col">Token In / Cache</th>
               <th scope="col" class="num-col">Token Out</th>
               <th scope="col" class="num-col">API trực tiếp</th>
-              <th scope="col" class="num-col">Quy đổi OAuth</th>
+              <th scope="col" class="num-col">Quy đổi API</th>
               <th scope="col" class="num-col">Tổng ước tính ($)</th>
             </tr></thead>
             <tbody id="costs-stage-rows"></tbody>
@@ -453,11 +532,11 @@
       <details class="costs-note-box">
         <summary>Ghi chú đơn giá API áp dụng</summary>
         <p class="batch-note">
-          Ước tính theo đơn giá công bố của từng nền tảng (USD / 1 triệu token):
-          DeepSeek tự áp hệ số Off-Peak 0.5× ngoài khung Peak (T2–T6 01:00–04:00 &amp; 06:00–10:00 UTC);
-          Google Gemini cộng reasoning token vào giá Output;
-          OpenAI qua Codex App Server (OAuth) được đánh nhãn <strong>Quy đổi API</strong> để phân biệt với chi phí API trả trực tiếp;
-          Ollama local tính $0. Mỗi lượt GĐ2 và GĐ3 được ghi vào danh sách khi chạy xong, kể cả lượt GĐ3 không đạt.
+          Mỗi lượt dùng giá có hiệu lực khi chạy. Gemini cộng token suy luận vào đầu ra.
+          DeepSeek Flash và V4 Pro giảm 50% ngoài giờ cao điểm (thứ Hai đến thứ Sáu, 8–11 giờ và 13–17 giờ Việt Nam).
+          Đăng nhập bằng tài khoản được ghi là <strong>Quy đổi API</strong>. Dùng key được ghi là <strong>API trực tiếp</strong>.
+          Lượt cũ thiếu thông tin thanh toán được ghi riêng. Phí gói tháng không chia cho ticket.
+          Ollama chạy tại máy tính $0. Lượt GĐ2 và GĐ3 được ghi khi chạy xong, kể cả lượt GĐ3 không đạt.
         </p>
       </details>
     </div>
@@ -506,10 +585,10 @@
                   <label>Repo GitHub<input id="project-repo" class="field" placeholder="owner/repo" maxlength="180" spellcheck="false"></label>
                   <label>Tên hiển thị<input id="project-name" class="field" placeholder="Microbig" maxlength="80"></label>
                 </div>
-                <div class="profiles-actions">
+                <div class="profiles-actions project-credentials">
                   <div class="project-credential-field">
                     <label for="project-credential">Token GitHub</label>
-                    <select id="project-credential" class="field">
+                    <select id="project-credential" class="field" aria-describedby="project-access">
                       <option value="default">Dùng token GitHub hiện tại</option>
                       <option id="project-saved" value="saved" hidden>Dùng token riêng đã lưu</option>
                       <option value="custom">Nhập token riêng</option>
@@ -550,13 +629,13 @@
               <div class="profiles-fields">
                 <div><label for="project-password">Mật khẩu Admin</label>
                   <input id="project-password" class="field" type="password" autocomplete="off" placeholder="Nhập lại mật khẩu" required aria-describedby="project-password-note">
-                  <p id="project-password-note" class="batch-note">Mỗi lần đổi cấu hình dự án đều cần mật khẩu.</p>
                 </div>
                 <div class="profiles-actions">
                   <button id="project-save" type="submit" class="action-btn secret-primary">Lưu thử nghiệm</button>
                   <button id="project-cancel" type="button" class="action-btn">Hủy</button>
                 </div>
               </div>
+              <p id="project-password-note" class="batch-note">Mỗi lần đổi cấu hình dự án đều cần mật khẩu.</p>
             </form>
           </div>
         </div>
@@ -567,6 +646,7 @@
           <div class="secret-panel-heading">
             <h3 id="models-title" tabindex="-1">Model cho từng việc</h3>
             <div class="models-jumps">
+              <button id="prices-jump" type="button" class="action-btn">Giá model</button>
               <button id="models-more" type="button" class="action-btn" hidden>Hãng AI &amp; tài khoản</button>
             </div>
           </div>
@@ -614,13 +694,13 @@
                         <div>
                           <label for="profiles-password">Mật khẩu Admin</label>
                           <input id="profiles-password" class="field" type="password" required autocomplete="off" aria-describedby="profiles-password-note">
-                          <p id="profiles-password-note" class="batch-note">Mỗi thao tác với tài khoản đều cần mật khẩu.</p>
                         </div>
                         <div class="profiles-actions">
                           <button id="profiles-submit" class="action-btn secret-primary" type="submit">Xác nhận</button>
                           <button id="profiles-close" class="action-btn" type="button">Hủy</button>
                         </div>
                       </div>
+                      <p id="profiles-password-note" class="batch-note">Mỗi thao tác với tài khoản đều cần mật khẩu.</p>
                     </form>
                     <div id="profiles-device" class="secret-editor" hidden>
                       <div class="secret-panel-heading">
@@ -667,13 +747,13 @@
                   <div>
                     <label for="vendors-password">Mật khẩu Admin</label>
                     <input id="vendors-password" class="field" type="password" required autocomplete="off" aria-describedby="vendors-password-note">
-                    <p id="vendors-password-note" class="batch-note">Mỗi lần đổi kết nối hãng AI đều cần mật khẩu.</p>
                   </div>
                   <div class="profiles-actions">
                     <button id="vendors-submit" class="action-btn secret-primary" type="submit"></button>
                     <button id="vendors-close" class="action-btn" type="button">Đóng</button>
                   </div>
                 </div>
+                <p id="vendors-password-note" class="batch-note">Mỗi lần đổi kết nối hãng AI đều cần mật khẩu.</p>
                 <p id="vendors-key-hint" class="batch-note" hidden></p>
               </form>
               <div id="vendors-job" class="vendors-part" role="group" hidden>
@@ -699,6 +779,33 @@
               <p id="vendors-message" role="status" hidden></p>
             </div>
           </div>
+        </section>
+        <section id="prices" class="secrets-section price-area" aria-labelledby="prices-title">
+          <div class="secret-panel-heading">
+            <h3 id="prices-title" tabindex="-1">Giá model</h3>
+            <div class="price-actions">
+              <button id="prices-check" disabled type="button" class="action-btn">Kiểm tra giá ngay</button>
+              <button id="prices-new" disabled type="button" class="action-btn secret-primary">Thêm model</button>
+            </div>
+          </div>
+          <p class="batch-note">USD cho 1 triệu token · Giờ Việt Nam. Chỉ áp dụng khi bạn lưu.</p>
+          <p id="prices-checked" class="batch-note"></p>
+          <p id="prices-status" class="batch-note" role="status" tabindex="-1"></p>
+          <div id="prices-missing"></div>
+          <div id="prices-proposals"></div>
+          <div id="prices-table"></div>
+        </section>
+        <section id="price-plans" class="secrets-section price-area" aria-labelledby="plans-title">
+          <div class="secret-panel-heading">
+            <h3 id="plans-title">Gói tháng</h3>
+            <div class="price-actions">
+              <label for="plans-month">Xem tháng</label>
+              <input class="field" id="plans-month" type="month" min="2000-01" max="2099-12">
+              <button id="plans-add" disabled type="button" class="action-btn">Thêm gói</button>
+            </div>
+          </div>
+          <p class="batch-note">Chỉ tính các lượt của Listener này. Không biết tài khoản đã dùng bao nhiêu ở nơi khác.</p>
+          <div id="plans-summary"></div>
         </section>
         <div id="models-bar" class="models-bar" role="group" aria-label="Thay đổi model" tabindex="-1" hidden>
           <p id="models-bar-text" role="status"></p>
@@ -778,6 +885,17 @@
   </div>
 
   <!-- Provider marks: @lobehub/icons-static-svg 1.107.0, MIT. -->
+  <template id="board-links-template">
+    <svg class="board-links" aria-hidden="true" focusable="false">
+      <defs>
+        <marker id="board-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0 0 8 4 0 8 2 4Z" fill="currentColor"/>
+        </marker>
+      </defs>
+      <g></g>
+    </svg>
+  </template>
+
   <template id="vendor-icons">
     <svg data-vendor="openai" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>
     <svg data-vendor="claude" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>
@@ -805,9 +923,8 @@
         <label for="delivery-confirm-password">Mật khẩu Admin</label>
         <input id="delivery-confirm-password" class="field" type="password" autocomplete="current-password" maxlength="1024"
                aria-describedby="delivery-confirm-hint" required>
-        <p id="delivery-confirm-hint" class="agent-note"></p>
+        <p id="delivery-confirm-hint" class="agent-note">Thay đổi cho cả dự án cần mật khẩu mỗi lần.</p>
       </div>
-      <p id="delivery-confirm-kept" class="agent-note confirm-kept" hidden></p>
       <p id="delivery-confirm-error" class="delivery-error" role="alert" hidden></p>
       <div class="delivery-actions">
         <button type="button" class="action-btn" id="delivery-cancel">Hủy</button>
@@ -816,6 +933,28 @@
     </form>
   </dialog>
 
+  <dialog id="price-dialog" class="delivery-confirm price-area" aria-labelledby="price-title">
+    <form id="price-form" autocomplete="off">
+      <h2 id="price-title"></h2>
+      <div id="price-fields"></div>
+      <div id="price-review" hidden>
+        <p id="price-summary"></p>
+        <p id="price-impact"></p>
+        <label class="price-check" id="price-confirm-line" hidden>
+          <input type="checkbox" id="price-confirm"><span id="price-flags"></span>
+        </label>
+        <label class="delivery-field" for="price-password">Mật khẩu Admin
+          <input id="price-password" class="field" type="password" autocomplete="off">
+        </label>
+      </div>
+      <p id="price-error" role="alert" class="delivery-error" hidden></p>
+      <div class="price-actions">
+        <button type="button" class="action-btn" id="price-close">Hủy</button>
+        <button type="button" class="action-btn" id="price-back" hidden>Sửa lại</button>
+        <button type="submit" class="action-btn delivery-primary" id="price-submit">Xem trước</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="models-confirm" class="delivery-confirm" aria-labelledby="models-confirm-title">
     <form id="models-confirm-form" method="dialog" autocomplete="off">
       <h2 id="models-confirm-title"></h2>
@@ -824,11 +963,29 @@
       <label id="models-password-label" for="models-password">Mật khẩu Admin</label>
       <input id="models-password" class="field" type="password" autocomplete="off" maxlength="1024" required
              aria-describedby="models-password-note models-confirm-error">
-      <p id="models-password-note" class="batch-note">Mỗi lần xác nhận ở đây đều cần mật khẩu. Phiên duyệt ticket 30 phút không áp dụng cho cài đặt.</p>
+      <p id="models-password-note" class="batch-note">Mỗi lần xác nhận ở đây đều cần mật khẩu.</p>
       <p id="models-confirm-error" class="delivery-error" role="alert" hidden></p>
       <div class="delivery-actions">
         <button type="button" class="action-btn" id="models-confirm-cancel">Hủy</button>
         <button type="submit" class="action-btn delivery-primary" id="models-confirm-ok">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="main-confirm" class="delivery-confirm" aria-labelledby="main-confirm-title">
+    <form id="main-confirm-form" method="dialog" autocomplete="off">
+      <h2 id="main-confirm-title" tabindex="-1"></h2>
+      <div id="main-changes"></div>
+      <p class="batch-note">Bot khởi động lại, thường mất 30–60 giây. Telegram sẽ cố đồng bộ tin trong lúc dừng của các nhóm còn theo dõi. Không bảo đảm nhận đủ mọi tin. Nếu bot không đọc được nhóm, hệ thống tự khôi phục.</p>
+      <label id="main-public" class="main-choice" hidden><input type="checkbox" id="main-accept">
+        Tôi xác nhận ghi ticket công khai. Ai cũng có thể đọc. Không gửi ảnh gốc, trích dẫn đầy đủ hoặc chạy GĐ2 cho kho công khai.</label>
+      <label class="delivery-field">Mật khẩu Admin
+        <input id="main-password" class="field" type="password" autocomplete="off" maxlength="1024" required aria-describedby="main-error">
+      </label>
+      <p id="main-error" class="delivery-error" role="alert" hidden></p>
+      <div class="delivery-actions">
+        <button type="button" class="action-btn" id="main-cancel">Hủy</button>
+        <button type="submit" class="action-btn delivery-primary" id="main-submit">Lưu và khởi động lại</button>
       </div>
     </form>
   </dialog>
@@ -840,7 +997,7 @@
       <label for="stages-password">Mật khẩu Admin</label>
       <input id="stages-password" class="field" type="password" autocomplete="off" maxlength="1024" required
              aria-describedby="stages-password-note stages-confirm-error">
-      <p id="stages-password-note" class="batch-note">Bật hoặc tắt giai đoạn cho cả dự án luôn cần mật khẩu, kể cả trong phiên duyệt ticket 30 phút.</p>
+      <p id="stages-password-note" class="batch-note">Bật hoặc tắt giai đoạn cho cả dự án luôn cần mật khẩu.</p>
       <p id="stages-confirm-error" class="delivery-error" role="alert" hidden></p>
       <div class="delivery-actions">
         <button type="button" class="action-btn" id="stages-confirm-cancel">Hủy</button>

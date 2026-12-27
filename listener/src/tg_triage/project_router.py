@@ -2,10 +2,11 @@
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections import deque
 
-from . import project_ipc
+from . import main_project, main_routes, project_ipc
 from .project_worker import ProjectWorker, build_pipeline, project_config
 from .projects import ProjectError, ProjectRegistry, check_repository, group_ids, project_chats
 from .store import Store
@@ -18,11 +19,12 @@ class ProjectRouter:
         self.registry = ProjectRegistry(config)
         self.config, self.parent, self.client = config, parent, client
         self.events, self.react = events, react
-        self.server = None
+        self.server = self.control_server = self.main_plan = None
         self.workers = {}
         self.switching = {}
         self.groups = {}
         self.scanned = None
+        self.main_guard_until = 0
         self.lock = asyncio.Lock()
         self.closing = False
         self.subscribed = False
@@ -106,6 +108,11 @@ class ProjectRouter:
             except Exception as exc:
                 LOG.error("Project event failed exception=%s", type(exc).__name__)
 
+    async def start_control(self):
+        if self.control_server is None and project_ipc.CONTROL.parent.is_dir():
+            self.control_server = await project_ipc.serve(
+                self.config.db_path, lambda op, args: main_routes.control(self, op, args), control=True)
+
     async def start(self):
         try:
             if not self.registry.broken:
@@ -116,6 +123,7 @@ class ProjectRouter:
                         except Exception as exc:
                             LOG.error("Project unavailable exception=%s", type(exc).__name__)
             self.server = await project_ipc.serve(self.config.db_path, self.command)
+            await self.start_control()
         except Exception as exc:
             LOG.error("Project Admin unavailable exception=%s", type(exc).__name__)
         finally:
@@ -124,6 +132,9 @@ class ProjectRouter:
     async def close(self):
         self.closing = True
         self.ready.set()
+        if self.control_server:
+            self.control_server.close()
+            await self.control_server.wait_closed()
         if self.server:
             self.server.close()
             await self.server.wait_closed()
@@ -138,7 +149,7 @@ class ProjectRouter:
         chats = project_chats(row)
         if (not self.legacy or chats.intersection(self.legacy) != transferring
                 or self.config.telegram.ops_chat_id in chats
-                or self.config.gh_repo.casefold() == row["repo"].casefold()):
+                or main_project.destination(self.config).casefold() == row["repo"].casefold()):
             raise ProjectError("group_taken")
         config = project_config(self.config, row, self.registry.path.parent)
         pipeline = await asyncio.to_thread(build_pipeline, self.parent, config, row["id"])
@@ -148,7 +159,29 @@ class ProjectRouter:
         self.workers[row["id"]] = worker
         worker.start()
 
-    def _status(self):
+    def _main_titles(self, chats):
+        """Resolve only the configured groups, without starting a Telegram scan."""
+        state = getattr(self.config, "main_project", None)
+        titles = dict(state["choice"]["titles"]) if state else {}
+        titles.update({str(chat): self.groups[chat] for chat in chats if chat in self.groups})
+        store = self.parent.store
+        try:
+            with store._lock:
+                for chat in chats:
+                    if str(chat) in titles:
+                        continue
+                    row = store.connection.execute("""
+                        SELECT chat_title, chat_username FROM messages
+                        WHERE chat_id = ? ORDER BY message_id DESC LIMIT 1
+                    """, (chat,)).fetchone()
+                    if row and (row[0] or row[1]):
+                        titles[str(chat)] = (row[0] or row[1])[:128]
+        except sqlite3.Error:
+            # A missing display name must not mask the result of a save.
+            LOG.warning("Project group names unavailable")
+        return titles
+
+    async def _status(self):
         rows = []
         for row in self.registry.state["projects"]:
             worker = self.workers.get(row["id"])
@@ -156,8 +189,12 @@ class ProjectRouter:
             item.update(ops_chat_id=row.get("ops_chat_id"), ops_title=row.get("ops_title", ""))
             item.update(custom=bool(row["token"]), running=bool(worker and worker.task and not worker.task.done()))
             rows.append(item)
-        return dict(revision=self.registry.state["revision"], legacy_repo=self.config.gh_repo,
-                    legacy_groups=sorted(self.legacy or ()), wildcard=self.legacy is None,
+        groups = sorted(self.legacy or ())
+        ops = self.config.telegram.ops_chat_id
+        titles = await asyncio.to_thread(self._main_titles, groups + ([ops] if ops else []))
+        return dict(revision=self.registry.state["revision"], legacy_repo=main_project.destination(self.config),
+                    main=main_routes.description(self) if hasattr(self.config, "main_project") else None,
+                    legacy_groups=groups, legacy_titles=titles, legacy_ops_chat_id=ops, wildcard=self.legacy is None,
                     live_allowed=self.config.mode == "live", projects=rows)
 
     async def _scan(self):
@@ -197,14 +234,21 @@ class ProjectRouter:
             if self.registry.broken:
                 raise ProjectError("invalid_state")
             if op == "list":
-                return self._status()
+                return await self._status()
             if op == "scan":
                 return await self._scan()
             if op == "drafts":
                 return await asyncio.to_thread(self._drafts, self.registry.find(args.get("id")))
+            if op in ("freeze", "save", "main-preview"):
+                state = getattr(self.config, "main_project", None)
+                if (time.monotonic() < self.main_guard_until or
+                        (hasattr(self.config, "secrets") and main_project.load(self.config.secrets.dir) != state)):
+                    raise ProjectError("busy")
             if args.get("revision") != self.registry.state["revision"]:
                 raise ProjectError("stale")
             recent = self.scanned is not None and time.monotonic() - self.scanned < 600
+            if op == "main-preview":
+                return await main_routes.preview(self, args, recent)
             if op == "freeze":
                 ids = set(group_ids(args.get("groups")))
                 if self.legacy is not None or not recent or not ids.issubset(self.groups):
@@ -212,7 +256,7 @@ class ProjectRouter:
                 # A previously handled group can never be removed by the discovery UI.
                 self.registry.persist(legacy=sorted(ids | self._history()))
                 self.legacy = self.registry.legacy
-                return self._status()
+                return await self._status()
             if op not in ("check", "save"):
                 raise ProjectError("bad_request")
             repo, token, old = self.registry.resolve(args)
@@ -229,7 +273,7 @@ class ProjectRouter:
                 row = self.registry.project(args, self.groups if recent else {}, self._history(), repo_id,
                                             self._transferable() if not old else set())
             await self._install(row)
-            return self._status()
+            return await self._status()
 
     async def _install(self, row):
         # Telegram emits sequential updates. Buffer only the affected project while its

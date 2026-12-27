@@ -76,6 +76,7 @@ class _UsageChat:
     def __call__(self, model, messages, **options):
         started = time.monotonic()
         outcome = "error"
+        reply = None
         try:
             reply = self._chat(model, messages, **options)
             outcome = "ok"
@@ -93,7 +94,7 @@ class _UsageChat:
                 error.model_unavailable = True
             raise
         finally:
-            _record(self._store, model, outcome, started, effort=self.effort_for_model(model),
+            _record(self._store, model, outcome, started, reply=reply, effort=self.effort_for_model(model),
                     provider=self.provider_for_model(model) if is_vendor(model) else _PROVIDER)
 
 
@@ -167,11 +168,14 @@ class RouteReader:
         return self.taker
 
 
-def _record(store, model, outcome, started, *, effort, provider=_PROVIDER):
+def _record(store, model, outcome, started, *, effort, provider=_PROVIDER, reply=None):
     elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
     LOG.info("%s role=repro outcome=%s elapsed_ms=%d effort=%s", provider, outcome, elapsed_ms, effort or "default")
     try:
         store.record_model_usage(store.clock().timestamp(), provider, model, "repro", outcome,
+                                 prompt_tokens=_count(getattr(reply, "prompt_tokens", None)),
+                                 completion_tokens=_count(getattr(reply, "completion_tokens", None)),
+                                 cache_hit_tokens=_count(getattr(reply, "cached_tokens", None)),
                                  latency_ms=elapsed_ms, effort=effort)
     except (sqlite3.Error, OverflowError):
         LOG.warning("Repro App Server usage could not be recorded")

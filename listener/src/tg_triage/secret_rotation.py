@@ -346,7 +346,7 @@ def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_no
 
 def rotate(store, audit, *, action, name, actor, source, restart=False, validate=_noop,
            run_restart=restart_unit, check_guard=_noop, make_candidate=None, progress=_noop, event_id=None,
-           model=None, effort=None, initial_previous=None, write_gate=nullcontext):
+           model=None, effort=None, initial_previous=None, write_gate=nullcontext, replace_previous=False):
     """Caller holds the store writer until this call (including audit) returns."""
     event_id = event_id or str(uuid4())
     unit = ADMIN_UNIT if name == "admin-password" else BOT_UNIT
@@ -378,7 +378,7 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
 
     try:
         progress("validating")
-        if action == "set":
+        if action == "set" or replace_previous:
             try:
                 candidate = make_candidate(progress)
                 length, check = candidate.value.length, candidate.check
@@ -394,7 +394,7 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
                 if name == CODEX_MODEL_NAME and action == "rollback" and guarded is not None:
                     model, effort = guarded
                 progress("saving", may_have_changed=True, check=check)
-                if action == "set":
+                if action == "set" or replace_previous:
                     options = {} if initial_previous is None else {"initial_previous": initial_previous}
                     snapshot = store.set(name, candidate.value, actor=actor, source=source,
                                          expires_at=candidate.expires_at, **options)

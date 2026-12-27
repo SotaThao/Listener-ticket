@@ -13,7 +13,8 @@ from . import secret_ipc
 from .projects import ProjectError
 
 LOG = logging.getLogger(__name__)
-OPERATIONS = {"list", "scan", "freeze", "check", "save", "drafts"}
+OPERATIONS = {"list", "scan", "freeze", "check", "save", "drafts", "main-preview"}
+CONTROL = Path("/run/tg-triage-main/control.sock")
 REQUEST_LIMIT = 32768
 RESPONSE_LIMIT = 2**21
 
@@ -22,11 +23,17 @@ def socket_path(db_path):
     return Path(db_path).parent / "projects.sock"
 
 
-def verify_peer(conn, *, admin):
+def verify_peer(conn, *, admin, control=False):
     # Other units run under the same Unix user. Pin the opposite systemd unit
     # and its primary group, just as the existing credentials service does.
     import grp
 
+    if control:
+        import pwd
+        uid = 0 if admin else pwd.getpwnam("tglistener").pw_uid
+        cgroup = b"0::/system.slice/tg-triage-secretd.service" if admin else b"0::/system.slice/tg-triage.service"
+        group = secret_ipc.ADMIN_GROUP if admin else "tglistener"
+        return secret_ipc.Peer.connect(conn, uid=uid, gid=grp.getgrnam(group).gr_gid, cgroup=cgroup)
     group = secret_ipc.ADMIN_GROUP if admin else "tglistener"
     cgroup = secret_ipc.ADMIN_CGROUP if admin else b"0::/system.slice/tg-triage.service"
     return secret_ipc.Peer.connect(conn, uid=os.getuid(), gid=grp.getgrnam(group).gr_gid, cgroup=cgroup)
@@ -44,14 +51,26 @@ def request(db_path, op, args):
             return secret_ipc.read_frame(conn, deadline, RESPONSE_LIMIT)
 
 
-async def serve(db_path, command):
-    path = socket_path(db_path)
+def control_request(op, args, *, pid=None):
+    deadline = time.monotonic() + 2
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(1)
+        conn.connect(str(CONTROL))
+        with verify_peer(conn, admin=False, control=True) as peer:
+            if pid is not None and pid != peer.pid:
+                raise PermissionError("wrong bot instance")
+            secret_ipc.send_frame(conn, dict(op=op, args=args), deadline, REQUEST_LIMIT)
+            return secret_ipc.read_frame(conn, deadline, RESPONSE_LIMIT)
+
+
+async def serve(db_path, command, *, control=False):
+    path = CONTROL if control else socket_path(db_path)
     if path.is_socket():
         path.unlink()  # The process lock is held by this Listener.
 
     async def handle(reader, writer):
         try:
-            with verify_peer(writer.get_extra_info("socket"), admin=True) as peer:
+            with verify_peer(writer.get_extra_info("socket"), admin=True, control=control) as peer:
                 async with asyncio.timeout(5):
                     size, = struct.unpack("!I", await reader.readexactly(4))
                     if not 1 <= size <= REQUEST_LIMIT:
@@ -61,7 +80,7 @@ async def serve(db_path, command):
                         return
                 peer.check()
             try:
-                if (message.get("op") not in OPERATIONS or not isinstance(message.get("args"), dict)):
+                if (message.get("op") not in ({"take", "ready"} if control else OPERATIONS) or not isinstance(message.get("args"), dict)):
                     raise ProjectError("bad_request")
                 response = await command(message["op"], message["args"])
             except ProjectError as exc:
@@ -81,7 +100,7 @@ async def serve(db_path, command):
 
     server = await asyncio.start_unix_server(handle, path=str(path), start_serving=False)
     try:
-        path.chmod(0o600)
+        path.chmod(0o666 if control else 0o600)  # Both endpoints authenticate the peer unit.
         await server.start_serving()
         return server
     except BaseException:

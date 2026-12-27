@@ -252,6 +252,8 @@ class UploadUncertain(Exception):
 class Publisher:
     def __init__(self, config, *, clock=time.time):
         self.cfg = config.gd2
+        state = getattr(config, "main_project", None)
+        self.ledger = state["ledger"] if state else self.cfg.repo
         self.clock = clock
         self.github = BrowserIssues(self.cfg)
 
@@ -325,7 +327,7 @@ class Publisher:
             from .scenario_plans import _digest
             plan = json.loads(row["plan"])
             result = json.loads(row["result"])
-            e.need(text_granted(self.cfg) and self.cfg.repo == row["repo"] and row["state"] == "planned"
+            e.need(text_granted(self.cfg) and self.ledger == row["repo"] and row["state"] == "planned"
                    and binding["repo_id"] == self.cfg.repo_id and binding["actor"] == self.cfg.actor
                    and binding["invocation"]["tool"] == "code_repro"
                    and binding["invocation"]["case_ref"] == binding["case_ref"]

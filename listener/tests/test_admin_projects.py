@@ -248,6 +248,31 @@ class AdminProjectTests(service.AdminServiceTests):
             self.assertEqual(self.read("/api/gd2/progress/12?project=legacy")["progress"], dict(item, **main))
             self.assertEqual(self.read("/api/gd2/progress")["items"], [dict(row, **main) for row in items[:50]])
 
+    def test_ticket_detail_only_shows_the_original_request_and_images_bound_to_this_issue(self):
+        for column in ("issue_number INTEGER", "title TEXT", "processed_at INTEGER", "has_image INTEGER"):
+            self.db.execute("ALTER TABLE messages ADD COLUMN " + column)
+        self.db.execute("CREATE TABLE followup_roots(chat_id INTEGER, source_message_id INTEGER, issue_number INTEGER, context_state TEXT)")
+        url = "https://github.com/own/Nexora/issues/12"
+        image = "https://github.com/user-attachments/assets/aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb"
+        self.db.executemany("INSERT INTO messages (chat_id,message_id,received_at,sender_name,text,decision,issue_number,issue_url,has_image) "
+                            "VALUES (1,?,?,'A',?,'issue',12,?,1)", [
+                                (10, "1", "other project", "https://github.com/own/shop/issues/12"),
+                                (11, "2026-12-23T08:00:00Z", "Yêu cầu <script>", url)])
+        snapshot = dict(repo="own/Nexora", issue_number=12, source_ids=[11],
+                        images=[["Ảnh đầu", image], ["not here", "javascript:alert(1)"],
+                                ["wrong repo", "https://github.com/own/shop/releases/download/i/sample.png"]])
+        self.db.execute("INSERT INTO followup_roots VALUES (1,11,12,?)", (json.dumps(dict(managed_snapshot=snapshot)),))
+        self.usage(self.nexora_usage, ticket_ref="own/Nexora#12", published=True)
+        path = "/api/gd2/progress/12?project=legacy"
+        original = self.read(path)["original"]
+        self.assertEqual(original, dict(chat_id=1, message_id=11, has_image=True, text="Yêu cầu <script>",
+                                        received_at="2026-12-23T08:00:00Z",
+                                        images=[dict(label="Ảnh đầu", url=image)]))
+        for changed in (dict(source_ids=[10]), dict(issue_number=13), dict(repo="other/project")):
+            self.db.execute("UPDATE followup_roots SET context_state=?", (json.dumps(dict(managed_snapshot=snapshot | changed)),))
+            self.assertEqual(self.read(path)["original"]["images"], [])
+        self.assertNotIn("original", self.read("/api/gd2/progress?board=1")["items"][0])
+
     def test_board_checks_the_repository_for_the_title_and_counts_before_limiting(self):
         for column in ("issue_number INTEGER", "title TEXT", "processed_at INTEGER"):
             self.db.execute("ALTER TABLE messages ADD COLUMN " + column)

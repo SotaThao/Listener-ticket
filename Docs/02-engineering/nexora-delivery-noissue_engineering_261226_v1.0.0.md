@@ -11,7 +11,7 @@ owner: AlexChu
 
 ## Thông tin tài liệu
 
-- Mã tính năng `noissue` · phiên bản `v1.0.0` · ngày 26/12/2026.
+- Mã tính năng `noissue` · phiên bản `v1.0.1` · ngày 27/12/2026.
 - Nhánh Listener `feat/noissue_nexora-gd3` · mã nền `c8d6bebca6277164aecaf259c47da2f00a4f3c29`.
 - Thiết kế theo quyết định ngày 26/12. Chưa cài hay cấp quyền.
 
@@ -160,7 +160,7 @@ Từ 21 đến 26/12, `staging` nhận 40 (BE) và 46 (FE) lần gộp, `master`
 7. **Không có ngõ cụt.** Mỗi trạng thái là kết thúc, chờ một việc có thật, hoặc có nút cho chủ dự án.
 8. **Nhóm gộp khi chưa duyệt.** Giữ lại và hỏi chủ dự án. Xác nhận xong thì chạy tiếp từ bước triển khai.
 9. **Tái hiện tại máy là nên có, không bắt buộc.** GĐ2 đã tái hiện trên trang. Không dựng lại được thì vẫn sửa, phải qua đủ các lệnh kiểm và ghi rõ **Chưa tái hiện được tại máy**. Trang thử là nơi chứng minh. Lỗi không hiện trên trang nào (chỉ ở máy chủ) hoặc không xem được bản đã sửa cũng đi tiếp như vậy, khi đó chủ dự án tự kiểm. Lỗi vẫn còn sau khi sửa thì dừng.
-10. **Chủ dự án tự xác nhận.** Khi Agent không kiểm được trang hoặc báo còn lỗi, chủ dự án có thể tự kiểm rồi xác nhận hết lỗi cho đúng bản đó. Lịch sử ghi rõ ai xác nhận. Trang thật cần nhập lại mật khẩu.
+10. **Chủ dự án tự xác nhận.** Khi Agent không kiểm được trang hoặc báo còn lỗi, chủ dự án có thể tự kiểm rồi xác nhận hết lỗi cho đúng bản đó. Lịch sử ghi rõ ai xác nhận. Hộp xác nhận nêu rõ trang thật và bản đang chạy.
 11. **Đọc GitHub.** `base.sha` của PR không đi theo nhánh đích và `mergeable` thường trống trong lúc GitHub đang tính, nên lấy nền từ cha của lần gộp thử. Mỗi lượt chỉ tính lại PR khi nhánh đích đổi, để không chạm hạn mức 5.000 lượt đọc mỗi giờ.
 12. **Gián đoạn ngắn không hủy việc.** GitHub lỗi, khóa đang bận hoặc bản đồng bộ `master` chậm thì giữ nguyên và đọc lại lượt sau. Chỉ thay đổi thật (phiếu, tệp đã duyệt, quyền) mới dừng Agent.
 13. **Agent không sửa được.** Lần giao việc được thu lại, phiếu về bước theo dõi với nút **Phân tích lại** và **Trả lời**. Mỗi lần phân tích lại cho một báo cáo mới, kể cả khi vẫn chưa rõ, nên luôn yêu cầu lại được.
@@ -203,8 +203,8 @@ Giữ `verify,source_facts,_claim`. Đọc lại `chat_id,message_id,topic_id,so
 Đổi `_REPORTS`, `_report_project()`, `server.delivery` thành `project_id → {profile,reports,delivery}`. Giữ `Source.project=None` và số lượt `legacy`. `admin_sources.sources` gắn báo cáo chính nếu khớp kho. `catalogue_entry()` trả `stages,owner_decisions` mỗi dự án. `_agent_logs` giữ `GD2_USAGE_PATH`, thêm `nexora-review/gd3-usage.jsonl`. Giữ `GD2_PROGRESS_DIR`.
 
 - Đọc (`GET`) thêm `?project=legacy|1498903305` cho `/api/agent-reports`, `/api/agent-reports/N` và đuôi `/progress`, `/preview.png`, `/before.png`, `/after.png`, `/live.png`, `/changes.patch`, cùng `/api/delivery`, `/api/delivery/history`, `/api/delivery/tickets/N`. Bản vá cần `repo`, ảnh kiểm cần `env`. `/api/projects` và `/api/gd2/progress?board=1` trả chung, `/api/gd2/progress/N?project=...` lọc như cũ.
-- Ghi (`POST`) thêm `project` trong JSON cho `/api/agent-reports/N/decision`, `/api/agent-reports/order`, `/api/delivery/commands`. Tách trước khi kiểm bộ khóa cũ. `/api/agent-reports/stages` đã nhận `project,stage,on`. `models,vendors,confirm-end` dùng chung. Gọi cũ thiếu dự án chỉ tới Microbig. Cấm `all`, mã lạ, tham số lặp hay khác dự án.
-- Kiểm phiên, nguồn cùng máy, mã chống giả `X-CSRF-Token` và giới hạn thử. Giữ `_confirmed` cho quyết định, hủy, dừng khẩn và lệnh từng phiếu. Vẫn hiện hộp xác nhận khi dùng lại mật khẩu 30 phút cùng phiên và địa chỉ. Cài đặt, công tắc, mở lại dự án, khóa và mô hình hỏi mỗi lần. **Mỗi PR `master` kể cả gộp tay gọi `reauthenticate` mới**. Máy chủ tự tra đích. Không lưu mật khẩu. `401` thiếu xác thực, `409` dữ liệu đổi hoặc cổng đóng, `503` nguồn lỗi, `202` mới nhận lệnh.
+- Ghi (`POST`) thêm `project` trong JSON cho `/api/agent-reports/N/decision`, `/api/agent-reports/order`, `/api/delivery/commands`. Tách trước khi kiểm bộ khóa cũ. `/api/agent-reports/stages` đã nhận `project,stage,on`. `models,vendors` dùng chung. Gọi cũ thiếu dự án chỉ tới Microbig. Cấm `all`, mã lạ, tham số lặp hay khác dự án.
+- Kiểm phiên đăng nhập, nguồn cùng máy, mã chống giả `X-CSRF-Token`, quyền, phiên bản và giới hạn thử. Mọi lệnh từng phiếu, kể cả hủy, duyệt, gộp vào `master` và `confirm_live`, cùng với dừng khẩn cấp chỉ dùng phiên đăng nhập. Hộp xác nhận nêu rõ dự án, phiếu, kho, nhánh và ảnh hưởng tới trang khách hàng dùng. Máy chủ tự tra đích. Cài đặt, công tắc, mở lại dự án, khóa và mô hình cần mật khẩu mỗi lần. `401` thiếu xác thực, `409` dữ liệu đổi hoặc cổng đóng, `503` nguồn lỗi, `202` mới nhận lệnh.
 - Hủy qua `stop_for_cancel`, khóa khi có thao tác chưa rõ hoặc đã gộp bất kỳ ô nào. Thu hồi bền trước. Bên giao hàng đóng đúng phiếu BE qua sổ và cổng ghi nếu có quyền, thiếu quyền thì nhóm đóng. Đọc lại đã đóng mới ghi **Đã hủy**. Không tự đóng PR.
 
 ### 7.2 Bảng và công tắc
@@ -267,7 +267,7 @@ prs[] = {repo,target,pr,url,head_sha,base_sha,tree_sha,state,can_merge,reason,
 live[env] = {release_id,verdict,note,at}
 ```
 
-`pr` trên giao diện là số GitHub. `staging_release_id` để `null` khi duyệt thử. B kiểm lại đích, phiên bản, quyền và thứ tự, chỉ cấp thao tác trên đúng ô. C loại mật khẩu sau xác thực. Dùng lại các lệnh còn phù hợp, không cho `auto_merge` của Microbig chạy với Nexora. `approve_external` chỉ ghi duyệt cho nhóm, không xếp lệnh gộp. `merge` cần đủ quyền §5. B giữ bộ kiểm lệnh Nexora trong `nexora_flow.py`, C dùng lại qua `validate_command(profile,action,ticket,payload) -> bool`.
+`pr` trên giao diện là số GitHub. `staging_release_id` để `null` khi duyệt thử. B kiểm lại đích, phiên bản, quyền và thứ tự, chỉ cấp thao tác trên đúng ô. C bỏ qua mật khẩu do trình khách cũ gửi cho từng phiếu. Dùng lại các lệnh còn phù hợp, không cho `auto_merge` của Microbig chạy với Nexora. `approve_external` chỉ ghi duyệt cho nhóm, không xếp lệnh gộp. `merge` cần đủ quyền §5. B giữ bộ kiểm lệnh Nexora trong `nexora_flow.py`, C dùng lại qua `validate_command(profile,action,ticket,payload) -> bool`.
 
 ## 9. Chia việc và cài trên gw-01
 
@@ -277,7 +277,7 @@ live[env] = {release_id,verdict,note,at}
 
 - [ ] **A · GĐ2, báo cáo, Agent, 1.100–1.500 dòng.** `listener/gd2-native/` gồm kiểm thử Node, `listener/tools/microbig_review/`, `listener/tests/test_nexora_agent.py`, `systemd/nexora-{review,gd3,agent}*` và `tg-gd2-native.service.d/nexora.conf`. Kiểm kế hoạch thiếu, cũ, sai kho, câu trả lời mới, đăng trùng, EF, tệp cấm, bản sao sạch, thiếu dữ liệu, lệnh lỗi, hết giờ, hủy, cách ly phiên và chặn ghi thật.
 - [ ] **B · Điều phối và gửi, 1.600–2.200 dòng.** `listener/src/tg_triage/nexora_*.py`, `delivery_*.py` trừ `delivery_admin.py` và `delivery_profiles.py` (chỉ thêm tham số có mặc định), `telegram_io.py`, `config.py`, `listener/tests/test_nexora_delivery*.py`, `systemd/tg-triage-delivery-nexora*`, `systemd/tg-delivery-nexora-tmpfiles.conf`, `tg-triage.service.d/nexora.conf`, cấu hình dự án và TG-35. Giả lập một và hai kho, trùng số PR, sai thứ tự, xung đột, đổi SHA, không quyền không gọi gộp, có quyền gọi một lần, gộp tay, mất biên nhận, thu hồi, đảo mã, bước chờ bản mới bị bỏ qua, giờ dựng lệch, gộp mà không có lần dựng, trang giả 200, đổi nhóm, gửi trùng.
-- [ ] **C · Admin, 700–1.000 dòng.** `admin.py`, `admin_sources.py`, `microbig_models.py`, `delivery_admin.py`, `admin_static/` trong `listener/src/tg_triage/`, `listener/tests/test_nexora_admin*.py` và `systemd/tg-triage-admin.service.d/nexora.conf`. Kiểm trùng số, địa chỉ cũ, đổi dự án giữa lúc tải, nguồn cũ, mật khẩu từng PR thật, giả đích, kéo thẻ và bàn phím, chi phí, hiển thị cổng khóa và bằng chứng thiếu.
+- [ ] **C · Admin, 700–1.000 dòng.** `admin.py`, `admin_sources.py`, `microbig_models.py`, `delivery_admin.py`, `admin_static/` trong `listener/src/tg_triage/`, `listener/tests/test_nexora_admin*.py` và `systemd/tg-triage-admin.service.d/nexora.conf`. Kiểm trùng số, địa chỉ cũ, đổi dự án giữa lúc tải, nguồn cũ, xác nhận đúng đích mỗi PR thật, giả đích, kéo thẻ và bàn phím, chi phí, hiển thị cổng khóa và bằng chứng thiếu.
 
 B ghép và chạy `node --test` tại `listener/gd2-native`, `python -m unittest discover -s tests` tại `listener` với `PYTHONPATH=src`, `python -X utf8 scripts/check-telegram-triage-policy.py` và `python -X utf8 scripts/test_telegram_triage_policy.py` tại gốc. So đầu ra, yêu cầu GitHub, mẫu Telegram và SQLite Microbig với bản nền cùng đồng hồ và dữ kiện. Kiểm màn hẹp và rộng. Khi chưa cài, GĐ3 Nexora không đọc, ghi hay gọi mạng.
 
@@ -304,6 +304,8 @@ B ghép và chạy `node --test` tại `listener/gd2-native`, `python -m unittes
 - Chưa có bộ tài liệu riêng hoặc PR triển khai Nexora GĐ3 trong phạm vi lần soạn này.
 
 ## Lịch sử
+
+27/12/2026 02:14 (giờ Việt Nam) · v1.0.1 · Dùng phiên đăng nhập cho từng phiếu, kể cả gộp nhánh thật và xác nhận trang đang chạy. Giữ mật khẩu khi mở lại dự án hoặc đổi thiết lập.
 
 26/12/2026 17:10 (giờ Việt Nam) · v1.0.0 · Bản thiết kế đầu tiên, chia ba gói triển khai. Sau khi đối chiếu GitHub và trang thật: đổi cách chứng minh bản chạy, chấp nhận thay đổi có sẵn của `master` đi kèm vào `staging`, tách bộ điều phối Nexora khỏi Microbig.
 

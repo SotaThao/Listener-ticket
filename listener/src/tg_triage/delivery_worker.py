@@ -19,6 +19,7 @@ import uuid
 from . import delivery_files as files
 from . import delivery_flow as flow
 from . import delivery_gate as gate
+from . import delivery_people
 from .code_redact import contains_secret, is_denied, redact_text
 from .delivery_github import GitHubError
 from .delivery_store import Store
@@ -438,7 +439,7 @@ class Worker:
             getattr(self, "_do_" + action)(command, payload)
         except Refused as refusal:
             code = refusal.code
-        except gate.LockBusy:
+        except (gate.LockBusy, delivery_people.Pending):
             # Nothing was claimed; the same command is tried again on the next tick.
             return
         except (GitHubError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
@@ -649,8 +650,21 @@ class Worker:
             return False
         return gate.check(self.paths, gate.vector(command["ledger"], [ticket["number"]])) is None
 
+    def _require_manual_merge(self, number):
+        self.store.update_ticket(number, auto_merge_grant=None)
+        self.store.audit("worker", "merge_permission", ticket=number)
+
+    def _limit_auto_merge(self, ticket, command):
+        if ticket["auto_merge_grant"]:
+            try:
+                if not delivery_people.can_merge(self.paths, command):
+                    self._require_manual_merge(ticket["number"])
+            except delivery_people.Pending:
+                # Keep the candidate grant. Both approvals must still pass at merge time.
+                pass
+
     def _do_execute(self, command, payload):
-        """The Owner let the Agent work on this proposal: one permission up to the pull request and the reply."""
+        """Let the Agent work up to the pull request. The project controls automatic replies."""
         number = command["ticket"]
         ticket = self._need_state(number, "tracking")
         entry = self._inbox(number)
@@ -663,8 +677,8 @@ class Worker:
         with self.store.tx():
             self.store.void_approvals(number, "execute")
             self._approve(command, number, "execute", [payload["report_revision"]], vector)
-            # The permission covers the reply of this ticket, whatever the switch says about the other ones.
-            self.store.update_ticket(number, auto_send_grant=json.dumps(vector))
+            # A proposal never overrides the project switches. An explicit merge remains possible.
+            self._limit_auto_merge(ticket, command)
 
     def _do_approve_patch(self, command, payload):
         number = command["ticket"]
@@ -689,6 +703,7 @@ class Worker:
             raise Refused("ticket_changed")
         with self.store.tx():
             self.store.void_approvals(number, "patch")
+            self._limit_auto_merge(ticket, command)
             self._approve(command, number, "patch",
                           [report["revision"], report["patch_sha"], report["main"], entry["ticket_digest"]], vector)
             self.store.update_ticket(number, ticket_digest=entry["ticket_digest"], report=json.dumps(report),
@@ -1046,10 +1061,12 @@ class Worker:
                 raise Refused("secret")
         return result
 
-    def _reserve(self, op_key, kind, ticket, pr, tickets, vector, payload):
+    def _reserve(self, op_key, kind, ticket, pr, tickets, vector, payload, approvals=()):
         """Claim one outward write under the gate lock. Returns the claim id."""
         claim = uuid.uuid4().hex
         with gate.lock(self.paths), self.store.tx():
+            if kind == "merge" and not delivery_people.all_can_merge(self.paths, approvals):
+                raise Refused("merge_permission")
             if gate.check(self.paths, vector) is not None:
                 raise Refused("revoked")
             if not self.gates()["github_merge" if kind == "merge" else "github_write"]:
@@ -1085,8 +1102,16 @@ class Worker:
             files.write_json(self.paths.claims / f"{row['claim']}.result.json",
                              dict(schema=1, status=status, at=int(self.clock())))
 
-    def _call(self, op_key, vector, request):
+    def _call(self, op_key, vector, request, *, approvals=()):
         """The one outward call of a claim. Returns (status, value)."""
+        if approvals:
+            try:
+                if not delivery_people.all_can_merge(self.paths, approvals):
+                    self._finish(op_key, "not_sent", "merge_permission")
+                    return "not_sent", "merge_permission"
+            except delivery_people.Pending:
+                self._finish(op_key, "not_sent", "admin_unavailable")
+                return "not_sent", "admin_unavailable"
         if self.monotonic() - self._claimed > CALL_WINDOW:
             self._finish(op_key, "not_sent", "delayed")
             return "not_sent", None
@@ -1304,6 +1329,8 @@ class Worker:
                            payload["head_sha"], payload["base_sha"], payload["pr"])
 
     def _do_merge(self, command, payload):
+        if not delivery_people.can_merge(self.paths, command):
+            raise Refused("revoked")
         linked = self._linked_ready(command, payload)
         self._need_state(command["ticket"], "merge_wait")
         if not self.gates()["github_merge"]:
@@ -1808,6 +1835,14 @@ class Worker:
             n for n in self._numbers("merge_wait") if self.store.ticket(n)["auto_merge_grant"]]
         self._each(queued, self._merge)
 
+    def _deny_merge(self, linked, pr):
+        with self.store.tx():
+            for t in linked:
+                number = t["number"]
+                self.store.void_approvals(number, "merge", pr)
+                self._require_manual_merge(number)
+                self._unqueue(number, "worker")
+
     def _merge_plan(self, number):
         """The one PR to merge for this ticket, with the authority it rests on."""
         ticket = self.store.ticket(number)
@@ -1819,20 +1854,33 @@ class Worker:
                 approvals = [self.store.approval(t["number"], "merge", link["number"]) for t in linked]
                 if not approvals or any(a is None or a["head_sha"] != link["link_head"] for a in approvals):
                     continue
-                return link, linked, json.loads(approvals[0]["vector"]), approvals[0]["base_sha"], False
+                if not delivery_people.all_can_merge(self.paths, approvals):
+                    self._deny_merge(linked, link["number"])
+                    return None
+                return link, linked, json.loads(approvals[0]["vector"]), approvals[0]["base_sha"], False, approvals
             grant = ticket["auto_merge_grant"]
             if (grant and link["auto_eligible"] and link["created_by_gd3"] and len(linked) == 1
                     and link["head_sha"] == link["link_head"] and self._effective()["auto_merge"]):
-                return link, linked, json.loads(grant), link["base_sha"], True
+                approvals = [self._patch(number)]
+                permit = self.store.approval(number, "execute")
+                if permit:
+                    approvals.append(permit)
+                if not delivery_people.all_can_merge(self.paths, approvals):
+                    self._deny_merge(linked, link["number"])
+                    return None
+                return link, linked, json.loads(grant), link["base_sha"], True, approvals
         return None
 
     def _merge(self, number):
         if self.store.one("SELECT 1 FROM deploy_slot"):
             return
-        plan = self._merge_plan(number)
+        try:
+            plan = self._merge_plan(number)
+        except delivery_people.Pending:
+            return
         if plan is None:
             return
-        link, linked, vector, base, automatic = plan
+        link, linked, vector, base, automatic, approvals = plan
         pr_number, head = link["number"], link["link_head"]
         if not self._allowed(vector) or any(t["paused"] for t in linked):
             return
@@ -1853,13 +1901,19 @@ class Worker:
             return
         key = f"merge:{pr_number}:{head}"
         previous = self.store.one("SELECT * FROM operations WHERE op_key=?", key)
-        if previous and (automatic or previous["status"] != "not_sent"):
+        if previous and (previous["status"] != "not_sent"
+                         or automatic and previous["result"] != json.dumps("admin_unavailable")):
             return
         numbers = [t["number"] for t in linked]
         try:
-            self._reserve(key, "merge", number, pr_number, numbers, vector, {"head": head, "base": base})
+            self._reserve(key, "merge", number, pr_number, numbers, vector, {"head": head, "base": base},
+                          approvals)
         # A refusal here means no claim was written.
-        except Refused:
+        except delivery_people.Pending:
+            return
+        except Refused as error:
+            if error.code == "merge_permission":
+                self._deny_merge(linked, pr_number)
             return
         with self.store.tx():
             self.store.run("INSERT OR REPLACE INTO deploy_slot(id,pr,merge_sha,taken_at) VALUES(1,?,NULL,?)",
@@ -1867,7 +1921,7 @@ class Worker:
             for n in numbers:
                 self.store.move(n, "merging", detail={"pr": pr_number, "auto": automatic})
         status, value = self._call(key, vector, lambda: self.github.put(
-            f"/pulls/{pr_number}/merge", {"sha": head, "merge_method": "squash"}))
+            f"/pulls/{pr_number}/merge", {"sha": head, "merge_method": "squash"}), approvals=approvals)
         if status == "done":
             merge_sha = (value or {}).get("sha")
             self._finish(key, "done", merge_sha)
@@ -1879,8 +1933,14 @@ class Worker:
             with self.store.tx():
                 self.store.run("DELETE FROM deploy_slot WHERE pr=?", pr_number)
                 for n in numbers:
+                    if value == "admin_unavailable":
+                        self.store.move(n, "merge_wait" if automatic else "merge_queued")
+                        continue
                     self.store.void_approvals(n, "merge", pr_number)
-                    self.store.update_ticket(n, auto_merge_grant=None)
+                    if value == "merge_permission":
+                        self._require_manual_merge(n)
+                    else:
+                        self.store.update_ticket(n, auto_merge_grant=None)
                     self.store.move(n, "merge_wait", reason="merge_not_sent")
         else:
             for n in numbers:
@@ -2291,7 +2351,7 @@ class Worker:
                 return
         vector, policy = json.loads(ticket["auto_send_grant"]), self.store.policy()
         by_switch = vector["auto_send_off"] is not None
-        if (by_switch and not self._effective()["auto_send"] or ticket["content_changed"] or draft is None
+        if (not self._effective()["auto_send"] or ticket["content_changed"] or draft is None
                 or release is None
                 or draft["origin"] == "template" or flow.needs_description(self.frames["completion"], draft["text"])
                 or _timestamp(draft["at"]) > _timestamp(release["ready_at"])):
@@ -2395,6 +2455,11 @@ class Worker:
             files.write_json(self.paths.tickets / f"{ticket['number']}.json", view)
             summaries.append({k: view[k] for k in ("number", "title", "state", "paused", "reason", "revision",
                                                    "step", "actions", "updated_at", "cancel_reason", "open_pr")})
+            if view["state"] not in flow.FINAL_STATES:
+                paths = (("", path) for pr in view["pr"] if pr["state"] in ("open", "merged")
+                         for path in pr["files"][:12])
+                if summary := flow.file_summary("patch", paths):
+                    summaries[-1]["files"] = summary
         actions = ["set_policy"]
         actions.append("resume" if now["stopped"] else "emergency_stop")
         files.write_json(self.paths.view / "overview.json", dict(
@@ -2490,9 +2555,13 @@ class Worker:
         last = self.store.one("SELECT command_id, action, status, code FROM commands WHERE ticket=? "
                               "ORDER BY rowid DESC", number)
         sent = self.store.one("SELECT status, code, message_id, origin, at FROM sends WHERE ticket=?", number)
+        reason = ticket["reason"]
+        if ticket["state"] == "merge_wait" and not ticket["auto_merge_grant"] and self.store.one(
+                "SELECT 1 FROM audit WHERE ticket=? AND action='merge_permission' LIMIT 1", number):
+            reason = "merge_permission"
         return dict(
             schema=1, store_id=self.store.policy()["store_id"], number=number, title=report.get("title") or "", state=ticket["state"],
-            paused=bool(ticket["paused"]), reason=ticket["reason"], revision=ticket["revision"],
+            paused=bool(ticket["paused"]), reason=reason, revision=ticket["revision"],
             step=flow.step(ticket["state"], report.get("state")), updated_at=ticket["updated_at"],
             blocked=sorted(set(blocked)), actions=actions,
             report=dict(state=report.get("state"), revision=report.get("revision"), main=report.get("main"),

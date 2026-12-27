@@ -1,0 +1,43 @@
+[Unit]
+Description=Read public AI price catalogues for Listener Admin
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+RuntimeDirectory=tg-model-prices
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.model_prices
+TimeoutStartSec=75
+Nice=19
+CPUQuota=75%
+MemoryMax=256M
+TasksMax=8
+LimitCORE=0
+LimitFSIZE=1M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Only the installed runtime, public CA roots and resolver configuration. No Listener state or sockets.
+TemporaryFileSystem=/opt:ro /etc:ro /var:ro /run:ro
+BindReadOnlyPaths=/opt/agentfleet/listener/.venv /etc/ssl/certs /etc/resolv.conf /etc/hosts /etc/nsswitch.conf -/etc/gai.conf -/etc/ld.so.cache
+BindPaths=/run/tg-model-prices
+InaccessiblePaths=-/data -/srv -/mnt -/media -/boot

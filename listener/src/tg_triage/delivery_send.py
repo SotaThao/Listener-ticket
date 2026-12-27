@@ -214,6 +214,8 @@ class Sender:
                 code = gate.check(self.paths, permit["vector"])
                 if code:
                     raise Refusal(code)
+                if permit["kind"] == "send" and permit["origin"] == "auto" and permit["vector"]["auto_send_off"] is None:
+                    raise Refusal("revoked")
                 self._check_route(permit)
                 state = gate.read_state(self.paths)
                 if state["store_id"] != permit["store_id"] or state["generation"] != permit["generation"]:

@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import gd2_session, gd2_cases, gd2_intake, gd2_runbook, gd2_toolbox
+from . import gd2_session, gd2_cases, gd2_intake, gd2_runbook, gd2_toolbox, main_project
 from .bug_planner import plan_bug
 from .code_repro_store import V1_READY, utc_timestamp
 from .config import ConfigError, parse_gd2
@@ -422,7 +422,7 @@ def live_session(config, conn, row):
 class Gd2Worker:
     def __init__(self, config, *, classifier, session_factory=None, exchange=None, clock=time.time, sleep=time.sleep,
                  project=None):
-        self.config, self.cfg = config, config.gd2
+        self.config, self.cfg = main_project.ledger_config(config), config.gd2
         self.project = project
         if project is not None:
             if config is not project.config or session_factory is not None:
@@ -438,16 +438,40 @@ class Gd2Worker:
         if self.codex_loop and (not self.toolbox or os.environ.get("TG_GD2_CODEX_CONSENT") != "1"
                                or os.environ.get("TG_GD2_REFERENCE_READS") != "1"):
             raise ConfigError("gd2 codex loop requires verified assets and explicit consent")
-        self.session_factory = session_factory or (lambda conn, row: live_session(config, conn, row))
+        self.session_factory = session_factory or (lambda conn, row: live_session(self.config, conn, row))
         self.exchange = exchange or gd2_session.exchange
         self.clock, self.sleep = clock, sleep
         self.store = None
         self.publisher = None
         if self.cfg.publish:
-            if not self.cfg.enabled or self.cfg.repo != config.gh_repo or config.mode != "live":
+            if (not self.cfg.enabled or self.cfg.repo != config.gh_repo or config.mode != "live"
+                    or (getattr(config, "main_project", None)
+                        and self.cfg.repo_id != config.main_project["choice"]["id"])):
                 raise ConfigError("gd2.publish requires a live worker and gd2.repo matching GH_REPO")
             from .gd2_publish import Publisher
             self.publisher = Publisher(config, clock=self.clock)
+
+    def _reload_main(self):
+        # Reload only the main route, at a sweep boundary. A staged or damaged file
+        # must hold the worker, even when the previous configuration was valid.
+        if self.project is not None or not getattr(self.config, "source_path", None):
+            return True
+        current = main_project.load(self.config.secrets.dir)
+        if current and (current["pending"] or current["choice"]["public"]):
+            return False
+        if current != self.config.main_project:
+            from .config import load_config
+            fresh = load_config(self.config.source_path)
+            fresh = replace(fresh, gd2=parse_gd2(fresh.gd2_raw))
+            if (fresh.main_project != current or fresh.gd2.db_path != self.cfg.db_path
+                    or not fresh.gd2.enabled or fresh.mode != "live"
+                    or (fresh.gd2.publish and (fresh.gd2.repo != fresh.gh_repo
+                        or current and fresh.gd2.repo_id != current["choice"]["id"]))):
+                return False
+            from .gd2_publish import Publisher
+            self.publisher = Publisher(fresh, clock=self.clock) if fresh.gd2.publish else None
+            self.config, self.cfg = main_project.ledger_config(fresh), fresh.gd2
+        return True
 
     def _policy(self):
         if self.project is not None:
@@ -509,6 +533,9 @@ class Gd2Worker:
         return {r[0]: r[1] for r in self.store.db.execute("SELECT state,count(*) FROM gd2_jobs GROUP BY state")}
 
     def _fresh(self, conn, row, policy):
+        if (self.project is None and getattr(self.config, "source_path", None)
+                and main_project.load(self.config.secrets.dir) != self.config.main_project):
+            raise ConfigError("main project changed during GĐ2")
         if self.project is not None:
             self.project.check()
             if row["plan"] and json.loads(row["plan"]).get("source_sha") != self.project.run["commit"]:
@@ -547,7 +574,7 @@ class Gd2Worker:
 
     def advance(self, conn, row):
         repo, number, limit = row["repo"], row["issue_number"], self.cfg.max_attempts
-        if repo != self.config.gh_repo or (self.cfg.publish and repo != self.cfg.repo):
+        if repo != self.config.gh_repo or (self.cfg.publish and main_project.destination(self.config) != self.cfg.repo):
             return
         intake = json.loads(row["intake"] or "{}")
         if bool(intake.get("toolbox")) != bool(self.toolbox):
@@ -809,7 +836,10 @@ class Gd2Worker:
             try:
                 while True:
                     try:
-                        self.sweep()
+                        if self._reload_main():
+                            self.sweep()
+                        elif once:
+                            return 1
                         failures = 0
                     except Exception as exc:  # e.g. 'database is locked': log the type, back off, carry on
                         failures += 1

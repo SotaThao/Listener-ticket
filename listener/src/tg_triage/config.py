@@ -311,6 +311,7 @@ class Config:
     api_hash: str = field(repr=False)
     gh_token: str = field(default="", repr=False)
     gh_repo: str = ""
+    main_project: dict | None = field(default=None, repr=False, compare=False, hash=False, kw_only=True)
     aggregation: AggregationConfig = field(default_factory=AggregationConfig)
     attachments: AttachmentsConfig = field(default_factory=AttachmentsConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
@@ -339,6 +340,7 @@ class Config:
         result.pop("required_secrets")
         result.pop("source_path")
         result.pop("gd2_raw")
+        result.pop("main_project")
         if not self.delivery_nexora_enabled:
             result.pop("delivery_nexora_enabled")
             result.pop("delivery_nexora_telegram_send")
@@ -585,11 +587,14 @@ def _parse_delivery(data):
     return result
 
 
-def load_secrets_setup(path, environ=None):
+def load_secrets_setup(path, environ=None, *, paths_only=False):
     """Parse settings for local secret management without opening any credentials."""
     data = _read_toml(path)
     env = os.environ if environ is None else environ
-    return _parse_config(data, env, include_admin=True), data
+    from .main_project import apply
+    config = _parse_config(data, env, include_admin=True)
+    # The root helper needs its store path before recovering an interrupted save.
+    return (config if paths_only else apply(config)), data
 
 
 def secret_model_status(model):
@@ -612,7 +617,8 @@ def load_config(path, environ=None, *, validate_only=False, include_admin=False,
     if validate_only:
         # Validate the persisted TOML without probing accounts, credentials or env overrides.
         return replace(_parse_config(data, {}, include_admin=include_admin), source_path=source_path)
-    config = _parse_config(data, env, include_admin=include_admin)
+    from .main_project import apply
+    config = apply(_parse_config(data, env, include_admin=include_admin))
     store = secrets.SecretsStore(config.secrets)
 
     def read(name, scope=None):

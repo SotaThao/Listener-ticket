@@ -135,6 +135,7 @@ signed_in() { # with a key, or with every file the CLI needs; some of those are 
   [ -n "$(find "$login/home" -type f -print -quit 2>/dev/null)" ] || return 1
   for path in "${keep[@]}"; do [ -f "$login/home/$path" ] || return 1; done
 }
+auth=$(jq -r '.auth // empty' "$live/vendor.json" 2>/dev/null || true)
 keys=$(get .login.keys); by_link=$(get .login.command); old=; ! signed_in || old=1
 if [ -n "$keys$by_link" ]; then
   # One line decides: a key, `m` for a new sign-in, `bot` for the bot's own key, or nothing to keep the login there is.
@@ -149,6 +150,7 @@ if [ -n "$keys$by_link" ]; then
     answer=$shared; in_login 'touch bot'
   fi
   if [ "$answer" = m ] && [ -n "$by_link" ]; then
+    auth=login
     mapfile -t command < <(words .login.command)
     # Some CLIs draw their sign-in on a terminal. A wide one keeps links and keys on one line.
     [ "$(get .login.terminal)" != true ] || command=(script -qefc "stty cols 1000 rows 50; $(printf '%q ' "${command[@]}")" /dev/null)
@@ -168,10 +170,13 @@ if [ -n "$keys$by_link" ]; then
       [ ${#keep[@]} = 0 ] || in_login 'cd home && find . -type f -print0 | grep -zvxFf <(printf "./%s\n" "$@") | xargs -0r rm -f --' "${keep[@]}"
     fi
   elif [ -n "$answer" ]; then
+    auth=key
     variable=
     while IFS=$'\t' read -r each prefix; do [[ $answer != "$prefix"* ]] || { variable=$each; break; }; done \
       < <(jq -r '.login.keys // {} | to_entries[] | [.key, .value] | @tsv' "$file")
     [ -n "$variable" ] || die "Khóa không đúng dạng${keys:+, phải bắt đầu bằng: $(jq -r '.login.keys | map(.) | join(" hoặc ")' "$file")}"
+    # A pasted OAuth sign-in token pays through the login, just as one obtained here by link.
+    if jq -e --arg v "$variable" '(.login.token // {}) | has($v)' "$file" >/dev/null; then auth=login; fi
     printf '%s=%s\n' "$variable" "$answer" | in_login 'umask 077; cat > env'
   fi
   unset answer shared
@@ -194,7 +199,7 @@ elif [ -n "$(get .catalog)" ]; then
     | .value |= [.capabilities.reasoning.effort[]? | select(IN("low", "medium", "high"))])' "$new/program/catalog.json") || true
 fi
 [[ ${models:-} == '{"'* ]] || die "Chưa lấy được danh sách model của $label. Hãy kết nối lại."
-jq --argjson models "$models" '.models = $models' "$file" > "$new/vendor.json"
+jq --argjson models "$models" --arg auth "$auth" '.models = $models | .auth = $auth' "$file" > "$new/vendor.json"
 
 idle # a sign-in takes minutes, so a ticket may have started
 trap '' INT TERM HUP # from here on it is connected: too late to stop halfway

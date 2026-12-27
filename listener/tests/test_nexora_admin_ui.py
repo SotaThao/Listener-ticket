@@ -61,7 +61,7 @@ window.fetch=async(path,opt={})=>{
   }
   if(url.searchParams.get("project")!=="legacy")return previous(path,opt);
   traffic.push(path);
-  if(base==="/api/agent-reports")return nxError?json({},503):json({...mainProject,items:nxReports,order:nxOrder,csrf_token:rev,confirm_seconds:1200});
+  if(base==="/api/agent-reports")return nxError?json({},503):json({...mainProject,items:nxReports,order:nxOrder,csrf_token:rev});
   if(base==="/api/delivery")return json({...mainProject,configured:true,stale:false,csrf_token:rev,overview:{tickets:nxTickets,
     policy:nxPolicy,heartbeat_at:now,gates:nxGates,
     actions:["set_policy","emergency_stop"]}});
@@ -79,6 +79,39 @@ window.fetch=async(path,opt={})=>{
 """
 
 
+PROJECTS = ui.CODEX_HTTP + ui.STAGES_HTTP + r"""
+const projectFetch = window.fetch, micro = "1498903305";
+Object.assign(stageList, {legacy_titles: {"-1":"Nexora-DEV", "-9":"Ops chung"}, legacy_ops_chat_id:-9});
+stageList.projects[0].id = Number(micro);
+stageProjects = { legacy:{gd2:true,gd3:true}, [micro]:{gd2:true,gd3:true} };
+const catalog = [
+  {project_id:"legacy",project_name:"Nexora",stages:["gd1","gd2","gd3"],owner_decisions:true,release_repos:{fe:"own/nexora-fe"}},
+  {project_id:micro,project_name:"Microbig",stages:["gd1","gd2","gd3"],owner_decisions:true},
+  {project_id:"8",project_name:"Dự án mới",stages:["gd1"],owner_decisions:false}
+];
+const states = {
+  legacy:{tickets:[{project_id:"legacy",number:47,title:"Lưu bộ lọc",state:"live_hold",reason:"Cần kiểm tra bộ lọc"}],
+    policy:{enabled:true,stopped:false},gates:{telegram_send:false}},
+  [micro]:{tickets:[{number:47,title:"Sửa lịch hẹn",state:"merge_queued"}],alerts:[{ticket:47,kind:"slow_run"}],
+    policy:{enabled:true,stopped:false,ops_alert:true,auto_merge:true,auto_send:false}}
+};
+let readMode = "ok";
+window.fetch = async (path, options) => {
+  const json = (data, status=200) => new Response(JSON.stringify(data), {status});
+  if (path === "/api/projects") return json({complete:true,projects:catalog});
+  if (path === "/api/gd2/progress?board=1") return json({main:"Nexora",report_project:Number(micro),projects:catalog,items:[]});
+  const url = new URL(path,"http://test"), id = url.searchParams.get("project") || micro;
+  if (url.pathname === "/api/agent-reports") return json({project_id:id,items:[]});
+  if (url.pathname === "/api/delivery") {
+    if (id === micro && readMode === "failed") return json({},503);
+    return json({configured:true,project_id:id,stale:id === micro && readMode === "old",
+      overview:id === micro && readMode === "missing" ? null : states[id]});
+  }
+  return projectFetch(path, options);
+};
+"""
+
+
 @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
 class Board(unittest.TestCase):
     read = ui.AdminStaticTests.read
@@ -92,12 +125,80 @@ class Board(unittest.TestCase):
     def test_project_keys_and_late_detail(self):
         self.check(r"""
         await until(()=>card("legacy-47")?.textContent.includes("Giữ bộ lọc"),"own report");
+        expect(!/Cảnh báo Admin|Chế độ cho ticket mới|Giao hàng ·/.test($("delivery-view").textContent),"board panels");
         expect(card("1498903305-47").textContent.includes("Chốt hình"),"other report");
         waitReport=true;card("legacy-47").click();await until(()=>finishRead,"request");
         pick("1498903305");go("1498903305/47");finishRead();
         await until(()=>$("delivery-card").textContent.includes("Chốt hình"),"late response");
         expect(!$("agent-body").textContent.includes("Giữ bộ lọc"),"mixed detail");
         """)
+
+    def test_overlap_requires_the_project_repo_and_path_and_warns_on_staged_approval(self):
+        for width in (390, 1641):
+            with self.subTest(width=width):
+                self.check(r"""
+                await until(()=>card("legacy-47"),"reports");
+                const files = (repo, source="patch") => ({source,paths:[{repo,path:"src/calendar/view.ts"}]});
+                const set = (n, value) => { nxReports.find(t=>t.number===n).files=value; };
+                set(47,files("fe","plan")); set(72,files("fe")); set(73,files("be")); set(77,files("fe"));
+                review.files=files("fe","plan");
+                refresh();
+                await until(()=>find('[data-key="board-impact"]'),"impact");
+                expect(find('[data-key="board-impact"]').textContent==="Có ảnh hưởng (2)","only two");
+                expect(card("legacy-47").parentElement.textContent.includes("Trùng 1 tệp với #72")
+                  && !card("legacy-73").parentElement.textContent.includes("Trùng")
+                  && !card("1498903305-64").parentElement.textContent.includes("Trùng"),"scoped");
+                pick("legacy"); await until(()=>!card("1498903305-64"),"staged only");
+                expect(!/Cảnh báo Admin|Chế độ cho ticket mới|Giao hàng ·/.test($("delivery-view").textContent),"no staged mode on the board");
+                card("legacy-72").click();await until(()=>find('#ticket-decision [data-key="approve_external-staging-fe"]'),"approval");
+                const pair=find(".ticket-impact .impact-row");
+                expect(pair.textContent.includes("FE · src/calendar/view.ts") && pair.querySelector("a").hash==="#agent-reports/legacy/47","repo and ticket");
+                find('#ticket-decision [data-key="approve_external-staging-fe"]').click();
+                expect($("delivery-confirm").querySelector(".impact").textContent.includes("Nên hoàn tất #72 trước."),"advisory");
+                $("delivery-ok").click();await until(()=>posted.length,"approval");
+                expect(posted.length===1 && posted[0][1].action==="approve_external" && posted[0][1].payload.repo==="fe","same command");
+                """,width)
+
+    def test_first_locations_are_tentative_and_each_stronger_source_replaces_them(self):
+        mock = HTTP + r"""
+const file = (source, path) => ({source,paths:[{repo:"fe",path}]});
+const reportFor = n => nxReports.find(t=>t.number===n);
+const view = "src/calendar/view.ts", day = "src/events/day.ts";
+reportFor(47).files=file("plan",view);
+reportFor(69).files=file("repro",view);
+reportFor(72).files=file("patch",day);
+"""
+        flow = ui.TICKET_FLOW.replace("CHECK_TICKET", r"""
+        const item = n => card("legacy-"+n)?.parentElement;
+        const link = () => find(".board-links g path");
+        const area = () => find(".ticket-impact .impact");
+        await until(()=>link(),"tentative");
+        expect(link().dataset.source==="repro" && getComputedStyle(link()).strokeDasharray!=="none","dashed");
+        expect(item(47).textContent.includes("Có thể trùng 1 tệp với #69") &&
+          item(69).textContent.includes("Có thể trùng 1 tệp với #47") && !item(70).querySelector(".board-impact"),"possible peer");
+        find('[data-key="more-legacy-47"]').click();
+        find('.board-menu[open] [data-operation="approve"]').click();
+        await until(()=>$("delivery-confirm").open,"review");
+        const warning=find("#delivery-confirm .impact");
+        expect(warning?.textContent.includes("Có thể trùng tệp") && warning.textContent.includes("Dự kiến")
+          && !warning.textContent.includes("Trùng tệp") && !$("delivery-ok").disabled,"tentative warning");
+        $("delivery-cancel").click(); await until(()=>!$("delivery-confirm").open,"closed");
+        card("legacy-69").click();
+        await until(()=>area()?.textContent.includes("Dự kiến"),"tentative detail");
+        go("legacy/70"); await until(()=>area()?.textContent.includes("Chưa xác định. Có sau khi GĐ2 phân tích xong."),"no early data");
+        go("1498903305/69"); await until(()=>area()?.textContent.includes("Chưa xác định. Có sau khi GĐ2 phân tích xong.")
+          && find('#agent-list [aria-current="true"]')?.dataset.key==="1498903305-69","Microbig before analysis");
+        reportFor(69).files=file("plan",day); reportFor(69).state="awaiting-approval"; reportFor(69).line=null;
+        go("legacy/69"); await until(()=>area()?.textContent.includes("Theo đề xuất"),"proposal");
+        expect(area().textContent.includes("#72") && !area().textContent.includes("#47") && !area().textContent.includes(view),"old guess removed");
+        $("agent-back").click(); await until(()=>link()?.dataset.source==="plan","solid plan");
+        expect(getComputedStyle(link()).strokeDasharray==="none" && !item(47).querySelector(".board-impact"),"no stale match");
+        reportFor(69).files=file("patch",day); refresh();
+        await until(()=>link()?.dataset.source==="patch","solid patch");
+        expect(getComputedStyle(link()).strokeDasharray==="none" && item(72).textContent.includes("Trùng 1 tệp với #69"),"confirmed files");
+        card("legacy-69").click(); await until(()=>area()?.textContent.includes("Theo bản vá"),"patch detail");
+""")
+        self.assertEqual(self.headless_title(1641, mock, flow, "agent-reports", 893, frames=True), "TICKET_PASS")
 
     def test_selection_locks_to_one_project_until_empty(self):
         self.check(r"""
@@ -144,6 +245,25 @@ class Board(unittest.TestCase):
         expect(card("legacy-72").textContent.includes("Đang ghi lệnh") &&
           !card("1498903305-72").textContent.includes("Đang ghi lệnh"),"pending crossed projects");
         """)
+
+    def test_nexora_ticket_has_one_current_step_and_decision_across_tabs(self):
+        for width in (390, 1366):
+            with self.subTest(width=width):
+                self.check(r"""
+        (await until(()=>card("legacy-73"),"ticket")).click();
+        await until(()=>$("ticket-state")?.textContent==="Chờ duyệt gộp PR","master");
+        for(const tab of ["ticket","pr","reply"]){
+          $("delivery-tab-"+tab).click();
+          const title=find("#delivery-card h2"),bar=find("#ticket-steps .gd2-stepper");
+          expect(title.getAttribute("aria-describedby")==="ticket-state" && title.nextElementSibling.href===nxReports.find(r=>r.number===73).issue_url,"header");
+          expect(!find("#delivery-card .delivery-tag") && find("#delivery-card p").textContent==="Nexora","quiet project");
+          expect(bar.children.length===7 && bar.dataset.current==="5" && bar.querySelectorAll(".filled").length===4,"PR phase");
+          expect($("ticket-decision").querySelectorAll(".delivery-primary").length===1 && !find(".ticket-content .delivery-primary"),"one primary");
+          expect(find('details[data-key="technical"]').textContent.includes("master @"),"technical context");
+          bar.querySelector("[aria-current]").click();
+          expect(document.activeElement===$("ticket-decision"),"owner step");
+        }
+        """, width)
 
     def test_nexora_group_reviews_each_draft_even_when_the_board_omits_messages(self):
         self.check(r"""
@@ -216,7 +336,7 @@ class Board(unittest.TestCase):
             with self.subTest(width=width):
                 self.assertEqual(self.headless_title(width,HTTP,flow,"agent-reports"),"OK")
 
-    def test_release_actions_have_one_destination_and_fresh_password(self):
+    def test_release_actions_have_one_destination_and_session_only(self):
         for width in (390,1440):
             with self.subTest(width=width):
                 self.check(r"""
@@ -224,12 +344,12 @@ class Board(unittest.TestCase):
                 await until(()=>find(".release-panel"),"release panel");
                 expect(document.querySelectorAll(".release-cell").length===4,"one cell per PR");
                 expect(find(".release-panel").textContent.includes("PR không chạy CI"),"CI");
-                find(".release-cell .delivery-primary").click();
-                expect(visible($("delivery-confirm-password")),"master reused password");
-                $("delivery-confirm-password").value="right";$("delivery-ok").click();
+                find('#ticket-decision [data-key^="approve_external-"], #ticket-decision [data-key^="merge-"]').click();
+                expect(!visible($("delivery-confirm-password")) && $("delivery-confirm").textContent.includes("khách hàng"),"live site warning");
+                $("delivery-ok").click();
                 await until(()=>posted.length,"approval");
                 const body=posted[0][1], p=body.payload;
-                expect(body.project==="legacy" && body.action==="approve_external" && p.repo==="be"
+                expect(!("confirm_password" in body) && body.project==="legacy" && body.action==="approve_external" && p.repo==="be"
                   && p.target==="master" && p.pr===43 && p.staging_release_id===passed.release_id,"binding");
                 """,width)
 
@@ -238,13 +358,13 @@ class Board(unittest.TestCase):
         await until(()=>card("legacy-72"),"one repo");card("legacy-72").click();
         const panel=await until(()=>find(".release-panel"),"staging");
         expect(panel.textContent.includes("Mang theo 9 thay đổi đã có trên master"),"carry");
-        panel.querySelector(".delivery-primary").click();
+        $("ticket-decision").querySelector(".delivery-primary").click();
         expect(!visible($("delivery-confirm-password")) && $("delivery-confirm").textContent.includes("Mang theo 9"),"confirm");
         $("delivery-cancel").click();
         go("legacy/75");await until(()=>find(".release-panel")?.textContent.includes("Chưa thấy lần dựng"),"missing run");
-        expect(!find(".release-cell .delivery-primary"),"missing facts");
+        expect(!find('#ticket-decision [data-key^="approve_external-"], #ticket-decision [data-key^="merge-"]'),"missing facts");
         go("legacy/76");await until(()=>find(".release-panel")?.textContent.includes("Số chỗ vẫn chưa đổi."),"failed live");
-        go("legacy/77");await until(()=>find(".release-panel")?.textContent.includes("860"),"receipt");
+        go("legacy/77");await until(()=>$("ticket-reply")?.textContent.includes("860"),"receipt");
         expect(!posted.length,"unexpected write");
         """)
 
@@ -255,7 +375,7 @@ class Board(unittest.TestCase):
         t.state=c.state="merge_unknown";c.actions=t.actions=["approve_external"];c.reason="Nhóm đã gộp khi chưa duyệt, cần bạn xác nhận";
         refresh();await until(()=>card("legacy-72").textContent.includes("cần bạn xác nhận"),"board");
         card("legacy-72").click();
-        const ok=await until(()=>find(".release-cell .delivery-primary"),"confirm merge");
+        const ok=await until(()=>find('#ticket-decision [data-key^="approve_external-"], #ticket-decision [data-key^="merge-"]'),"confirm merge");
         expect(ok.textContent==="Xác nhận lần gộp này" && !find(".release-panel").textContent.includes("Cho nhóm gộp"),"label");
         ok.click();c.base_sha="9".repeat(40);
         $("delivery-ok").click();await until(()=>posted.length,"sent");
@@ -279,11 +399,11 @@ class Board(unittest.TestCase):
                 const text=$("delivery-confirm").textContent;
                 expect(text.includes("Hết phiên đăng nhập.") && text.includes("Mở lại và đối chiếu."),"what to check");
                 expect($("delivery-confirm").querySelector("a").href==="https://nexoratouch.com/","site");
-                expect(visible($("delivery-confirm-password")),"master reused password");
-                $("delivery-confirm-password").value="right";$("delivery-ok").click();
+                expect(!visible($("delivery-confirm-password")) && $("delivery-confirm").textContent.includes("khách hàng"),"live site warning");
+                $("delivery-ok").click();
                 await until(()=>posted.length,"sent");
                 const p=posted[0][1].payload;
-                expect(posted[0][1].action==="confirm_live" && p.env==="master" && p.release_id===passed.release_id,"binding");
+                expect(!("confirm_password" in posted[0][1]) && posted[0][1].action==="confirm_live" && p.env==="master" && p.release_id===passed.release_id,"binding");
                 """, width)
 
     def test_stopped_ticket_with_pull_requests_is_handed_over_again(self):
@@ -311,8 +431,8 @@ class Board(unittest.TestCase):
         await until(()=>find('[data-key="more-legacy-47"]')?.nextElementSibling.querySelector('[data-operation="resume_ticket"]'),"resume on the board");
         expect(!find('[data-key="more-legacy-47"]').nextElementSibling.querySelector('[data-operation="execute"]'),"paused work handed over");
         card("legacy-47").click();
-        await until(()=>$("delivery-card").querySelector('[data-key="action-resume_ticket"]'),"resume in the ticket");
-        expect($("delivery-card").textContent.includes("Đã tạm dừng") && !$("delivery-card").querySelector('[data-key="action-execute"]'),"paused panel");
+        await until(()=>$("ticket-decision")?.querySelector('[data-key="action-resume_ticket"]'),"resume in the ticket");
+        expect($("agent-body").textContent.includes("Đã tạm dừng") && !$("ticket-decision")?.querySelector('[data-key="action-execute"]'),"paused panel");
         """)
 
     def test_failed_repair_offers_another_analysis(self):
@@ -335,10 +455,10 @@ class Board(unittest.TestCase):
         nxTickets[2].prs[0].proofs={};go("legacy/73");
         await until(()=>find(".release-panel")?.textContent.includes("Thiếu bằng chứng"),"missing evidence");
         expect(!find(".release-cell").textContent.includes("Đã chạy đúng bản"),"green without proof");
-        expect(!find(".release-cell .delivery-primary"),"merge with missing build");
+        expect(!find('#ticket-decision [data-key^="approve_external-"], #ticket-decision [data-key^="merge-"]'),"merge with missing build");
         nxTickets.at(-1).receipt.status="unknown";go("legacy/77");
-        await until(()=>$("delivery-card").textContent.includes("Thiếu biên nhận"),"missing receipt");
-        expect(!$("delivery-card").textContent.includes("Đã trả lời"),"no receipt");
+        await until(()=>$("agent-body").textContent.includes("Thiếu biên nhận"),"missing receipt");
+        expect(!$("agent-body").textContent.includes("Đã trả lời"),"no receipt");
         expect(!posted.length,"unexpected write");
         """)
 
@@ -412,12 +532,12 @@ class Board(unittest.TestCase):
         Object.assign(ticket,{state:"hold",actions:[],reason:"Cần nhóm đóng phiếu"});
         refresh();await until(()=>card("legacy-47")?.textContent.includes("Đang hủy"),"request only");
         card("legacy-47").click();
-        await until(()=>$("delivery-card").textContent.includes("Cần nhóm đóng phiếu"),"manual close");
-        expect(!$("delivery-card").textContent.includes("Đã hủy"),"too early");
+        await until(()=>$("agent-body").textContent.includes("Cần nhóm đóng phiếu"),"manual close");
+        expect(!$("agent-body").textContent.includes("Đã hủy"),"too early");
         ticket.state="cancelled";ticket.reason="Đã hủy";refresh();
-        await until(()=>$("delivery-card").querySelector(".delivery-tag")?.textContent==="Đã hủy","confirmed");
+        await until(()=>$("ticket-state")?.textContent==="Đã hủy","confirmed");
         ticket.reason="Đã hủy xử lý. PR BE #5 đã gộp, nhóm cần xử lý.";refresh();
-        await until(()=>$("delivery-card").textContent.includes("PR BE #5 đã gộp"),"merged before the cancel");
+        await until(()=>$("agent-body").textContent.includes("PR BE #5 đã gộp"),"merged before the cancel");
         expect(!posted.length,"unexpected write");
         """)
 
@@ -449,6 +569,82 @@ class Board(unittest.TestCase):
         expect(posted[0][1].action==="emergency_stop" && posted[0][1].ticket===null,"wrong scope");
         """,390)
 
+    def test_project_details_focus_drafts_and_field_alignment(self):
+        ui.AdminStaticTests.assert_settings_flow(self, PROJECTS, r"""
+        const panel = id => $("project-details-" + id);
+        const button = id => panel(id).parentElement.querySelector(".project-toggle");
+        const alert = id => panel(id).parentElement.querySelector(".project-alerts");
+        await until(() => panel(micro) && alert(micro).textContent === "1 cảnh báo", "warning");
+        for (const id of ["legacy", micro, "8"]) {
+          expect(panel(id).hidden && button(id).textContent === "Chi tiết" &&
+            button(id).getAttribute("aria-controls") === panel(id).id, "closed " + id);
+        }
+        const tag = alert(micro).firstElementChild, status = alert(micro).previousElementSibling;
+        const a = tag.getBoundingClientRect(), b = status.getBoundingClientRect();
+        expect(a.top === b.top && a.height === b.height && getComputedStyle(tag).fontSize === getComputedStyle(status).fontSize
+          && alert(micro).offsetHeight >= 44, "matching badges and tap target");
+        button("legacy").click();
+        expect(document.activeElement.textContent === "Chi tiết Nexora" && !panel("legacy").querySelector("form,input")
+          && panel("legacy").innerText.includes("cùng một kho GitHub"), "main project");
+        expect(panel("legacy").innerText.includes("Nexora-DEV (-1)") && panel("legacy").innerText.includes("Ops chung (-9)"), "main groups");
+        panel("legacy").querySelector("button").click();
+        expect(document.activeElement === button("legacy") && panel("legacy").hidden, "return focus");
+        alert(micro).click();
+        expect(document.activeElement.textContent === "Cảnh báo Admin" && button(micro).ariaExpanded === "true", "warning focus");
+        const rect = id => $(id).getBoundingClientRect();
+        for (const [field, action] of [["project-password","project-save"],["project-password","project-cancel"],
+          ["project-credential","project-check"]]) {
+          const a = rect(field), b = rect(action);
+          expect(a.height === 44 && b.height === 44 && (innerWidth < 768
+            ? a.left === b.left && a.right === b.right && b.top >= a.bottom
+            : a.top === b.top && a.bottom === b.bottom), action + " alignment");
+        }
+        $("project-name").value = "Đang sửa";
+        $("project-name").dispatchEvent(new Event("input",{bubbles:true}));
+        const before = panel(micro);
+        $("secrets-refresh-btn").click();
+        await until(() => panel(micro) !== before, "refresh");
+        let asked = 0;
+        window.confirm = () => ++asked === 2;
+        button("8").click();
+        expect(asked === 1 && !panel(micro).hidden && $("project-name").value === "Đang sửa", "keep draft");
+        button("8").click();
+        expect(asked === 2 && panel(micro).hidden && !panel("8").hidden && panel("8").innerText.includes("Xem bản nháp"), "discard");
+        location.hash = "#secrets/projects/legacy/warnings";
+        await until(() => panel("legacy").contains(document.activeElement) && document.activeElement.textContent === "Cảnh báo Admin", "warning link");
+        """, "secrets/projects")
+
+    def test_alerts_and_modes_stay_with_their_project_even_when_a_read_fails(self):
+        ui.AdminStaticTests.assert_settings_flow(self, PROJECTS, r"""
+        const row = id => document.querySelector('.project-stages[data-project="'+id+'"]')?.parentNode;
+        const panel = id => row(id)?.querySelector(".project-delivery");
+        const text = id => panel(id)?.textContent || "";
+        const refresh = () => $("project-refresh").click();
+        await until(() => $("stage-legacy-gd3") && text(micro).includes("Cảnh báo Admin") && text("legacy").includes("Gộp PR"),"settings");
+        for (const id of ["legacy",micro]) {
+          expect(text(id).includes("Chế độ cho ticket mới") && panel(id).querySelector("a").hash === "#agent-reports/"+id+"/47", "project link "+id);
+          expect(!/Đang bật|Đang tắt/.test(text(id)) && !panel(id).querySelector("input"), "one stage switch");
+        }
+        expect(!panel("8") && row("8").textContent.includes("GĐ3 · Chưa có cho dự án này") && !$("stage-8-gd3"), "no delivery");
+        expect(text(micro).includes("Sửa lịch hẹn") && text(micro).includes("35 phút") && text(micro).includes("nhóm Ops")
+          && text(micro).includes("Merge") && text(micro).includes("Phản hồi") && text(micro).includes("Xếp hàng tự làm1 ticket")
+          && !text(micro).includes("Lưu bộ lọc"), text(micro));
+        expect(text("legacy").includes("Lưu bộ lọc") && text("legacy").includes("Chưa mở quyền gửi Telegram")
+          && !/Sửa lịch hẹn|nhóm Ops|35 phút/.test(text("legacy")), text("legacy"));
+        states[micro].alerts = []; states[micro].policy.ops_alert = false; refresh();
+        await until(()=>text(micro).includes("Không có cảnh báo."),"empty");
+        expect(!text(micro).includes("nhóm Ops"), "no Ops note");
+        for (const [mode, message] of [["failed","Chưa đọc được"],["old","đã cũ"],["missing","Chưa đọc được"],["ok","Không có cảnh báo."]]) {
+          readMode = mode; const before = panel(micro); refresh();
+          await until(()=>before !== panel(micro) && text(micro).includes(message),"delivery "+mode);
+          expect((mode === "ok") === text(micro).includes("Không có cảnh báo.") && text("legacy").includes("Lưu bộ lọc"),"read boundaries");
+        }
+        states[micro].alerts = null; refresh();
+        await until(()=>text(micro).includes("Chưa đọc được cảnh báo."),"invalid alerts");
+        states[micro].alerts = [{ticket:103,kind:"slow_run"}]; refresh();
+        await until(()=>panel(micro)?.querySelector("a")?.hash === "#agent-reports/"+micro+"/103","link outside the list");
+        ""","secrets/projects")
+
     def test_project_settings_offer_only_installed_stages(self):
         mock = ui.CODEX_HTTP + ui.STAGES_HTTP + r"""
         stageProjects.legacy.gd3=false;
@@ -476,7 +672,7 @@ class Board(unittest.TestCase):
         const panel=await until(()=>find(".release-panel"),"one missing PR");
         expect(!panel.querySelector(".delivery-primary") && panel.textContent.includes("Chưa có PR"),"missing draft");
         t.prs.push(second);c.actions.push("merge");t.actions.push("merge");c.can_merge=true;t.gates.merge_staging=true;
-        refresh();await until(()=>find(".release-cell .delivery-primary"),"team approval");
+        refresh();await until(()=>find('#ticket-decision [data-key^="approve_external-"], #ticket-decision [data-key^="merge-"]'),"team approval");
         expect(!find('[data-key="merge-staging-fe"]'),"operator gate closed");
         nxGates.merge_staging=true;refresh();
         const merge=await until(()=>find('[data-key="merge-staging-fe"]'),"Listener approval");merge.click();
@@ -493,8 +689,8 @@ class Board(unittest.TestCase):
         const panel=await until(()=>find(".release-panel"),"partial");
         expect(panel.textContent.includes("Đã gộp một phần") && !panel.querySelector(".delivery-primary"),"partial release");
         nxTickets[1].prs=null;go("legacy/72");
-        await until(()=>$("delivery-card").textContent.includes("Thiếu dữ liệu PR"),"missing PRs");
-        expect(!find(".release-cell .delivery-primary"),"bad view");
+        await until(()=>$("agent-body").textContent.includes("Thiếu dữ liệu PR"),"missing PRs");
+        expect(!find('#ticket-decision [data-key^="approve_external-"], #ticket-decision [data-key^="merge-"]'),"bad view");
         """)
 
     def test_missing_evidence_or_closed_gate_disables_approval(self):
@@ -503,7 +699,7 @@ class Board(unittest.TestCase):
         nxTickets[2].prs[1].actions.push("merge");nxTickets[2].live={};
         card("legacy-73").click();
         await until(()=>find(".release-panel"),"panel");
-        expect(!find(".release-cell .delivery-primary"),"missing staging proof");
+        expect(!find('#ticket-decision [data-key^="approve_external-"], #ticket-decision [data-key^="merge-"]'),"missing staging proof");
         expect(find(".release-panel").textContent.includes("bản thử"),"reason");
         expect(!posted.length,"no writes");
         """)

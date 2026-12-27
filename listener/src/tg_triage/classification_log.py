@@ -80,7 +80,7 @@ def init_store(connection):
         retry_at REAL, proposal_json TEXT, reasoning_summary TEXT, final_state TEXT,
         decision_rule TEXT, outcomes_json TEXT, template TEXT, ticket_ref TEXT, error TEXT)''')
     columns = {row[1] for row in connection.execute('PRAGMA table_info(classification_runs)')}
-    for name, sql_type in (('code_precheck_json', 'TEXT'), ('log_thread_id', 'INTEGER')):
+    for name, sql_type in (('code_precheck_json', 'TEXT'), ('log_thread_id', 'INTEGER'), ('auth_kind', 'TEXT')):
         if name not in columns:
             connection.execute(f'ALTER TABLE classification_runs ADD COLUMN {name} {sql_type}')
     connection.execute('CREATE INDEX IF NOT EXISTS idx_classification_created ON classification_runs(created_at)')
@@ -113,8 +113,9 @@ def init_store(connection):
     # Additive and idempotent: the provider that actually ran each call. Rows written before this column
     # exist stay NULL; readers derive a display label from the link (`call_provider_label`).
     columns = {row[1] for row in connection.execute('PRAGMA table_info(classification_model_calls)')}
-    if 'provider' not in columns:
-        connection.execute('ALTER TABLE classification_model_calls ADD COLUMN provider TEXT')
+    for name in ('provider', 'auth_kind'):
+        if name not in columns:
+            connection.execute(f'ALTER TABLE classification_model_calls ADD COLUMN {name} TEXT')
 
 
 # Link names that identify their provider on rows written before `provider` existed.
@@ -616,13 +617,13 @@ def record_tool_call(store, run_id, seq, tool, args_json=None, result_bytes=0, l
 def record_model_call(store, run_id, seq, *, link, started_at, model=None, latency_ms=0,
                       timeout_s=None, finish_reason=None, prompt_tokens=0, completion_tokens=0,
                       reasoning_tokens=None, cached_tokens=0, reasoning_text=None, content_text=None,
-                      tool_calls_json=None, error_class=None, schema_error_kind=None, provider=None):
+                      tool_calls_json=None, error_class=None, schema_error_kind=None, provider=None, auth_kind=None):
     """Store one model attempt with caller-redacted text, on a best-effort basis."""
     try:
         values = (run_id, seq, link, model, started_at, latency_ms, timeout_s, finish_reason, prompt_tokens,
                   completion_tokens, reasoning_tokens, cached_tokens, bounded_text(reasoning_text),
                   bounded_text(content_text), bounded_text(tool_calls_json), _code(error_class),
-                  _code(schema_error_kind), _code(provider))
+                  _code(schema_error_kind), _code(provider), auth_kind if auth_kind in ('login', 'key') else None)
         with store._lock:
             if store.connection.in_transaction:
                 LOG.warning('Classification accounting skipped: active transaction')
@@ -631,8 +632,8 @@ def record_model_call(store, run_id, seq, *, link, started_at, model=None, laten
                 store.connection.execute('''INSERT INTO classification_model_calls
                     (run_id,seq,link,model,started_at,latency_ms,timeout_s,finish_reason,prompt_tokens,
                      completion_tokens,reasoning_tokens,cached_tokens,reasoning_text,content_text,
-                     tool_calls_json,error_class,schema_error_kind,provider)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                     tool_calls_json,error_class,schema_error_kind,provider,auth_kind)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     values)
     except Exception as failure:
         _failed(failure)

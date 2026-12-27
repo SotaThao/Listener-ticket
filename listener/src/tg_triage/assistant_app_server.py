@@ -413,7 +413,8 @@ class DecideChat:
                            usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0),
                            usage.get("reasoning_tokens"), usage.get("cached_tokens", 0), self._model,
                            int((time.monotonic() - started) * 1000),
-                           reasoning_text=reasoning_text if isinstance(reasoning_text, str) else None)
+                           reasoning_text=reasoning_text if isinstance(reasoning_text, str) else None,
+                           auth_kind=getattr(self._client, "auth_kind", None))
 
     def _turn_sent(self):
         self.reached = True
