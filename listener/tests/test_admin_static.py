@@ -90,7 +90,7 @@ const place = more => ({ he: "linux", trang_thai: "san-sang", ten_trang_thai: "S
   that: { ten_may: "<b>pc</b>", he: "linux", he_dieu_hanh: "Linux 6", tai_khoan: "agent", dia_con: 50, orca: "1.4", ai: "Codex" }, ...more });
 const tram = { cong: { dia_chi: "http://x", chay: true }, ds: [place({ ten: "Bàn 1", viec: { chi_tiet: "chạy test" }, tat: ["codex/b2"], tai_khoan: [{ hang: "codex", id: "a1", ten: "<i>ab</i>***@gm***", goi: "Team", dung: 96.4, moi: 1, chon: true }, { hang: "codex", id: "b2", ten: "cd***@gm***", goi: "Plus", dung: null, moi: null, chon: false }] }), place({ ten: "Bàn 2", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", that: { ...place({}).that, he: "windows" } }),
   place({ ten: "Bàn 3", trang_thai: "thu-loi", ten_trang_thai: "Chưa đạt", du_dieu_kien: false, kiem: [{ ma: "dia", ten: "Ổ đĩa", dat: false, bat_buoc: true, ghi_chu: "Còn 2 GB" }] }), place({ ten: "Bàn cũ", trang_thai: "da-go", ten_trang_thai: "Đã gỡ" })] };
-const gh = { dang_nhap: null, ds: [{ id: "gh-alice", loai: "gh", ten: "alice", trang_thai: "ok", loi: null, ghi_chu: null, kiem_luc: 1798000000000, du_an: ["demo"] }],
+const gh = { dang_nhap: null, trang_ma: "https://github.com/login/device", ds: [{ id: "gh-alice", loai: "gh", ten: "alice", trang_thai: "ok", loi: null, ghi_chu: null, kiem_luc: 1798000000000, du_an: ["demo"] }],
   du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo", nguoi: "alice", id_nguoi: "gh-alice", khac: ["bob"], trang_thai: "ok", ten_trang_thai: "Dùng được", loi: null, ghi_chu: null, kiem_luc: 1798000000000 },
     { ma: "kho", ten: "kho", repo: "To-Chuc/kho", nguoi: null, id_nguoi: null, khac: [], trang_thai: "chua", ten_trang_thai: "Chưa kết nối", loi: null, ghi_chu: null, kiem_luc: null }] };
 const one = { id: 1, da_xem: 3, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
@@ -235,6 +235,10 @@ TEAM_FLOW = r"""
     await command("team-gh-connect", () => expect($("delivery-confirm-body").textContent.includes("toàn bộ kho mã của tài khoản GitHub đó"), "full-access warning"), ["gh-bat-dau", {}], "github device login");
     await until(() => body().includes("AB12-CD34") && body().includes("https://github.com/login/device"), "github device code");
     expect(!body().includes("evil.example"), "device link is always fixed");
+    gh.trang_ma = "https://github.com.evil.example/login"; dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => body().includes("Mở trang cài đặt của GitHub"), "an address outside GitHub is no link");
+    expect(![...document.querySelectorAll("#team-body a")].some(a => a.href.includes("evil.example")), "no foreign link");
+    gh.trang_ma = "https://github.com/login/device";
     expect(document.documentElement.scrollWidth <= innerWidth, "github device panel fits");
     await command("team-gh-huy", () => {}, ["gh-huy", {}], "cancel github login");
     await until(() => body().includes("Đã hủy kết nối GitHub."), "github cancelled");

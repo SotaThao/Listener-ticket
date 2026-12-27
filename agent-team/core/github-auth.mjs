@@ -705,6 +705,7 @@ export function githubView(home, now = Date.now()) {
 
   return {
     dang_nhap,
+    trang_ma: DEVICE_URL,
     ds: accounts.map(account => ({
       id: account.id,
       loai: account.loai,

@@ -348,9 +348,11 @@ window.agentTeam = parts => {
   }
 
   // --- github -------------------------------------------------------------------
-  const DEVICE_URL = "https://github.com/login/device";
   const GH_CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+  /** The address comes from the server, and only one of GitHub becomes a link. */
   const externalLink = url => {
+    const { protocol, host, username } = URL.canParse(url) ? new URL(url) : {};
+    if (protocol !== "https:" || host !== "github.com" || username) return element("span", "", "trang cài đặt của GitHub");
     const a = element("a", "", url);
     a.href = url;
     a.target = "_blank";
@@ -402,7 +404,7 @@ window.agentTeam = parts => {
     } else if (login?.trang_thai === "cho" && GH_CODE.test(login.ma || "")) {
       const left = login.het_han ? Math.max(1, Math.ceil((login.het_han - Date.now()) / 60000)) : 15;
       const openLine = element("p", "");
-      openLine.append("Mở ", externalLink(DEVICE_URL), " và nhập mã trên (còn khoảng " + left + " phút). Trang sẽ tự cập nhật khi xong.");
+      openLine.append("Mở ", externalLink(gh.trang_ma), " và nhập mã trên (còn khoảng " + left + " phút). Trang sẽ tự cập nhật khi xong.");
       loginPanel = part("Mã đăng nhập GitHub (dùng một lần)", secretCommand(login.ma), openLine, deliveryButton("Hủy", "", cancel, "team-gh-huy"));
     } else if (login?.trang_thai === "xong" && login.ten) {
       const where = login.du_an_ghi?.length ? " Có quyền ghi: " + login.du_an_ghi.map(projectName).join(", ") + "." : "";
@@ -455,8 +457,7 @@ window.agentTeam = parts => {
         payload: () => ({ id: acc.id }),
         done: reply => {
           const r = reply?.result;
-          const url = r?.thu_hoi_url || (acc.loai === "gh" ? "https://github.com/settings/applications" : "https://github.com/settings/tokens");
-          ghNotice = { text: "Đã xóa khóa của @" + acc.ten + " khỏi máy chủ. Để thu hồi hẳn quyền trên GitHub, mở ", url };
+          ghNotice = { text: "Đã xóa khóa của @" + acc.ten + " khỏi máy chủ. Để thu hồi hẳn quyền trên GitHub, mở ", url: r?.thu_hoi_url };
         },
       }), "team-gh-go-" + acc.id);
       return [about, deliveryTag(acc.trang_thai === "ok" ? "Dùng được" : "Hỏng", acc.trang_thai === "ok" ? "ok" : "danger"), checkBtn, removeBtn];
