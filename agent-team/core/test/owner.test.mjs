@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { newSecret, openMachines } from '../../machines/registry.mjs'
 import { readProject } from '../projects.mjs'
 import { openTeam } from '../team.mjs'
 
@@ -158,6 +159,35 @@ test('bots, channels, machines and unclear messages are changed from the page', 
   assert.equal(act('tin', { tin: lost.id, da_toi: false }).code, 'state')
 })
 
+test('the Owner adds, approves, checks and removes a machine, and only the answer holds its command', t => {
+  const { dir, team, ask, act } = given(t), file = join(dir, 'machines.sqlite')
+  assert.deepEqual(ask({ op: 'view' }).may_tram, { cong: { dia_chi: null, chay: false }, ds: [] })
+  assert.equal(existsSync(file), false, 'looking makes no file')
+  assert.equal(act('may-them', { ten: 'Bàn 1', he: 'linux' }).code, 'gate')
+  const gate = openMachines(file)
+  try {
+    gate.gateAt('http://100.64.0.1:8790')
+    assert.equal(act('may-them', { ten: 'Bàn 1', he: 'dos' }).code, 'data')
+    const { ket_qua } = act('may-them', { ten: 'Bàn 1', he: 'linux' }), code = ket_qua.lenh.match(/[\w-]{43}/)[0], key = newSecret()
+    assert.ok(ket_qua.lenh.includes('http://100.64.0.1:8790/cai.mjs'))
+    assert.equal(act('may-duyet', { may: 'Bàn 1' }).ok, false, 'nothing has connected yet')
+    const real = { ten_may: 'pc', he: 'linux', he_dieu_hanh: 'Linux 6', tai_khoan: 'agent' }, check = dat => [{ ma: 'dia', ten: 'Ổ đĩa', dat, bat_buoc: true, ghi_chu: '' }]
+    gate.enrol({ ma: code, khoa: key, that: real, kiem: check(false) })
+    assert.equal(act('may-duyet', { may: 'Bàn 1' }).ok, false, 'a check is not good')
+    gate.seen('Bàn 1', { that: real, kiem: check(true) })
+    const seen = JSON.stringify(ask({ op: 'view' }))
+    assert.ok(!seen.includes(key) && !seen.includes(code), 'no key on the page')
+    assert.equal(act('may-duyet', { may: 'Bàn 1' }).ok, true)
+    assert.equal(gate.list()[0].trang_thai, 'dang-thu')
+    gate.tested('Bàn 1', { dat: true })
+    assert.equal(act('may-kiem', { may: 'Bàn 1' }).ok, true)
+    assert.equal(act('may-go', { may: 'Bàn 1', ngay: 'true' }).ok, true)
+    assert.equal(act('may-go', { may: 'máy lạ' }).ok, false)
+    assert.deepEqual([ask({ op: 'huong-dan', he: 'linux' }).muc.length, ask({ op: 'huong-dan', he: 'dos' }).code], [8, 'data'])
+    assert.equal(team.list().length, 1)
+  } finally { gate.close() }
+})
+
 test('a wrong path makes no empty system, and bad input is an answer, not a crash', t => {
   const { dir, ask } = given(t), wrong = join(dir, 'khac.sqlite')
   assert.equal(ask({ op: 'view' }, wrong).code, 'missing')
@@ -255,4 +285,47 @@ test('Admin distinguishes individual messages and skips only the selected conver
   assert.deepEqual(team.messagesOf(id).map(m => m.ma), ['11'])
   assert.deepEqual(team.incoming(kenh, 'tao').map(m => m.ma), ['13'])
   assert.deepEqual(team.incoming(kenh, 'bo-qua').map(m => m.ma), ['12'])
+})
+
+test('quick delegation checks every displayed version before granting any ticket the right to merge', t => {
+  const f = given(t), { team, id, says, ask, act } = f
+  toApproval(f)
+  team.event('owner', id, 'duyet')
+  says('dieu-phoi', 'giao-may', { may: 'A', model: 'm' })
+  const dev = team.claim('dev', 'dev-A', { may: 'A' })
+  team.event('dev', id, 'tra-ban-sua', { checks: ['TC-1: Ảnh đúng tỷ lệ'], thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Xem ảnh'], ban_sua: 'abc' }, dev.key)
+  says('qa', 'nghiem-thu-dat', { criteria: [{ id: 'TC-1', ok: true, seen: 'Đúng' }], ban_sua: 'abc', anh: 'abc-check.png', sha256: 'b'.repeat(64), bang_chung: 'ảnh' })
+  says('giao', 'da-tao-pr', { pr: 7 })
+  const other = team.create('owner', { du_an: 'demo', so: 6, tieu_de: 'Màu', noi_dung: 'Đổi màu' }).id
+  const list = () => ask({ op: 'view' }).ticket.map(({ id, da_xem }) => ({ id, da_xem })).reverse()
+  const give = ds => act('uy-quyen-nhanh', { ds })
+  const before = list()
+  assert.deepEqual(before.map(item => item.id), [other, id])
+  for (const bad of [[id], [{ id }], [before[0], before[0]]]) assert.equal(give(bad).code, 'data')
+  team.event('listener', id, 'bo-sung', { noi_dung: 'Đổi yêu cầu' })
+  const result = give(before)
+  assert.equal(result.code, 'behind')
+  assert.match(result.message, /Chưa cấp quyền cho ticket nào/)
+  assert.deepEqual([team.get(other).uy_quyen, team.version(other), team.get(id).uy_quyen, team.mayMerge(id)], [0, before[0].da_xem, 0, false])
+  assert.equal(give(list()).ok, true)
+  assert.equal(team.mayMerge(id), true)
+  assert.ok(ask({ op: 'view' }).ticket.every(item => item.toan_bo))
+})
+
+test('Admin only marks a delivered current request as being decided by Bot Orca', t => {
+  const f = given(t), { team, id, ask } = f, busy = () => ask({ op: 'view' }).ticket[0].bot
+  toApproval(f)
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  assert.equal(busy(), false)
+  team.botTold(id, team.botAsk(id))
+  assert.equal(busy(), true)
+  team.setStopped('owner', 'bot-orca', true)
+  assert.equal(busy(), false)
+  team.setStopped('owner', 'bot-orca', false)
+  team.event('owner', id, 'thu-hoi')
+  assert.equal(busy(), false)
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  assert.equal(busy(), false)
+  team.botTold(id, team.botAsk(id), Date.now() - 600001)
+  assert.equal(busy(), false)
 })

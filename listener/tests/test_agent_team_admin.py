@@ -120,7 +120,7 @@ class AgentTeamAdminTests(unittest.TestCase):
         team.answer = {"ok": False, "code": "behind", "message": "Ticket vừa thay đổi."}
         self.assertEqual(self.command(headers, password=PASSWORD), (409, {"error": "refused", "message": "Ticket vừa thay đổi."}))
         self.assertEqual(self.request("/api/agent-team/tickets/9", headers=headers)[0], 404)
-        for path in ("/api/agent-team/tickets/0", "/api/agent-team/tickets/1/x", "/api/agent-team/other", "/api/agent-team/kpi/8", "/api/agent-team/kpi"):
+        for path in ("/api/agent-team/tickets/0", "/api/agent-team/tickets/1/x", "/api/agent-team/other", "/api/agent-team/kpi/8", "/api/agent-team/kpi", "/api/agent-team/machine-guide/dos"):
             team.answer = {"ok": True}
             self.assertEqual(self.request(path, headers=headers)[0], 404, path)
         team.answer = None
@@ -189,6 +189,34 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual((status, page["ngay"], page["so_lieu"]["ticket"]), (200, 7, {"moi": 1, "xong": 0, "dung": 0, "dang_mo": 1}))
 
     @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_a_machine_is_added_with_the_password_and_its_command_is_shown_once(self):
+        team = self.serve(self.queue(""))
+        headers = self.session()
+        add = lambda **more: self.command(headers, "may-them", id=None, seen=None, data={"ten": "Bàn 1", "he": "linux"}, **more)
+        self.assertEqual(add()[0], 400, "the password is always asked for")
+        self.assertEqual(add(password=PASSWORD)[0], 409, "the gate does not run")
+        subprocess.run([NODE, "--input-type=module", "-e", """
+            const { openMachines } = await import(process.argv[1]); const machines = openMachines(process.argv[2]); machines.gateAt('http://100.64.0.1:8790'); machines.close()
+            """, (PROGRAM.parents[1] / "machines" / "registry.mjs").as_uri(), os.fspath(self.root / "machines.sqlite")], check=True, capture_output=True)
+        status, reply = add(password=PASSWORD)[:2]
+        self.assertEqual((status, reply["accepted"], reply["install"]["phut"]), (202, True, 15))
+        self.assertRegex(reply["install"]["lenh"], r"^curl -fsS http://100\.64\.0\.1:8790/cai\.mjs .* [\w-]{43}$")
+        page = self.request("/api/agent-team", headers=headers)[1]["may_tram"]
+        self.assertEqual([(item["ten"], item["trang_thai"]) for item in page["ds"]], [("Bàn 1", "cho-cai")])
+        self.assertNotIn(reply["install"]["lenh"][-43:], json.dumps(page))
+        guide = self.request("/api/agent-team/machine-guide/linux", headers=headers)
+        self.assertEqual((guide[0], len(guide[1]["muc"])), (200, 8))
+        self.assertEqual(self.command(headers, "may-huy", password=PASSWORD, id=None, seen=None, data={"may": "Bàn 1"})[:2], (202, {"accepted": True}))
+        (self.root / "machines.sqlite").write_bytes(b"broken" * 200)
+        for name in ("machines.sqlite-wal", "machines.sqlite-shm"):
+            (self.root / name).unlink(missing_ok=True)
+        with self.assertLogs("tg_triage.agent_team_admin", "WARNING"):
+            status, page, _ = self.request("/api/agent-team", headers=headers)
+        self.assertEqual((status, page["ok"], page["may_tram"]["ds"]), (200, True, []), "tickets and messages are still there")
+        self.assertIn("không bị ảnh hưởng", page["may_tram"]["loi"])
+        self.assertIsNotNone(team)
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
     def test_a_ticket_is_approved_through_the_real_program(self):
         team = self.queue("""
             const { id } = team.create('owner', { du_an: 'demo', so: 7, tieu_de: 'Đổi màu', noi_dung: 'Đổi màu nút' })
@@ -208,6 +236,26 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual(self.command(headers, seen=seen["da_xem"])[0], 202)
         after = self.request("/api/agent-team/tickets/1", headers=headers)[1]
         self.assertEqual((after["ticket"]["trang_thai"], after["lich_su"][-1]["ten_vai"]), ("san-sang", "Owner"))
+        # The full authority for several at once: the password every time, all of them or none.
+        def give(ids, password=PASSWORD):
+            return self.command(headers, "uy-quyen-nhanh", password, id=None, seen=None, data={"ds": ids})
+        self.queue("team.create('listener', { du_an: 'demo', so: 8, tieu_de: 'Ảnh', noi_dung: 'Ảnh méo', nguon: 'tg:1/8' })")
+        def tickets():
+            return self.request("/api/agent-team", headers=headers)[1]["ticket"]
+        def versions():
+            return [{"id": item["id"], "da_xem": item["da_xem"]} for item in tickets()]
+        shown = versions()
+        self.assertEqual([item["id"] for item in shown], [1, 2])
+        self.assertEqual(give(shown, None)[0], 400)
+        self.assertEqual(give([1])[0], 409)
+        self.assertEqual(give([shown[0], {"id": 99, "da_xem": 1}])[0], 409)
+        self.queue("team.event('listener', 2, 'bo-sung', { noi_dung: 'Ảnh bìa' })")
+        status, refusal = give(shown)
+        self.assertEqual((status, refusal["error"]), (409, "refused"))
+        self.assertIn("Chưa cấp quyền cho ticket nào", refusal["message"])
+        self.assertEqual([item["toan_bo"] for item in tickets()], [False, False])
+        self.assertEqual(give(versions())[0], 202)
+        self.assertEqual([item["toan_bo"] for item in tickets()], [True, True])
 
 
 if __name__ == "__main__":

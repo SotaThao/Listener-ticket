@@ -209,3 +209,59 @@ test('the report names what waits for the Owner, stays short, and is silent when
   writeFileSync(join(home, 'usage.jsonl'), 'null\n{"ts":1,"ticket_key":"1","model":"m","tokens_in":5}\n{"ts":')
   assert.equal(numbers(ctx, 0, now + MIN).model[0].token, 5, 'a line that is still being written is left out')
 })
+
+test('Owner wait adds the separate intervals between grants and revocations in one step', () => {
+  const full = { toan_bo: true }
+  for (const [state, kind, enter, leave] of [
+    ['cho-duyet', 'duyet', 'de-xuat', 'duyet'],
+    ['cho-owner', 'quyet', 'hoi-owner', 'tra-loi'],
+    ['cho-merge', 'merge', 'da-tao-pr', 'da-merge'],
+  ]) {
+    const change = (minute, event) => [minute, 'owner', event, state, state, event === 'uy-quyen' ? full : {}]
+    const events = history(1, [
+      [0, 'owner', 'tao', null, 'dang-lam-ro', full],
+      [1, 'dev', enter, 'dang-de-xuat', state],
+      change(2, 'thu-hoi'), change(3, 'uy-quyen'), change(5, 'thu-hoi'), change(6, 'uu-tien'),
+      change(8, 'uy-quyen'), change(9, 'thu-hoi'), [11, 'owner', leave, state, 'san-sang'],
+    ])
+    assert.deepEqual(kpi({ tickets: [], events }, T0, T0 + DAY).owner[kind], { n: 1, phut: 6 })
+  }
+})
+
+test('KPI counts a repeated question, a foreign commit and changed criteria as Owner decisions', () => {
+  const full = { toan_bo: true }, wait = steps => kpi({ tickets: [], events: history(1, [
+    [0, 'owner', 'tao', null, 'dang-lam-ro', full], ...steps,
+  ]) }, T0, T0 + DAY).owner
+  assert.deepEqual(wait([
+    [1, 'ba', 'hoi-owner', 'dang-lam-ro', 'cho-owner'], [2, 'bot-orca', 'tra-loi', 'cho-owner', 'dang-lam-ro'],
+    [3, 'ba', 'hoi-owner', 'dang-lam-ro', 'cho-owner'], [8, 'owner', 'tra-loi', 'cho-owner', 'dang-lam-ro'],
+  ]).quyet, { n: 1, phut: 5 })
+  assert.deepEqual(wait([
+    [1, 'giao', 'hoi-owner', 'cho-merge', 'cho-owner', { la: 'abc' }], [2, 'owner', 'uy-quyen', 'cho-owner', 'cho-owner', full],
+    [5, 'owner', 'tra-loi', 'cho-owner', 'dang-de-xuat'],
+  ]).quyet, { n: 1, phut: 4 })
+  const plan = criteria => wait([
+    [1, 'ba', 'ro-viec', 'dang-lam-ro', 'dang-de-xuat', { tieu_chi: ['A'] }],
+    [2, 'dev', 'de-xuat', 'dang-de-xuat', 'cho-duyet'], [3, 'bot-orca', 'duyet', 'cho-duyet', 'san-sang'],
+    [4, 'dieu-phoi', 'hoi-owner', 'san-sang', 'cho-owner'], [5, 'bot-orca', 'tra-loi', 'cho-owner', 'dang-lam-ro'],
+    [6, 'ba', 'ro-viec', 'dang-lam-ro', 'dang-de-xuat', { tieu_chi: criteria }],
+    [7, 'dev', 'de-xuat', 'dang-de-xuat', 'cho-duyet'], [10, 'owner', 'duyet', 'cho-duyet', 'san-sang'],
+  ]).duyet
+  assert.deepEqual(plan(['A']), { n: 0, phut: null })
+  assert.deepEqual(plan(['B']), { n: 1, phut: 3 })
+})
+
+test('revoking a grant one minute before approval counts exactly that minute in real history', t => {
+  const { team, add } = queue(t), id = add(1, T0)
+  t.mock.timers.enable({ apis: ['Date'], now: T0 + MIN })
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  const ba = team.claim('ba', 'ba')
+  team.event('ba', id, 'ro-viec', { tom_tat: 'Giữ tỷ lệ', pham_vi: 'Ảnh bìa', tieu_chi: ['Đúng tỷ lệ'], uu_tien: 2, do_kho: 'de' }, ba.key)
+  const dev = team.claim('dev', 'dev')
+  team.event('dev', id, 'de-xuat', { main: 'a'.repeat(40), ke_hoach: { checks: ['TC-1: Ảnh đúng tỷ lệ'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'] }, dev.key)
+  t.mock.timers.tick(5 * MIN)
+  team.event('owner', id, 'thu-hoi')
+  t.mock.timers.tick(MIN)
+  team.event('owner', id, 'duyet')
+  assert.deepEqual(kpi({ tickets: team.list(), events: team.history(id) }, T0, T0 + DAY).owner.duyet, { n: 1, phut: 1 })
+})

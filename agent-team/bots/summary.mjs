@@ -43,7 +43,8 @@ export function dayText({ team }, from, to) {
   const groups = team.pendingGroups().length, unclear = team.unclear().length, broken = team.channels().filter(channel => channel.loi).map(channel => channel.ma)
   if (!(today.length || open.length || groups || unclear || broken.length)) return null
   const those = event => [...new Set(today.filter(e => e.su_kien === event).map(e => e.ticket))].map(id => name(byId.get(id)))
-  const mine = open.filter(t => ['cho-duyet', 'cho-owner'].includes(t.trang_thai) || (t.trang_thai === 'cho-merge' && !t.uy_quyen))
+  // What the bot of Orca is deciding does not wait for the Owner.
+  const mine = open.filter(t => ['cho-duyet', 'cho-owner'].includes(t.trang_thai) && !team.botDecides(t.id) || (t.trang_thai === 'cho-merge' && !t.uy_quyen))
   const customer = open.filter(ticket => ticket.trang_thai === 'cho-khach').length // EC-63
   const unsure = today.filter(e => e.su_kien === 'kiem-khong-dat' && e.du_lieu?.chua_ket_luan)
   const wrong = [['mat-may', 'mất kết nối máy'], ['khong-dat', 'nghiệm thu không đạt'], ['ci-loi', 'CI không đạt'], ['merge-loi', 'merge có vấn đề'], ['kiem-khong-dat', 'trang thật chưa đúng']]

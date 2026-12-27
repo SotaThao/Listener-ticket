@@ -99,7 +99,7 @@ export async function fix(ctx, claim) {
       return say('tra-ban-sua', { ban_sua: saveFix(ctx, saved), thay_doi: out.result.change, cac_buoc: out.result.steps, checks: out.result.checks, luu_y: out.luu_y })
     }
     if (out.state === 'stopped') return say('hoi-owner', { cau_hoi: out.reason + (out.paths?.length ? `\nTệp cần thêm: ${out.paths.join(', ')}` : ''), luu_y: out.luu_y })
-    if (/rate_limited|quota/.test(out.code)) throw Object.assign(new Error('rate_limited'), { quota: true })
+    if (/rate_limited|quota/.test(out.code)) throw Object.assign(new Error('rate_limited'), { quota: true, reason: out.reason })
     // It ended without a fix. Another try only makes sense when it got further, and not for the same reason again and again (MM-77).
     why = `${out.code}${out.reason ? ': ' + out.reason : ''}`
     failures.set(why, (failures.get(why) || 0) + 1)

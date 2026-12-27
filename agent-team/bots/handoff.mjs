@@ -43,8 +43,10 @@ export function handoffDocs(ticket, history, { cho } = {}) {
   const concerns = history.flatMap(e => publicNotes(e.du_lieu).map(line => `Lượt ${e.id} · ${e.su_kien} · ${line}`))
   // Read stages in order. The ledger keeps every occurrence, even for repeated events.
   let after = 0
+  /** The Owner, or the bot of Orca in their place. */
+  const same = (by, e) => e.vai === by || by === 'owner' && e.vai === 'bot-orca'
   function latest(by, ...names) {
-    const event = history.findLast(e => e.id > after && e.vai === by && names.includes(e.su_kien))
+    const event = history.findLast(e => e.id > after && same(by, e) && names.includes(e.su_kien))
     if (event) after = event.id
     return event?.du_lieu
   }

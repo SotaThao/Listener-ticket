@@ -86,19 +86,27 @@ const sent = [], stamp = "2026-12-26T01:00:00Z", groups = [{ du_an: "demo", kenh
   chi_tiet: [{ ma: "8", anh: 1, noi_dung: "" }, { ma: "9", anh: 1, noi_dung: "" }] }];
 const lost = ["tg:1/5", "tg:2/22"].map((nguon, i) => ({ id: 4 + i, ticket: 1, so: 7, du_an: "demo", noi_dung: "Ảnh nào?", nguon }));
 const placed = [];
-const one = { id: 1, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
-const other = { ...one, id: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "cho-khach", ten_trang_thai: "Chờ khách" };
+const place = more => ({ he: "linux", trang_thai: "san-sang", ten_trang_thai: "Sẵn sàng", thu: null, viec: null, luc: Date.now(), kiem_lai: false, lenh_con: null, noi: true, du_dieu_kien: true, kiem: [{ ma: "dia", ten: "Ổ đĩa", dat: true, bat_buoc: true, ghi_chu: "" }, { ma: "ai", ten: "Đăng nhập AI", dat: true, bat_buoc: true, ghi_chu: "" }],
+  that: { ten_may: "<b>pc</b>", he: "linux", he_dieu_hanh: "Linux 6", tai_khoan: "agent", dia_con: 50, orca: "1.4", ai: "Codex" }, ...more });
+const tram = { cong: { dia_chi: "http://x", chay: true }, ds: [place({ ten: "Bàn 1", viec: { chi_tiet: "chạy test" }, tat: ["codex/b2"], tai_khoan: [{ hang: "codex", id: "a1", ten: "<i>ab</i>***@gm***", goi: "Team", dung: 96.4, moi: 1, chon: true }, { hang: "codex", id: "b2", ten: "cd***@gm***", goi: "Plus", dung: null, moi: null, chon: false }] }), place({ ten: "Bàn 2", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", that: { ...place({}).that, he: "windows" } }),
+  place({ ten: "Bàn 3", trang_thai: "thu-loi", ten_trang_thai: "Chưa đạt", du_dieu_kien: false, kiem: [{ ma: "dia", ten: "Ổ đĩa", dat: false, bat_buoc: true, ghi_chu: "Còn 2 GB" }] }), place({ ten: "Bàn cũ", trang_thai: "da-go", ten_trang_thai: "Đã gỡ" })] };
+const one = { id: 1, da_xem: 3, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
+const other = { ...one, id: 2, da_xem: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "cho-khach", ten_trang_thai: "Chờ khách" };
+const delegated = { ...one, id: 3, so: 5, tieu_de: "Việc giao bot", uy_quyen: true, toan_bo: true, bot: true };
 const event = (id, vai, su_kien, tu, den, du_lieu = {}) => ({ id, luc: stamp, vai, ten_vai: vai, su_kien, tu, den, luot: 1, du_lieu });
 const past = [event(1, "listener", "tao", null, "dang-lam-ro"), event(2, "ba", "ro-viec", "dang-lam-ro", "dang-de-xuat"), event(3, "dev", "de-xuat", "dang-de-xuat", "cho-duyet")];
 window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status }), common = { configured: MODE !== "none", csrf_token: "b".repeat(64), confirm_seconds: 0 };
   if (path === "/api/me") return reply(200, {});
-  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: lost, nhom_cho: groups, nhom_con_lai: 5, du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
-    may: [{ ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
+  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], bot_orca: { tam_dung: false, luc: 1798000000000 }, ticket: [other, one, delegated], kenh: [], khong_ro: lost, nhom_cho: groups, nhom_con_lai: 5, du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
+    may_tram: tram, may: [{ ten: "Bàn 1", luc: 1, nghi: false, noi: true, on_dinh: true, dang_lam: 7, du_an: "demo" }, { ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
   if (path === "/api/agent-team/tickets/1") return reply(200, { ...common, ok: true, lich_su: past, da_xem: past.at(-1).id, tin: 0, tien_do: null, ticket: { ...one, noi_dung: "Ảnh bị méo", nguon: "owner", do_kho: "de", duyet: 0,
     tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"], ke_hoach: { checks: ["TC-1: Đo khung ảnh"] } }, model: null, commit_merge: null } });
   if (path === "/api/agent-team/tickets/2") return reply(200, { ...common, ok: true, da_xem: 2, ticket: { ...other, nguon: "tg:1/8", noi_dung: "Đổi màu", tieu_chi: null },
     lich_su: [past[0], event(2, "ba", "hoi-khach", "dang-lam-ro", "cho-khach", { cau_hoi: "Màu nào?" })] });
+  if (path === "/api/agent-team/machine-guide/macos") return reply(500, {});
+  if (path.startsWith("/api/agent-team/machine-guide/")) return reply(200, { ...common, ok: true, he: path.split("/").at(-1), muc: [{ so: 1, ten: "Chuẩn bị máy", ma: ["dia"], loi: ["Cần trống 10 GB."], lenh: [{ cho: "Tắt chế độ ngủ", lenh: "lệnh <i>1</i> " + "x".repeat(200) }] },
+    { so: 6, ten: "Tài khoản AI", ma: ["ai"], loi: ["Đăng nhập Codex."], lenh: [] }, { so: 7, ten: "Kết nối", ma: [], loi: ["Chạy lệnh cài."], lenh: [] }] });
   if (path === "/api/agent-team/kpi/30") return reply(500, {});
   if (path === "/api/agent-team/kpi/7") return reply(200, { ...common, ok: true, ngay: 7, so_lieu: { ticket: { moi: 4, xong: 2, dung: 0, dang_mo: 2 }, toc_do: { xep_hang: { n: 2, phut: 12.5 }, sua: { n: 2, phut: 120 }, giao: { n: 0, phut: null } },
     owner: { duyet: { n: 1, phut: 30 }, quyet: { n: 0, phut: null }, merge: { n: 0, phut: null } }, token_moi_ticket: 12345, model: [{ model: "<i>m</i>", giao: 2, token: 5000, dat_lan_dau: { dat: 1, tong: 2, ty_le: 50 }, sua: { n: 2, phut: 120 }, du: false, theo_do_kho: [{ do_kho: "de", dat: 1, tong: 2, ty_le: 50 }] }],
@@ -106,7 +114,17 @@ window.fetch = async (path, options = {}) => {
     lap_lai: [{ ten: "CI không đạt", ticket: [{ id: 1, du_an: "demo", so: 7 }, { id: 2, du_an: "demo", so: 6 }, { id: 3, du_an: "demo", so: 5 }] }], chua_do: ["Tin bị Listener bỏ sót"] } });
   if (path === "/api/agent-team/commands") {
     const command = JSON.parse(options.body);
-    if (["nhom", "tin"].includes(command.action)) { placed.push(command); return reply(202, { accepted: true }); }
+    if (command.action === "uy-quyen-nhanh" && other.da_xem === 2) {
+      placed.push(command);
+      Object.assign(other, { da_xem: 8, uu_tien: 1 });
+      return reply(409, { error: "refused", message: "Có ticket vừa thay đổi. Chưa cấp quyền cho ticket nào." });
+    }
+    if (["nhom", "tin", "uy-quyen-nhanh"].includes(command.action)) { placed.push(command); return reply(202, { accepted: true }); }
+    if (command.action.startsWith("may-")) {
+      placed.push(command);
+      if (command.action === "may-them") { tram.ds.push(place({ ten: command.data.ten, he: command.data.he, trang_thai: "cho-cai", ten_trang_thai: "Chờ cài", that: null, kiem: null, luc: null, noi: false, lenh_con: 899000, du_dieu_kien: false })); return reply(202, { accepted: true, install: { lenh: "curl LENH-CAI", phut: 15 } }); }
+      return reply(202, { accepted: true });
+    }
     sent.push(command);
     if (sent.length === 1) return reply(409, { error: "refused", message: "Ticket vừa thay đổi." });
     Object.assign(one, { trang_thai: "san-sang", ten_trang_thai: "Sẵn sàng" });
@@ -137,13 +155,63 @@ TEAM_FLOW = r"""
     }
     await until(() => !$("team-view-link").hidden, "five bots are configured");
     go("#agent-team");
-    await until(() => $("team-list").children.length === 2, "list");
+    await until(() => $("team-list").children.length === 3, "list");
     expect($("team-list").textContent.indexOf("#7") < $("team-list").textContent.indexOf("#6"), "what waits for the Owner comes first");
     $("team-overview").click();
     await until(() => seen($("team-body")) && $("team-body").textContent.includes("Mất kết nối"), "overview");
     expect($("nav-team-count").textContent === "9" && $("team-status").textContent.includes("9 việc"), "one ticket, two receipts and all six groups");
     expect($("team-body").textContent.includes("5 nhóm"), "remaining groups");
     expect($("team-list").textContent.includes("Dự án thử · Ưu tiên 2") && $("team-body").textContent.includes("Hồ sơ lỗi"), "the project of a ticket, and a profile that is wrong");
+    const body = () => $("team-body").textContent, command = async (key, change, expected, what) => {
+      press(key);
+      await until(() => $("delivery-confirm").open, what);
+      change();
+      await confirm();
+      await until(() => !$("delivery-confirm").open, what + " sent");
+      $("delivery-confirm").dispatchEvent(new Event("close"));
+      const got = placed.shift();
+      expect(got.id === null && got.confirm_password === "secret" && JSON.stringify([got.action, got.data]) === JSON.stringify(expected), what + ": " + JSON.stringify(got));
+    };
+    for (const text of ["Đang làm Dự án thử #7: chạy test", "<b>pc</b>", "Ổ đĩa: Còn 2 GB", "Đã gỡ: Bàn cũ"]) expect(body().includes(text), "machines: " + text);
+    expect(!document.querySelector('[data-key="team-may-Bàn 3-may-duyet"]') && document.querySelector('[data-key="team-may-Bàn 2-may-duyet"]'), "only a machine that passed its checks can be approved");
+    expect(document.querySelector('[data-key="team-guide"]').getAttribute("aria-label") === "Hướng dẫn cài máy mới", "the button i has a name");
+    // The ticket the bot of Orca is deciding is not counted as waiting for the Owner; the count above says so.
+    expect(body().includes("Được quyết thay bạn ở #5"), "what the bot may decide");
+    expect(body().includes("Codex · <i>ab</i>***@gm*** · Team · đã dùng 96%") && body().includes("chưa rõ hạn mức") && !document.querySelector(".team-accounts i"), "accounts are text");
+    await command("team-may-Bàn 1-tk-codex/a1", () => {}, ["may-tai-khoan", { may: "Bàn 1", tai_khoan: "codex/a1", tat: true }], "an account off");
+    await command("team-may-Bàn 1-tk-codex/b2", () => {}, ["may-tai-khoan", { may: "Bàn 1", tai_khoan: "codex/b2", tat: false }], "an account on");
+    press("team-uy-quyen-nhanh");
+    for (const box of $("delivery-confirm-body").querySelectorAll("input[type=checkbox]")) box.click();
+    await confirm();
+    await until(() => $("delivery-confirm-error").textContent.includes("Chưa cấp quyền cho ticket nào"), "stale batch refusal");
+    expect(JSON.stringify(placed.shift().data.ds) === JSON.stringify([{ id: 2, da_xem: 2 }, { id: 1, da_xem: 3 }]), "displayed versions");
+    await until(() => $("team-list").textContent.includes("Ưu tiên 1"), "list reloaded after conflict");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    await command("team-uy-quyen-nhanh", () => {
+      const boxes = [...$("delivery-confirm-body").querySelectorAll("input[type=checkbox]")];
+      expect(boxes.map(box => box.value).join() === "2,1" && !boxes[0].checkValidity(), "only the open ones without it, and none is chosen");
+      expect($("delivery-confirm-body").textContent.includes("duyệt đề xuất, chọn máy") && $("delivery-confirm").scrollWidth <= $("delivery-confirm").clientWidth, "what it means, and it fits");
+      boxes[0].click();
+    }, ["uy-quyen-nhanh", { ds: [{ id: 2, da_xem: 8 }] }], "the quick way");
+    press("team-guide");
+    await until(() => body().includes("Tắt chế độ ngủ"), "guide");
+    press("team-guide-linux");
+    await until(() => document.querySelector(".team-steps li .delivery-tag, .team-steps li [class*=tag]"), "the results of the machine that is being added");
+    expect(document.querySelector(".team-guide").textContent.includes("của máy Bàn 2") && document.querySelector(".team-steps").textContent.includes("Đạt"), "the first machine with that system that waits");
+    expect(document.querySelector(".team-steps code").textContent.startsWith("lệnh <i>1</i>") && !document.querySelector(".team-steps i"), "a command is text");
+    expect(document.documentElement.scrollWidth <= innerWidth, "the guide fits on the screen");
+    press("team-guide-macos");
+    await until(() => body().includes("Chưa tải được hướng dẫn"), "a guide that fails");
+    await command("team-may-Bàn 2-may-duyet", () => expect($("delivery-confirm-body").textContent.includes("Hệ điều hành khác") && $("delivery-confirm-body").textContent.includes("<b>pc</b>"), "what the machine really is"), ["may-duyet", { may: "Bàn 2" }], "approve");
+    await command("team-may-Bàn 1-may-go", () => { expect($("delivery-confirm-body").textContent.includes("Việc #7"), "the work it has"); $("delivery-confirm-body").querySelector("input[type=checkbox]").checked = true; }, ["may-go", { may: "Bàn 1", ngay: true }], "remove");
+    await command("team-may-add", () => { $("delivery-field-name").value = " Bàn 4 "; $("delivery-field-system").value = "linux"; }, ["may-them", { ten: "Bàn 4", he: "linux", thay: false }], "add");
+    await until(() => body().includes("Chạy lệnh này trên máy Bàn 4") && body().includes("curl LENH-CAI") && body().includes("lệnh cài còn 15 phút"), "the command");
+    await until(() => body().includes("Trạng thái từng mục sẽ hiện khi máy mới chạy lệnh cài"), "not the results of another machine");
+    expect(body().split("curl LENH-CAI").length === 2, "the command is there once");
+    tram.ds.at(-1).lenh_con = 0;
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => !body().includes("curl LENH-CAI"), "a command that is over is not shown any more");
     press("team-kpi-7");
     await until(() => $("team-body").textContent.includes("12.345"), "the numbers");
     const said = $("team-body").textContent;
@@ -171,7 +239,7 @@ TEAM_FLOW = r"""
     await placing("team-nhom-tg:1/8", () => { $("delivery-field-title").value = "Ảnh mờ"; }, "a new ticket", { kenh: "tg:1", nhom: "8", tin: ["8", "9"], tieu_de: "Ảnh mờ" });
     await placing("team-nhom-tg:1/8", () => {
       const select = $("delivery-field-target");
-      expect([...select.options].map(option => option.value).join() === ",2,1,bo-qua", "the open tickets of the project and skip");
+      expect([...select.options].map(option => option.value).join() === ",2,1,3,bo-qua", "the open tickets of the project and skip");
       choices()[1].click();
       select.value = "1";
       select.dispatchEvent(new Event("change", { bubbles: true }));

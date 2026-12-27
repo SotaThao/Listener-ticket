@@ -161,7 +161,7 @@ Trước khi ghi vào `tin_den` hoặc lịch sử, chương trình gọi `holds
 - **Một vòng sửa**, dùng chung cho nghiệm thu và CI. Hết vòng thì hỏi Owner. Owner cho làm tiếp thì tính lại từ đầu.
 - **Chuyển máy tối đa hai lần.** Mỗi máy một ticket.
 - **Trùng tệp:** ticket có tệp đang được sửa ở ticket khác thì được bỏ qua, ticket kế tiếp chạy trước.
-- **Tự merge** chỉ khi Owner ủy quyền đúng ticket đó. Đề xuất mới, khách trả lời hoặc bổ sung thông tin thì ủy quyền hết hiệu lực, và Owner được báo.
+- **Tự merge** chỉ khi Owner ủy quyền đúng ticket đó. Ủy quyền toàn bộ và bot Orca: xem tài liệu máy trạm #115, mục 2.2. Đề xuất mới, khách trả lời hoặc bổ sung thông tin thì ủy quyền hết hiệu lực, và Owner được báo.
 - **Một PR** cho mỗi ticket, kể cả khi sửa lại. Khi cập nhật, tiêu đề và ghi chú người duyệt tự viết được giữ nguyên.
 - **Cùng một tin** chỉ tạo một ticket. Cùng việc từ hai kênh của một dự án thì gom vào một ticket và trả lời ở cả hai kênh. Không chắc thì Owner chọn trên Admin. Dự án còn issue đang tạo dở thì tin mới chờ, để cùng một việc không thành hai ticket. Tắt kênh lúc đó thì không tạo issue mới, nhưng vẫn hỏi GitHub xem issue đã có chưa: có thì thành ticket, chưa có thì nhóm tin chuyển cho Owner chọn. Owner đã tự nhập đúng số issue đó thì tin được gắn vào ticket của Owner.
 - **Kênh còn ticket mở hoặc tin chờ** thì chưa đổi dự án được. Nhận hay không và thuộc dự án nào được quyết một lần khi tin tới và lưu trước khi tải ảnh, nên tắt kênh, đổi dự án hay tắt máy lúc đó không làm mất hoặc chuyển nhầm tin. Nếu kênh đã đổi dự án thì Owner quyết, và gắn được vào ticket của dự án cũ, dù danh sách người gửi mới không có người đó. Kênh đổi dự án khi đang chờ tin cũng vậy, kể cả sau đó đổi về hoặc đổi tiếp sang dự án khác. Khi đó Owner gắn được vào ticket của bất kỳ dự án nào kênh đã đi qua.
@@ -249,12 +249,12 @@ Admin cần `AGENT_TEAM_FILE` (tệp `team.sqlite` trong `home`), và `AGENT_TEA
 - **Loại dự án:** hồ sơ hiện hợp với dự án có website, nhánh chính tên `main`, và triển khai bằng GitHub Actions có tệp phiên bản. Dự án không có website, ví dụ thư viện hay app di động, cần thêm mã. Sandbox chỉ có sẵn Node, trình duyệt và công cụ hệ thống; ngôn ngữ khác phải cài thêm.
 - **Chuyển ticket sang dự án khác** chưa có. Giao nhầm thì dừng ticket và giao lại.
 - **Quyền vào tệp dữ liệu.** Lõi chặn sai vai nhưng không xác thực người gọi. Ai ghi được tệp dữ liệu thì làm được mọi việc, nên agent không được có quyền vào đó. Admin chạy bằng tài khoản `tglistener`, vì vậy khi cài cần quyết định tài khoản và quyền của `home`.
-- **Máy trạm ở xa chưa chạy được.** DEV phải chạy trên máy giữ tệp dữ liệu. Nối qua Orca hoặc SSH chưa viết.
+- **Máy trạm ở xa** chạy qua cổng máy của #115, xem `worker-machines-115_engineering`. Chưa thử trên máy thật.
 - **Báo cáo cho Owner** gửi qua một kết nối bot, chưa qua tài khoản Telegram của trợ lý.
 - **Telegram:** bot trong nhóm phải tắt chế độ riêng tư mới đọc được tin. Mỗi token chỉ một hệ thống dùng.
 - **Issue GitHub** không tự đóng và không tự bình luận.
 - **Số liệu chưa đo được:** tin bị Listener bỏ sót, lỗi bị mở lại trong 14 ngày, thời gian máy kết nối, tiêu chí bị Owner sửa. Hàng chờ chưa ghi các dữ kiện này; Admin nói rõ thay vì hiện số 0.
-- **Chưa có:** trang thêm máy có hướng dẫn (#115), bộ nối kênh thứ hai.
+- **Chưa có:** bộ nối kênh thứ hai.
 - **Merge:** giữa lần xem cuối và lúc GitHub merge còn một khoảng rất ngắn. GitHub từ chối nếu nhánh của PR đã đổi, nhưng không từ chối nếu chỉ `main` đổi.
 
 ## 7. Kiểm thử

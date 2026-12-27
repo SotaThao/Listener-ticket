@@ -1,12 +1,12 @@
 // Numbers for the Owner, counted from what the queue wrote down while the bots worked. No AI and no marks the bots give
 // themselves (MM-60): only the Owner, CI, the machines and the live page say whether something was good.
-import { STATES } from './flow.mjs'
+import { botCan, changedCriteria, FULL, mergeProblem, STATES } from './flow.mjs'
 
 export const ENOUGH = 10 // MM-61: with fewer tickets the numbers are shown and nothing is compared
 const OWNER = { 'cho-duyet': 'duyet', 'cho-owner': 'quyet', 'cho-merge': 'merge' }
 const REPEATED = 3
 /** What the queue does not record. It is said on the page, so an empty place is not taken for a zero. */
-export const NOT_MEASURED = ['Tin bị Listener bỏ sót', 'Lỗi bị mở lại trong 14 ngày', 'Thời gian máy kết nối', 'Tiêu chí nghiệm thu bị Owner sửa']
+export const NOT_MEASURED = ['Tin bị Listener bỏ sót', 'Lỗi bị mở lại trong 14 ngày', 'Thời gian máy kết nối', 'Tiêu chí nghiệm thu bị Owner sửa', 'Token của lượt sửa chạy qua Orca trên máy trạm (Orca không báo)']
 
 const median = list => {
   if (!list.length) return null
@@ -35,10 +35,10 @@ export function kpi({ tickets, events, usage = [], open = tickets.filter(ticket 
   for (const [id, history] of histories) {
     const ticket = byId.get(id)
     // `round`: everything that belongs to one approval. `since`: from when the Owner is waited for in this state, null while nobody waits for them.
-    let round = null, entered = null, since = null, waited = null, held = 0, authorized = false, merged = false, level = null
+    let round = null, entered = null, since = null, waited = null, criteria = null, held = 0, authorized = 0, approved = false, merged = false, level = null
     /** Since `start`, without the time in which the Owner had to say something (MM-62). */
     const span = (start, now) => start && now - start.at - (held - start.held)
-    for (const event of history) {
+    for (const [index, event] of history.entries()) {
       const at = Date.parse(event.luc), now = within(at), name = event.su_kien, data = event.du_lieu ?? {}
       if (now) count[name] = (count[name] || 0) + 1
       if (event.den !== event.tu) {
@@ -49,21 +49,30 @@ export function kpi({ tickets, events, usage = [], open = tickets.filter(ticket 
           if (now && waited !== null) wait[asked].push(waited)
         }
         entered = at
-        // With the permission to merge nobody waits for the Owner there.
-        since = OWNER[event.den] && !(OWNER[event.den] === 'merge' && authorized) ? at : null
-        waited = null
+        since = waited = null
       }
       const here = { at, held }
-      const may = name === 'uy-quyen' || !['thu-hoi', 'bo-sung', 'khach-tra-loi', 'de-xuat', 'da-merge', 'merge-loi'].includes(name) && authorized // as in flow.mjs
-      if (may !== authorized && event.den === 'cho-merge') {
-        if (since !== null) waited += at - since
-        since = may ? null : at
+      if (['uy-quyen', 'tao'].includes(name)) authorized = data.toan_bo === true ? FULL : Number(name === 'uy-quyen')
+      if (['thu-hoi', 'da-merge', 'merge-loi', 'dung'].includes(name) || name === 'hoi-owner' && mergeProblem(event.tu, data)) authorized = 0
+      if (['bo-sung', 'khach-tra-loi'].includes(name) && (approved || authorized !== FULL)) authorized = 0
+      if (name === 'de-xuat' && authorized !== FULL) authorized = 0
+      if (['duyet', 'de-xuat'].includes(name)) approved = name === 'duyet'
+      if (['ro-loi', 'ro-viec'].includes(name)) {
+        if (approved && changedCriteria(criteria, data.tieu_chi)) { approved = false; authorized = 0 }
+        criteria = data.tieu_chi
+        level = data.do_kho ?? level
       }
-      authorized = may
+      // With the permission to merge nobody waits for the Owner there, and with the full one the bot of Orca decides the rest.
+      // The permission can come and go while the ticket stays where it is.
+      const other = event.den === 'cho-merge' ? authorized : authorized === FULL && (event.den === 'cho-duyet'
+        || event.den === 'cho-owner' && botCan({ uy_quyen: authorized }, 'tra-loi', history.slice(0, index + 1)))
+      if (!OWNER[event.den] || other) {
+        if (since !== null) waited += at - since
+        since = null
+      } else since ??= at
       if (['da-merge', 'merge-loi'].includes(name)) merged = true
-      if (['ro-loi', 'ro-viec'].includes(name)) level = data.do_kho ?? level
       // Another try on the approved plan is the same approval, unless its fix was merged: DEV begins anew then as well.
-      if (name === 'duyet' || event.den === 'san-sang' && event.vai === 'owner' && (merged || !round)) {
+      if (name === 'duyet' || event.den === 'san-sang' && ['owner', 'bot-orca'].includes(event.vai) && (merged || !round)) {
         round = { approved: here, level: level ?? ticket?.do_kho ?? 'chua-ro' }
         merged = false
       } else if (name === 'giao-may') {

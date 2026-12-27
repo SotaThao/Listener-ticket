@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { assign, report } from '../../bots/coordinator.mjs'
-import { next, ROLES, STATES } from '../flow.mjs'
+import { FULL, MERGE, next, ROLES, STATES } from '../flow.mjs'
 import { openTeam } from '../team.mjs'
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -112,7 +112,8 @@ test('each role may only do its own part', t => {
   assert.throws(() => add({ nguon: 'owner' }), refused('role'))
   const id = toApproval()
   for (const by of Object.keys(ROLES).filter(by => by !== 'owner')) {
-    for (const event of ['duyet', 'uu-tien', 'uy-quyen', 'dung']) assert.throws(() => team.event(by, id, event, { uu_tien: 1, ly_do: 'x' }), refused('role'))
+    // The bot of Orca could say these for the Owner, but nobody has given it that.
+    for (const event of ['duyet', 'uu-tien', 'uy-quyen', 'dung']) assert.throws(() => team.event(by, id, event, { uu_tien: 1, ly_do: 'x' }), refused(by === 'bot-orca' ? 'not_authorized' : 'role'))
     assert.throws(() => team.setStopped(by, 'ba', true), refused('role'))
   }
   team.event('owner', id, 'dung', { ly_do: 'nhường chỗ' })
@@ -120,6 +121,100 @@ test('each role may only do its own part', t => {
   const merging = toMerge()
   assert.throws(() => team.event('qa', merging, 'da-merge', { commit: 'abc', boi: 'owner' }), refused('role'))
   assert.throws(() => team.claim('owner', 'x'), refused('role'))
+})
+
+test('the full authority is for one ticket, may come before the proposal, and ends when the scope may have changed', t => {
+  const { team, add, does, toApproval, messages } = given(t), bot = (id, event, data) => team.event('bot-orca', id, event, data)
+  const { id } = add(), other = toApproval({ ...PLAN, tep: ['src/khac.tsx'] })
+  assert.throws(() => team.event('owner', id, 'uy-quyen'), refused('not_approved'), 'only to merge: there is nothing to merge yet')
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  does('ba', 'ro-viec', CLEAR); does('dev', 'de-xuat', PLAN)
+  assert.equal(team.get(id).uy_quyen, FULL)
+  assert.throws(() => bot(other, 'duyet'), refused('not_authorized'))
+  messages('dieu-phoi')
+  assert.equal(bot(id, 'duyet').trang_thai, 'san-sang')
+  assert.deepEqual(messages('dieu-phoi'), ['bot-quyet'], 'the Owner hears it at once')
+  assert.equal(bot(id, 'giao-may', { may: 'máy A', model: 'm1' }).trang_thai, 'dang-lam')
+  // Approved, and then more from the customer: the Owner looks again.
+  team.event('listener', id, 'bo-sung', { noi_dung: 'Đổi cả màu nữa' })
+  assert.equal(team.get(id).uy_quyen, 0)
+  assert.throws(() => bot(id, 'mat-may', { ly_do: 'x' }), refused('not_authorized'))
+  team.event('owner', other, 'uy-quyen', { toan_bo: true })
+  team.event('listener', other, 'bo-sung', { noi_dung: 'Thêm ảnh' })
+  assert.equal(team.get(other).uy_quyen, FULL, 'nothing was approved yet')
+  team.setStopped('owner', 'bot-orca', true)
+  assert.throws(() => bot(other, 'duyet'), refused('stopped'))
+  team.setStopped('owner', 'bot-orca', false)
+  team.event('owner', other, 'thu-hoi')
+  assert.throws(() => bot(other, 'duyet'), refused('not_authorized'))
+})
+
+test('the bot of Orca passes on what the Owner has just said, word for word, and nothing more', t => {
+  const { team, toApproval, toWork } = given(t), id = toApproval(), lenh = 'Duyệt ticket 101 giúp tôi'
+  assert.throws(() => team.event('bot-orca', id, 'duyet', { lenh: ' ' }), refused('not_authorized'))
+  assert.equal(team.event('bot-orca', id, 'duyet', { lenh }).trang_thai, 'san-sang')
+  assert.equal(team.history(id).at(-1).du_lieu.lenh, lenh)
+  const told = []
+  for (let m; (m = team.takeMessage('dieu-phoi', 'x')); told.push(m)) team.messageSent('x', m.id, 'biên nhận')
+  assert.match(told.at(-1).noi_dung, /Theo lệnh của bạn: “Duyệt ticket 101 giúp tôi”/)
+  assert.throws(() => team.event('bot-orca', id, 'giao-may', { may: 'máy A', model: 'm1' }), refused('not_authorized'), 'one order is one decision')
+  // The authority itself, and stopping, only on a direct order, also when the bot has the full authority.
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  for (const event of ['uy-quyen', 'dung']) assert.throws(() => team.event('bot-orca', id, event, { toan_bo: true, ly_do: 'x' }), refused('not_authorized'))
+  assert.equal(team.event('bot-orca', id, 'thu-hoi').uy_quyen, 0)
+  assert.equal(team.event('bot-orca', id, 'uy-quyen', { toan_bo: true, lenh: 'Cho em toàn quyền ticket này' }).uy_quyen, FULL)
+  assert.equal(team.event('bot-orca', id, 'uy-quyen', { lenh: 'Chỉ merge thôi' }).uy_quyen, MERGE)
+  assert.equal(team.event('bot-orca', id, 'dung', { ly_do: 'Owner đổi ý', lenh: 'Dừng ticket này' }).trang_thai, 'da-dung')
+  // What was never the Owner's to say, no order makes possible.
+  const working = toWork({ ...PLAN, tep: ['src/khac.tsx'] })
+  for (const event of ['tra-ban-sua', 'nghiem-thu-dat', 'da-tao-pr', 'bat-dau-merge', 'da-merge']) assert.throws(() => team.event('bot-orca', working, event, { lenh: 'cứ làm đi' }))
+})
+
+test('with the full authority the bot answers a bot once, sends a proposal back twice, and leaves the limits to the Owner', t => {
+  const { team, does, toApproval, toMerge } = given(t), id = toApproval(), bot = (event, data) => team.event('bot-orca', id, event, data)
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  for (let i = 0; i < 2; i++) { bot('tra-lai', { ly_do: 'Thiếu phạm vi' }); does('dev', 'de-xuat', PLAN) }
+  assert.throws(() => bot('tra-lai', { ly_do: 'Lần nữa' }), refused('limit'))
+  bot('duyet')
+  const asks = { cau_hoi: 'Hết hạn mức, vẫn giao?' }, answer = { den: 'san-sang', noi_dung: 'Vẫn giao' }
+  does('dieu-phoi', 'hoi-owner', asks)
+  bot('tra-loi', answer)
+  does('dieu-phoi', 'hoi-owner', asks)
+  assert.throws(() => bot('tra-loi', answer), refused('limit'), 'the same bot asks again')
+  assert.equal(team.botTurn(id, true), null)
+  team.event('owner', id, 'tra-loi', answer)
+  team.event('owner', id, 'uy-quyen', { toan_bo: true }) // given anew, it counts anew
+  does('dieu-phoi', 'hoi-owner', asks)
+  assert.equal(team.botTurn(id, true), 'tra-loi')
+  assert.equal(bot('tra-loi', answer).trang_thai, 'san-sang')
+  team.event('owner', id, 'dung', { ly_do: 'nhường' })
+  // One repair is over: that is the Owner's, whatever the authority.
+  const late = toMerge()
+  team.event('owner', late, 'uy-quyen', { toan_bo: true })
+  assert.equal(team.mayMerge(late), true, 'the merge is part of it')
+  team.event('giao', late, 'merge-loi', { commit: 'abc', ly_do: 'Triển khai lỗi' })
+  assert.equal(team.get(late).uy_quyen, 0)
+  assert.throws(() => team.event('bot-orca', late, 'tra-loi', answer), refused('not_authorized'))
+  team.event('owner', late, 'uy-quyen', { toan_bo: true })
+  assert.throws(() => team.event('bot-orca', late, 'tra-loi', answer), refused('limit'))
+  assert.equal(team.botTurn(late, true), null)
+})
+
+test('a machine is changed in one step: refused at the end, the ticket is where it was', t => {
+  const { team, toWork, messages } = given(t), id = toWork(), busy = toWork({ ...PLAN, tep: ['src/khac.tsx'] }, 'máy B'), lenh = 'Chuyển máy đi'
+  const move = may => team.events([['bot-orca', id, 'mat-may', { ly_do: 'chậm', lenh }], ['bot-orca', id, 'giao-may', { may, model: 'm1', ly_do: 'chậm', lenh }]])
+  const version = team.version(id)
+  assert.throws(() => team.event('bot-orca', id, 'mat-may', { ly_do: 'chậm', lenh }), refused('machine'))
+  assert.throws(() => move('máy B'), refused('machine'))
+  assert.equal(team.version(id), version)
+  assert.deepEqual(messages('dieu-phoi'), ['can-duyet', 'can-duyet'], 'no lost or spurious notice on rollback')
+  assert.deepEqual([team.get(id).trang_thai, team.get(id).may, team.get(id).chuyen], ['dang-lam', 'máy A', 0])
+  assert.deepEqual([move('máy C').may, team.get(id).chuyen], ['máy C', 1])
+  assert.deepEqual(messages('dieu-phoi'), ['bot-quyet'])
+  move('máy D')
+  assert.throws(() => move('máy E'), refused('state'), 'two moves are the limit (MM-24)')
+  assert.equal(team.get(id).may, 'máy D')
+  assert.ok(busy)
 })
 
 test('the program merges only with the permission of the Owner for this very ticket', t => {
@@ -908,4 +1003,97 @@ test('a machine is lost after 60 silent seconds, and gets work again when it has
   team.restMachine('owner', 'A', true)
   assert.equal(team.machines(start)[0].nghi, true)
   assert.throws(() => team.restMachine('ba', 'A', true), refused('role'))
+})
+
+const rejectFix = (does, may) => {
+  does('dev', 'tra-ban-sua', { checks, thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], ban_sua: 'cay-1' }, { may })
+  return does('qa', 'khong-dat', { cach_thu: ['Xem ảnh'], criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }], ly_do: 'vẫn méo' })
+}
+
+test('a bot answer or a second approval never restores the repair or the two moves', t => {
+  const { team, toApproval, does } = given(t), id = toApproval()
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  const bot = (event, data) => team.event('bot-orca', id, event, data)
+  bot('duyet')
+  bot('giao-may', { may: 'A', model: 'm' })
+  for (const may of ['B', 'C']) team.events([['bot-orca', id, 'mat-may', { ly_do: 'chậm' }], ['bot-orca', id, 'giao-may', { may, model: 'm', ly_do: 'chậm' }]])
+  assert.equal(rejectFix(does, 'C').vong_sua, 1)
+  does('dev', 'hoi-owner', { cau_hoi: 'Giữ cách cũ?' }, { may: 'C' })
+  const ready = bot('tra-loi', { den: 'san-sang', noi_dung: 'Giữ' })
+  assert.deepEqual([ready.vong_sua, ready.chuyen], [1, 2])
+  does('dieu-phoi', 'hoi-owner', { cau_hoi: 'Đề xuất lại?' })
+  bot('tra-loi', { den: 'dang-de-xuat', noi_dung: 'Có' })
+  does('dev', 'de-xuat', PLAN)
+  const again = bot('duyet')
+  assert.deepEqual([again.vong_sua, again.chuyen], [1, 2])
+  bot('giao-may', { may: 'C', model: 'm' })
+  assert.equal(rejectFix(does, 'C').trang_thai, 'cho-owner')
+  assert.throws(() => bot('tra-loi', { den: 'san-sang' }), refused('limit'))
+  const owner = bot('tra-loi', { den: 'san-sang', lenh: 'Cho làm tiếp' })
+  assert.deepEqual([owner.vong_sua, owner.chuyen], [0, 0])
+})
+
+test('a bot resuming a repair cannot take the files away from a ticket already using them', t => {
+  const { team, toWork, does } = given(t), id = toWork()
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  rejectFix(does, 'máy A')
+  does('dev', 'hoi-owner', { cau_hoi: 'Làm tiếp?' }, { may: 'máy A' })
+  const other = toWork(PLAN, 'máy B')
+  team.event('bot-orca', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Có' })
+  assert.equal(team.botTurn(id, true), null)
+  team.event('dieu-phoi', other, 'mat-may', { ly_do: 'Mất kết nối' })
+  assert.equal(does('dieu-phoi', 'giao-may', { may: 'C', model: 'm', ly_do: 'Máy mới' }).id, other)
+  team.event('owner', other, 'dung', { ly_do: 'Xong' })
+  assert.equal(team.botTurn(id, true), 'giao-may')
+})
+
+test('foreign PR content ends the authority and only the Owner can answer', t => {
+  const { team, toMerge } = given(t), id = toMerge()
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  team.event('giao', id, 'hoi-owner', { la: 'b'.repeat(40), cau_hoi: 'PR đã đổi nội dung.' })
+  assert.equal(team.get(id).uy_quyen, 0)
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  assert.equal(team.botTurn(id, true), null)
+  assert.throws(() => team.event('bot-orca', id, 'tra-loi', { den: 'san-sang' }), refused('limit'))
+  assert.equal(team.event('owner', id, 'tra-loi', { den: 'dang-de-xuat' }).trang_thai, 'dang-de-xuat')
+})
+
+for (const event of ['merge-loi', 'da-merge']) test(event + ' ends the old grant immediately and keeps a later one', t => {
+  const { team, toMerge, does } = given(t), id = toMerge()
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  const after = team.event('giao', id, event, { commit: 'abc', ly_do: 'Lỗi triển khai', boi: 'chuong-trinh' })
+  assert.equal(after.uy_quyen, 0)
+  if (event === 'da-merge') does('qa', 'kiem-khong-dat', { ly_do: 'Sai', chua_ket_luan: true })
+  team.event('owner', id, 'tra-loi', { den: 'dang-de-xuat' })
+  does('dev', 'de-xuat', PLAN)
+  assert.equal(team.botTurn(id, true), null)
+  assert.throws(() => team.event('bot-orca', id, 'duyet'), refused('not_authorized'))
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  const ready = team.event('bot-orca', id, 'duyet')
+  assert.deepEqual([ready.uy_quyen, ready.pr, ready.commit_merge], [FULL, null, null])
+})
+
+test('stopping a ticket revokes both kinds of authority even after reopening', t => {
+  const { team, toApproval } = given(t)
+  for (const toan_bo of [true, false]) {
+    const id = toApproval()
+    team.event('owner', id, 'duyet')
+    team.event('owner', id, 'uy-quyen', { toan_bo })
+    assert.equal(team.event('owner', id, 'dung', { ly_do: 'Dừng' }).uy_quyen, 0)
+    assert.equal(team.event('owner', id, 'tra-loi', { den: 'san-sang' }).uy_quyen, 0)
+    assert.equal(team.botTurn(id, true), null)
+  }
+})
+
+test('a substantive answer from Bot Orca lets DEV ask BA a new question', t => {
+  const { team, add, does } = given(t), { id } = add()
+  team.event('owner', id, 'uy-quyen', { toan_bo: true })
+  const q = { ly_do: 'Thiếu khung xem', cau_hoi: 'Ảnh trên khung nào?' }
+  does('ba', 'ro-viec', CLEAR)
+  does('dev', 'tra-ba', q)
+  does('ba', 'ro-viec', CLEAR)
+  assert.equal(does('dev', 'tra-ba', q).trang_thai, 'cho-owner')
+  assert.throws(() => team.event('bot-orca', id, 'tra-loi', { den: 'dang-de-xuat' }), refused('data'))
+  team.event('bot-orca', id, 'tra-loi', { den: 'dang-de-xuat', noi_dung: 'Khung điện thoại' })
+  assert.equal(does('dev', 'tra-ba', { ...q, cau_hoi: 'Tỷ lệ nào?' }).trang_thai, 'dang-lam-ro')
 })

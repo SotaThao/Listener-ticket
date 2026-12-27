@@ -32,7 +32,10 @@ export function changedFiles(dir, tree, scope, { bo_qua, kiem_thu_moi, tu_sinh }
       if (!known && tu_sinh.test(path)) continue
       if (known?.mode === '120000' && entry.isSymbolicLink()) continue
       if (!entry.isFile()) throw new Refused('file_type', path)
-      const file = join(folder, entry.name), data = known || lstatSync(file).size <= FILE_LIMIT ? readFileSync(file) : null
+      const file = join(folder, entry.name), info = lstatSync(file)
+      // A fix is a map of text. Publishing it would silently discard a chmod, even next to a valid text edit.
+      if (process.platform !== 'win32' && Boolean(info.mode & 0o111) !== (known?.mode === '100755')) throw new Refused('file_mode', 'Bản sửa không thể đổi quyền chạy của ' + path)
+      const data = known || info.size <= FILE_LIMIT ? readFileSync(file) : null
       if (known && blobSha(data) === known.sha) continue
       if (!(known ? scope.includes(path) : kiem_thu_moi.test(path))) { outside.push(path); continue }
       const text = data === null ? '' : data.toString('utf8')
@@ -141,7 +144,9 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
     guard()
     const [guide, order] = ROLE[job.kind]
     const run = await agent({
-      ticketDir: work, model: job.model, effort: job.effort, storageState: null, staffSession: null, codexBin: cfg.sandbox, timeoutMs: FOREVER, signal,
+      // The private baseline created on Windows cannot discover the executable bit from its checkout.
+      executables: source && [...source.tree].filter(([, entry]) => entry.mode === '100755').map(([path]) => path),
+      ticketDir: work, model: job.model, effort: job.effort, project, so: job.number, storageState: null, staffSession: null, codexBin: cfg.sandbox, timeoutMs: FOREVER, signal,
       prompt: brief(ctx, [guide], work, { so: job.number, tieu_de: job.title }, `\n${order} vào \`${join(work, 'RESULT.json')}\`.`),
       onProgress: event => {
         if (event.usage) out.usage = event.usage

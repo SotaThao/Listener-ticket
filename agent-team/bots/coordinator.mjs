@@ -7,28 +7,36 @@ import { oneLine } from './summary.mjs'
 const FULL = 95 // MM-54
 const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''
 
+/** The machines that can take a ticket now. */
+export const freeMachines = team => team.machines().filter(machine => machine.on_dinh && machine.san_sang && !machine.nghi && machine.dang_lam === null)
+
+/** What the next turn of DEV works with: the model, and the version of main of its first turn. */
+export function workOf(ctx, ticket, history) {
+  const chosen = modelFor(ctx, 'execution'), answered = history.findLast(event => event.su_kien === 'tra-loi')?.du_lieu
+  // After a merge DEV synchronizes main before recording the new starting point.
+  const latest = history.findLast(event => ['duyet', 'da-merge', 'merge-loi'].includes(event.su_kien))
+  const begun = history.findLast(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === latest.id)
+  return { model: answered?.model || (ticket.trang_thai === 'san-sang' ? `${chosen.model}@${chosen.effort}` : ticket.model), main: begun?.du_lieu.main || (latest.su_kien === 'duyet' ? ticket.de_xuat.main : undefined) }
+}
+
 /** A ticket that is ready, or that has lost its machine. Without a machine it waits; it is nobody's failure. */
 export async function assign(ctx, claim) {
   const { ticket } = claim, { team } = ctx, moving = ticket.trang_thai === 'dang-chuyen'
   const say = sender(ctx, claim, 'dieu-phoi')
-  const history = team.history(ticket.id), answered = history.findLast(event => event.su_kien === 'tra-loi')?.du_lieu
-  const chosen = modelFor(ctx, 'execution'), model = answered?.model || (moving ? ticket.model : `${chosen.model}@${chosen.effort}`)
+  const history = team.history(ticket.id)
+  const { model, main } = workOf(ctx, ticket, history)
   // Asked once for each approval: the Owner who sends it back here has decided to go on (MM-55).
   const asked = history.findLast(event => event.vai === 'dieu-phoi' && event.su_kien === 'hoi-owner' && event.du_lieu.quota), approved = history.findLast(event => event.su_kien === 'duyet')
   const quota = quotaOf(model.split('@')[0], ctx.quota)
   if (quota?.used >= FULL && !(asked && asked.id > approved.id && asked.du_lieu.quota === model)) {
     return say('hoi-owner', { quota: model, cau_hoi: `Tài khoản của ${model.split('@')[0]} đã dùng ${quota.used}%${quota.resets ? `, làm mới lúc ${when(quota.resets)}` : ''}. Vẫn giao, chờ, hay đổi model? Vẫn giao thì có thể hết giữa chừng.` })
   }
-  const machine = team.machines().find(machine => machine.on_dinh && !machine.nghi && machine.dang_lam === null) // the lost one too, once it has stayed long enough
+  const [machine] = freeMachines(team) // the lost one too, once it has stayed long enough
   if (!machine) {
     team.release(claim)
     team.notice(ticket.id, 'cho-may', 'Chưa có máy nào rảnh và đang kết nối.')
     throw Object.assign(new Error('chưa có máy'), { again: true, released: true })
   }
-  // After a merge DEV synchronizes main before recording the new starting point.
-  const latest = history.findLast(event => ['duyet', 'da-merge', 'merge-loi'].includes(event.su_kien))
-  const begun = history.findLast(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === latest.id)
-  const main = begun?.du_lieu.main || (latest.su_kien === 'duyet' ? ticket.de_xuat.main : undefined)
   return say('giao-may', { may: machine.ten, model, main, ...(moving ? { ly_do: machine.ten === ticket.may ? `${ticket.may} đã kết nối lại và ổn định, làm tiếp ở đó.` : `${ticket.may} mất kết nối, chuyển sang ${machine.ten}.` } : {}) })
 }
 
@@ -47,6 +55,7 @@ const TEXT = {
   'can-duyet': 'Có đề xuất cần duyệt.', 'can-quyet': 'Cần Owner quyết định:', 'mat-may': 'Đang chuyển máy:', 'cho-merge': 'Chờ merge:', xong: 'Đã xong và đã kiểm trên trang thật.',
   'khach-bo-sung': 'Người gửi bổ sung sau khi đã duyệt. Tự merge đã tắt:', 'khong-ro-da-gui': 'Không rõ tin này đã tới người gửi chưa. Xem trên kênh rồi xác nhận trong Admin:',
   'chuyen-khach': 'Không gửi được cho người gửi. Nhờ Owner chuyển:', 'kenh-loi': 'Kết nối không hoạt động:', 'tin-khong-ro': 'Tin không chắc là việc gì:', 'cho-may': 'Đang chờ máy:', 'het-quota': 'Hết hạn mức AI:', loi: 'Bot gặp lỗi:',
+  'bot-quyet': 'Bot Orca đã quyết:', 'bot-im': 'Bot Orca chưa trả lời:',
   'bao-cao-ngay': 'Báo cáo ngày', 'bao-cao-tuan': 'Số liệu tuần',
 }
 /** One message to the Owner. It is only done with its receipt, otherwise the same one is sent again (MM-64). */
