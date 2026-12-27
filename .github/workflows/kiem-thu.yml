@@ -75,6 +75,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # microbig-workspace.mjs defaults to /usr/bin/git; resolve the runner's Git at runtime on Windows.
+      - name: Đặt đường dẫn Git trên Windows
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          $git = (Get-Command git -ErrorAction Stop).Source
+          Add-Content -Path $env:GITHUB_ENV -Value "MICROBIG_GIT=$git"
+
       - name: Đặt thông tin Git tạm
         run: |
           git config --global user.name "CI"

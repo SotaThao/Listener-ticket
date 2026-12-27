@@ -2648,7 +2648,9 @@ class _Handler(BaseHTTPRequestHandler):
                 answer = self.server.agent_team.ask(op="do", actor=actor, **args)
                 if answer["ok"]:
                     # The install command of a machine is shown once and is kept nowhere, not in a log either.
-                    self._json(202, dict({"accepted": True}, **({"install": answer["ket_qua"]} if args["action"] == "may-them" else {})))
+                    extra = ({"install": answer["ket_qua"]} if args["action"] == "may-them"
+                             else {"result": answer["ket_qua"]} if args["action"].startswith("gh-") and "ket_qua" in answer else {})
+                    self._json(202, dict({"accepted": True}, **extra))
                 else:
                     self._json(409, {"error": "refused", "message": answer["message"]})
         except agent_team_admin.Unavailable:

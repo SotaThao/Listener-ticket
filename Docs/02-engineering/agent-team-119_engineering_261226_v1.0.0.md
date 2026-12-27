@@ -226,7 +226,7 @@ Admin, thẻ **Số liệu**, đếm 7, 30 hoặc 90 ngày khi Owner bấm. Các
 ### Thêm một dự án
 
 1. Tạo `<mã>.json` và `<mã>.md` theo mẫu `projects/microbig.*`. Đặt trong `agent-team/projects/`, hoặc trong `<home>/projects/` nếu không muốn công khai. Trùng mã thì bản trong `home` được dùng.
-2. Thêm khóa GitHub của dự án vào tệp `routes`: `{ "id": <ma_repo>, "repo": "<repo>", "mode": "live", "token": "…" }`.
+2. **Thêm khóa GitHub:** mở trang **Năm bot** trong Admin, thẻ **GitHub**, bấm **Kết nối GitHub** để đăng nhập qua trình duyệt (hoặc dán khóa giới hạn quyền fine-grained). Một tài khoản phục vụ mọi dự án mà nó có quyền ghi; có thể thêm nhiều tài khoản cùng lúc. Cách cũ dùng tệp `routes` (`{ "id": <ma_repo>, "repo": "<repo>", "mode": "live", "token": "…" }`) vẫn được ưu tiên nếu có, còn không thì có thể bỏ trống `routes`. Lưu ý giới hạn: phiên trình duyệt dùng để tải ảnh bằng chứng (`GD2_GITHUB_SESSION`) vẫn dùng chung một phiên cho mọi dự án.
 3. Thêm địa chỉ repo nhật ký vào `nhat_ky`, rồi chạy lại bot DEV. Hai bước đầu không cần chạy lại bot nào.
 4. Gán kênh cho dự án trong Admin.
 
@@ -421,3 +421,4 @@ Phiên kiểm tra khác chưa xem lại bản sửa này.
 | v1.8.0 | 2026-12-27 | Sửa 10 trong 13 mục từ lượt kiểm tra chéo thứ tư, 3 mục còn lại ghi ở giới hạn |
 | v1.9.0 | 2026-12-27 | Sửa 15 mục từ lượt kiểm tra chéo thứ năm |
 | v1.10.0 | 2026-12-27 | Báo cáo ngày, báo cáo tuần và thẻ Số liệu trên Admin |
+| v1.11.0 | 2026-12-27 | Cập nhật bước thêm khóa GitHub qua thẻ GitHub trong Admin (#135 phần 2) và giới hạn phiên tải ảnh `GD2_GITHUB_SESSION` |

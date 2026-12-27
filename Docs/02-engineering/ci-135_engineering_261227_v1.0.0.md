@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #135 · Kiểm thử tự động trên GitHub"
-version: "1.0.0"
+version: "1.1.0"
 status: draft
 area: platform
 created: 2026-12-27
@@ -11,9 +11,9 @@ owner: AlexChu
 # Engineering #135 · Kiểm thử tự động trên GitHub
 
 - **Ticket:** #135 · **Nhánh tích hợp:** `staging`
-- **Phiên bản** v1.0.0 · **Tệp workflow:** `.github/workflows/kiem-thu.yml`
-- **Tệp hỗ trợ:** `.github/scripts/run-node-tests.mjs`, `.github/scripts/run_python_tests.py`
-- Chưa chạy thật trên GitHub; mới kiểm tra cú pháp YAML, logic lọc import và chạy thử từng lệnh nhỏ cục bộ.
+- **Phiên bản** v1.1.0 · **Tệp workflow:** `.github/workflows/kiem-thu.yml`
+- **Tệp hỗ trợ CI:** `.github/scripts/run-node-tests.mjs`, `.github/scripts/run_python_tests.py`
+- **Kết nối GitHub trong Admin (phần 2):** `agent-team/core/github-auth.mjs`, `agent-team/core/github-login.mjs`, `agent-team/core/owner.mjs`, `agent-team/bots/tg-triage.mjs`, `agent-team/bots/coordinator.mjs`, `listener/src/tg_triage/admin_static/team.js`
 
 ## 1. Phạm vi và cách kích hoạt
 
@@ -47,6 +47,8 @@ Mỗi pull request hiện từng kết quả riêng cho từng phần:
 - **Python 3.12:** `listener/pyproject.toml` yêu cầu `>=3.11`; bản 3.12 có sẵn gói dựng sẵn cho `Pillow==13.0.0` và `telethon>=1.45,<2`.
 - **Không bỏ sót tệp test mới:** `.github/scripts/run-node-tests.mjs` tự quét mọi `*.test.mjs` trong thư mục, sắp xếp theo tên rồi chia phần theo công thức `(chỉ_số % tổng_phần) + 1`. Khi nhánh khác thêm `core/test/authority.test.mjs` hay `machines/test/limits.test.mjs`, workflow tự nhận mà không cần sửa YAML.
 - **Mọi bài bỏ qua đều hiện rõ:** cả hai script hỗ trợ đều ghi bảng tóm tắt vào mục **Summary** của job, tách riêng cột **Bỏ qua** (không cộng vào **Đạt**) và liệt kê tên cùng lý do từng bài bị bỏ qua.
+- **Tìm Git động trên Windows:** `listener/gd2-native/microbig-workspace.mjs` mặc định gọi `/usr/bin/git` nếu thiếu `MICROBIG_GIT`. Workflow tìm đường dẫn `git` sẵn có trên runner Windows ở lúc chạy (`Get-Command git`) và đặt `MICROBIG_GIT` qua `GITHUB_ENV`.
+- **Tách lỗi lazy-import gói riêng trong `listener`:** một số bài đơn lẻ trong tệp nạp được (như `test_autonomous_budget.py`, `test_qa_draft.py`) chỉ đụng `ModuleNotFoundError` cho `agentfleet_common` lúc chạy thân hàm kiểm thử. `run_python_tests.py` tách đúng các bài có ngoại lệ cuối cùng là `ModuleNotFoundError` của `agentfleet_common` sang mục riêng **Chưa chạy được vì thiếu gói riêng** (không tính vào **Đạt** và không dừng các bài khác cùng tệp); mọi lỗi khác (kể cả khi bài test tự bắt ngoại lệ rồi trượt assertion) vẫn làm trượt job. Đầu mỗi lần chạy có bước tự kiểm tra quy tắc này.
 - **Chạy song song không dừng sớm:** ma trận Node đặt `fail-fast: false` để luôn thấy đủ kết quả của cả ba hệ điều hành. Tổng cộng có 5 phần macOS (vừa đúng hạn mức song song của runner macOS công khai) và 18 job.
 
 ### Các action đã khóa SHA
@@ -170,8 +172,21 @@ PYTHONPATH=".:listener:listener/src" \
   python -B -m unittest tests.test_agent_team_admin -v
 ```
 
+## 6. Phần 2 · Kết nối GitHub trong Admin
+
+Owner kết nối tài khoản GitHub ngay trên trang **Năm bot** (thẻ **GitHub**), không cần sửa tệp hay chạy lệnh tay trên máy chủ:
+
+- **Hai cách thêm tài khoản (cùng hộp thoại, đều bắt buộc nhập mật khẩu Admin):**
+  1. **Đăng nhập trình duyệt (mặc định):** chạy `gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key --insecure-storage` trong một tiến trình phụ tách rời (`agent-team/core/github-login.mjs`) với thư mục `GH_CONFIG_DIR` riêng dưới `<home>/github/` (thư mục quyền `700`, tệp quyền `600`), đã bỏ `GH_TOKEN`/`GITHUB_TOKEN` khỏi môi trường. Trang Admin hiện mã dùng một lần (có nút sao chép) cùng liên kết cố định `https://github.com/login/device`, tự chờ và thông báo dự án nào tài khoản ghi được. Thêm tài khoản mới không thay thế tài khoản cũ.
+  2. **Dán khóa giới hạn quyền (fine-grained token):** lựa chọn gọn trong cùng hộp thoại cho Owner muốn cấp quyền hẹp cho vài kho mã. Khóa đi qua `stdin` tới `owner.mjs`, không đi qua tham số lệnh. Vì GitHub không trả phạm vi ghi của fine-grained token qua API chỉ đọc, giao diện ghi rõ phần chưa thể xác nhận nếu không thử ghi.
+- **Thứ tự lấy khóa (`tokenOf` trong `agent-team/bots/tg-triage.mjs`):** mục trong tệp `routes` (nếu có) vẫn ưu tiên trước; tệp `routes` nay có thể không tồn tại. Nếu không có trong `routes`, `tokenOf` đọc mới mỗi lần dùng từ `<home>/github/tk/`, chọn tài khoản đầu tiên (ổn định theo thời điểm thêm rồi theo mã tài khoản) ghi được đúng cặp `ma_repo` + `repo`. Gỡ tài khoản là dừng ngay và hiện đường dẫn thu hồi hẳn trên GitHub (`settings/applications` hoặc `settings/tokens`).
+- **Kiểm tra chỉ đọc và cảnh báo:** dùng `GET /user` và `GET /repos/{repo}` (khớp `id === ma_repo`, `full_name === repo`, `permissions.push === true`, không bị `archived`/`disabled`, không theo chuyển hướng đổi tên kho). Bot Điều phối kiểm tra định kỳ khoảng 1 lần/ngày và kiểm tra lại trước khi giao ticket của dự án đang ở trạng thái hỏng; chỉ gửi một tin báo Owner mỗi đợt hỏng và không coi lỗi mạng là khóa hỏng.
+- **An toàn:** khóa không xuất hiện trong câu trả lời Admin, `team.sqlite`, `machines.sqlite`, log, `stderr`, tham số tiến trình, lỗi, tài liệu bàn giao, thư mục việc hay gói gửi sang máy trạm; chặn symlink, đường dẫn thoát `<home>/github/`, tên tài khoản hoặc mã một lần không đúng định dạng.
+- **Giới hạn:** phiên trình duyệt dùng để tải ảnh bằng chứng lên GitHub (`GD2_GITHUB_SESSION`) hiện vẫn dùng chung một phiên cho mọi dự án, chưa tách theo từng tài khoản kết nối ở đây.
+
 ## Changelog
 
 | Version | Ngày | Thay đổi |
 |---|---|---|
 | v1.0.0 | 2026-12-27 | Bản đầu: workflow `.github/workflows/kiem-thu.yml`, hai script hỗ trợ và tài liệu hướng dẫn |
+| v1.1.0 | 2026-12-27 | Sửa `MICROBIG_GIT` trên Windows và tách lỗi lazy-import gói riêng ở `listener`; thêm phần 2 kết nối GitHub trong Admin |

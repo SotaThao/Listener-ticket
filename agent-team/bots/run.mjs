@@ -15,7 +15,7 @@ import { runGate } from '../machines/main.mjs'
 import { clarify } from './ba.mjs'
 import { telegramBot } from './channels/telegram-bot.mjs'
 import { context, sender } from './context.mjs'
-import { assign, lookAtMachines, report } from './coordinator.mjs'
+import { assign, checkGitHub, lookAtMachines, report, withoutGitHub } from './coordinator.mjs'
 import { fix, propose } from './dev.mjs'
 import { receive, sendOne, sortAndMake } from './listener.mjs'
 import { botDesk, command } from './orca-bot.mjs'
@@ -119,7 +119,8 @@ async function main() {
   } else if (bot === 'dieu-phoi') {
     const { ten } = settings.bot_orca || {}, desk = ten && botDesk(ctx, { ten, program: `node "${fileURLToPath(import.meta.url)}" "${resolve(file)}" bot` })
     const to = settings.bao_cao, connection = to && connect(settings)[to.ket_noi]
-    await Promise.all([loop(() => turn(ctx, bot, name, { failures, leave: desk?.leave })), loop(async () => { lookAtMachines(ctx); return PAUSE }),
+    await Promise.all([loop(() => { const broken = withoutGitHub(ctx); return turn(ctx, bot, name, { failures, leave: ticket => Boolean(desk?.leave(ticket)) || broken(ticket) }) }), loop(async () => { lookAtMachines(ctx); return PAUSE }),
+      loop(async () => { await checkGitHub(ctx); return LATER }),
       ...(desk ? [loop(async () => await desk.tell() ? PAUSE : LATER)] : []),
       ...(connection ? [loop(async () => more(await report(ctx, name, text => connection.send(to.den, text)))),
         // A mistake in the numbers is written down by the loop and stops neither the reports above nor any other bot.

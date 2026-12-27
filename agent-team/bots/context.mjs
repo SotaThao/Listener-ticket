@@ -21,7 +21,7 @@ export function context({ home, team, models, routes, sandbox = '', quota = {}, 
   const shared = {
     home, team, models, quota, cfg,
     deps: {
-      agent: runAgent, sync: syncMirror, token: project => tokenOf(routes, project), upload: uploadEvidenceImages, github: askGitHub,
+      agent: runAgent, sync: syncMirror, token: project => tokenOf(routes, project, home), upload: uploadEvidenceImages, github: askGitHub,
       run: (work, cwd, command, extra) => sandboxed(sandbox, work, cwd, command, extra),
       install: (work, folder, install) => install(), ...deps,
     },

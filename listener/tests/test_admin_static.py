@@ -90,6 +90,9 @@ const place = more => ({ he: "linux", trang_thai: "san-sang", ten_trang_thai: "S
   that: { ten_may: "<b>pc</b>", he: "linux", he_dieu_hanh: "Linux 6", tai_khoan: "agent", dia_con: 50, orca: "1.4", ai: "Codex" }, ...more });
 const tram = { cong: { dia_chi: "http://x", chay: true }, ds: [place({ ten: "Bàn 1", viec: { chi_tiet: "chạy test" }, tat: ["codex/b2"], tai_khoan: [{ hang: "codex", id: "a1", ten: "<i>ab</i>***@gm***", goi: "Team", dung: 96.4, moi: 1, chon: true }, { hang: "codex", id: "b2", ten: "cd***@gm***", goi: "Plus", dung: null, moi: null, chon: false }] }), place({ ten: "Bàn 2", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", that: { ...place({}).that, he: "windows" } }),
   place({ ten: "Bàn 3", trang_thai: "thu-loi", ten_trang_thai: "Chưa đạt", du_dieu_kien: false, kiem: [{ ma: "dia", ten: "Ổ đĩa", dat: false, bat_buoc: true, ghi_chu: "Còn 2 GB" }] }), place({ ten: "Bàn cũ", trang_thai: "da-go", ten_trang_thai: "Đã gỡ" })] };
+const gh = { dang_nhap: null, ds: [{ id: "gh-alice", loai: "gh", ten: "alice", trang_thai: "ok", loi: null, ghi_chu: null, kiem_luc: 1798000000000, du_an: ["demo"] }],
+  du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo", nguoi: "alice", id_nguoi: "gh-alice", khac: ["bob"], trang_thai: "ok", ten_trang_thai: "Dùng được", loi: null, ghi_chu: null, kiem_luc: 1798000000000 },
+    { ma: "kho", ten: "kho", repo: "To-Chuc/kho", nguoi: null, id_nguoi: null, khac: [], trang_thai: "chua", ten_trang_thai: "Chưa kết nối", loi: null, ghi_chu: null, kiem_luc: null }] };
 const one = { id: 1, da_xem: 3, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
 const other = { ...one, id: 2, da_xem: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "cho-khach", ten_trang_thai: "Chờ khách" };
 const delegated = { ...one, id: 3, so: 5, tieu_de: "Việc giao bot", uy_quyen: true, toan_bo: true, bot: true };
@@ -100,7 +103,7 @@ window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status }), common = { configured: MODE !== "none", csrf_token: "b".repeat(64), confirm_seconds: 0 };
   if (path === "/api/me") return reply(200, {});
   if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], bot_orca: { tam_dung: false, luc: 1798000000000 }, ticket: [other, one, delegated], kenh: [], khong_ro: lost, nhom_cho: groups, nhom_con_lai: 5, du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
-    may_tram: tram, may: [{ ten: "Bàn 1", luc: 1, nghi: false, noi: true, on_dinh: true, dang_lam: 7, du_an: "demo" }, { ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
+    may_tram: tram, github: gh, may: [{ ten: "Bàn 1", luc: 1, nghi: false, noi: true, on_dinh: true, dang_lam: 7, du_an: "demo" }, { ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
   if (path === "/api/agent-team/tickets/1") return reply(200, { ...common, ok: true, lich_su: past, da_xem: past.at(-1).id, tin: 0, tien_do: null, ticket: { ...one, noi_dung: "Ảnh bị méo", nguon: "owner", do_kho: "de", duyet: 0,
     tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"], ke_hoach: { checks: ["TC-1: Đo khung ảnh"] } }, model: null, commit_merge: null } });
   if (path === "/api/agent-team/tickets/2") return reply(200, { ...common, ok: true, da_xem: 2, ticket: { ...other, nguon: "tg:1/8", noi_dung: "Đổi màu", tieu_chi: null },
@@ -124,6 +127,15 @@ window.fetch = async (path, options = {}) => {
     if (command.action.startsWith("may-")) {
       placed.push(command);
       if (command.action === "may-them") { tram.ds.push(place({ ten: command.data.ten, he: command.data.he, trang_thai: "cho-cai", ten_trang_thai: "Chờ cài", that: null, kiem: null, luc: null, noi: false, lenh_con: 899000, du_dieu_kien: false })); return reply(202, { accepted: true, install: { lenh: "curl LENH-CAI", phut: 15 } }); }
+      return reply(202, { accepted: true });
+    }
+    if (command.action.startsWith("gh-")) {
+      placed.push(command);
+      if (command.action === "gh-bat-dau") { gh.dang_nhap = { id: "0123456789abcdef", trang_thai: "cho", ma: "AB12-CD34", url: "https://evil.example", het_han: Date.now() + 899000 }; return reply(202, { accepted: true, result: gh.dang_nhap }); }
+      if (command.action === "gh-huy") { gh.dang_nhap = { id: "0123456789abcdef", trang_thai: "huy", ma: null, url: null, loi: "Đã hủy kết nối GitHub." }; return reply(202, { accepted: true, result: gh.dang_nhap }); }
+      if (command.action === "gh-khoa") { const note = "Khóa giới hạn quyền (fine-grained): chưa xác nhận được quyền ghi."; gh.ds.push({ id: "pat-bob-00112233", loai: "pat", ten: "bob", trang_thai: "ok", loi: null, ghi_chu: note, kiem_luc: 1798000000000, du_an: ["kho"] }); gh.du_an[1] = { ...gh.du_an[1], nguoi: "bob", id_nguoi: "pat-bob-00112233", trang_thai: "ok", ten_trang_thai: "Dùng được", ghi_chu: note, kiem_luc: 1798000000000 }; return reply(202, { accepted: true, result: { id: "pat-bob-00112233", loai: "pat", ten: "bob", du_an_ghi: ["kho"], ghi_chu: note } }); }
+      if (command.action === "gh-kiem") { gh.du_an[0] = { ...gh.du_an[0], trang_thai: "hong", ten_trang_thai: "Hỏng: Khóa hết hạn", loi: "Khóa hết hạn" }; return reply(202, { accepted: true, result: { id: command.data.id, ten: "alice", trang_thai: "hong", loi: "Khóa hết hạn" } }); }
+      if (command.action === "gh-go") { gh.ds = gh.ds.filter(item => item.id !== command.data.id); return reply(202, { accepted: true, result: { id: command.data.id, ten: "alice", loai: "gh", thu_hoi_url: "https://github.com/settings/applications" } }); }
       return reply(202, { accepted: true });
     }
     sent.push(command);
@@ -219,6 +231,21 @@ TEAM_FLOW = r"""
     tram.ds.at(-1).lenh_con = 0;
     dispatchEvent(new HashChangeEvent("hashchange"));
     await until(() => !body().includes("curl LENH-CAI"), "a command that is over is not shown any more");
+    for (const text of ["To-Chuc/demo", "Tài khoản: @alice (cũng ghi được: @bob)", "Chưa kết nối"]) expect(body().includes(text), "github card: " + text);
+    await command("team-gh-connect", () => expect($("delivery-confirm-body").textContent.includes("toàn bộ kho mã của tài khoản GitHub đó"), "full-access warning"), ["gh-bat-dau", {}], "github device login");
+    await until(() => body().includes("AB12-CD34") && body().includes("https://github.com/login/device"), "github device code");
+    expect(!body().includes("evil.example"), "device link is always fixed");
+    expect(document.documentElement.scrollWidth <= innerWidth, "github device panel fits");
+    await command("team-gh-huy", () => {}, ["gh-huy", {}], "cancel github login");
+    await until(() => body().includes("Đã hủy kết nối GitHub."), "github cancelled");
+    await command("team-gh-connect", () => { $("delivery-confirm-body").querySelector("details").open = true; $("delivery-field-gh-token").value = "github_pat_DemoFineGrained123456"; }, ["gh-khoa", { khoa: "github_pat_DemoFineGrained123456" }], "github fine-grained token");
+    await until(() => body().includes("@bob") && body().includes("chưa xác nhận được quyền ghi"), "fine-grained account shown");
+    expect(!body().includes("github_pat_DemoFineGrained123456"), "pasted key never appears on page");
+    await command("team-gh-kiem-gh-alice", () => {}, ["gh-kiem", { id: "gh-alice" }], "check github account");
+    await until(() => body().includes("Hỏng: Khóa hết hạn"), "broken github state shown");
+    await command("team-gh-go-gh-alice", () => {}, ["gh-go", { id: "gh-alice" }], "remove github account");
+    await until(() => body().includes("Đã xóa khóa của @alice khỏi máy chủ") && body().includes("https://github.com/settings/applications"), "revoke link after remove");
+    expect(document.documentElement.scrollWidth <= innerWidth, "github card fits on screen");
     press("team-kpi-7");
     await until(() => $("team-body").textContent.includes("12.345"), "the numbers");
     const said = $("team-body").textContent;

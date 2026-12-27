@@ -45,13 +45,98 @@ def write_summary(markdown):
 
 
 def compute_counts(result):
-    """Compute counts so skipped tests are never counted as passed."""
+    """Compute counts so skipped and private-package-blocked tests are never counted as passed."""
     failed = len(result.failures)
     errored = len(result.errors)
     skipped = len(result.skipped)
     unexpected = len(result.unexpectedSuccesses)
-    passed = result.testsRun - failed - errored - skipped - unexpected
-    return passed, failed, errored, skipped, unexpected
+    blocked = len(getattr(result, "blocked_test_ids", ()))
+    passed = result.testsRun - failed - errored - skipped - unexpected - blocked
+    return passed, failed, errored, skipped, unexpected, blocked
+
+
+class ListenerTestResult(unittest.TextTestResult):
+    """Separate tests that stop on a lazy import of the private package from real failures."""
+
+    def __init__(self, stream, descriptions, verbosity):
+        super().__init__(stream, descriptions, verbosity)
+        self.private_pkg_blocked = []
+        self.blocked_test_ids = set()
+
+    def _record_private_block(self, parent_test, item_id, exc):
+        origin = format_origin(exc)
+        self.private_pkg_blocked.append((item_id, exc.name, origin))
+        self.blocked_test_ids.add(parent_test.id())
+        if self.showAll:
+            self.stream.writeln(f"chưa chạy được vì thiếu gói riêng ({exc.name} tại {origin})")
+            self.stream.flush()
+        elif self.dots:
+            self.stream.write("P")
+            self.stream.flush()
+
+    def addError(self, test, err):
+        exc = err[1] if err and len(err) > 1 else None
+        if is_private_pkg_error(exc):
+            self._record_private_block(test, test.id(), exc)
+            return
+        super().addError(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        if err is not None:
+            exc = err[1] if len(err) > 1 else None
+            if not issubclass(err[0], test.failureException) and is_private_pkg_error(exc):
+                self._record_private_block(test, subtest.id(), exc)
+                return
+        super().addSubTest(test, subtest, err)
+
+
+def self_check_listener_filter():
+    """Verify the runtime filter only separates direct/lazy agentfleet_common ModuleNotFoundError."""
+    import io
+
+    def run_case(case_cls):
+        suite = unittest.TestLoader().loadTestsFromTestCase(case_cls)
+        runner = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0, resultclass=ListenerTestResult)
+        return runner.run(suite)
+
+    class PrivateAndPass(unittest.TestCase):
+        def test_lazy_private(self):
+            raise ModuleNotFoundError("No module named 'agentfleet_common.ai_transport'", name="agentfleet_common.ai_transport")
+
+        def test_sibling_passes(self):
+            self.assertEqual(1 + 1, 2)
+
+    r1 = run_case(PrivateAndPass)
+    passed, failed, errored, skipped, unexpected, blocked = compute_counts(r1)
+    assert r1.wasSuccessful() and passed == 1 and blocked == 1 and errored == 0 and failed == 0
+    assert len(r1.private_pkg_blocked) == 1 and r1.private_pkg_blocked[0][0].endswith(".test_lazy_private")
+
+    class OtherImportError(unittest.TestCase):
+        def test_other_missing(self):
+            raise ModuleNotFoundError("No module named 'some_other_pkg'", name="some_other_pkg")
+
+    r2 = run_case(OtherImportError)
+    assert not r2.wasSuccessful() and len(r2.errors) == 1 and len(r2.private_pkg_blocked) == 0
+
+    class CaughtThenAssertion(unittest.TestCase):
+        def test_caught_and_failed(self):
+            try:
+                raise ModuleNotFoundError("No module named 'agentfleet_common'", name="agentfleet_common")
+            except ModuleNotFoundError:
+                self.fail("failed after catching private import")
+
+    r3 = run_case(CaughtThenAssertion)
+    assert not r3.wasSuccessful() and len(r3.failures) == 1 and len(r3.private_pkg_blocked) == 0
+
+    class CaughtThenWrapped(unittest.TestCase):
+        def test_wrapped(self):
+            try:
+                raise ModuleNotFoundError("No module named 'agentfleet_common'", name="agentfleet_common")
+            except ModuleNotFoundError as exc:
+                raise RuntimeError("wrapped error") from exc
+
+    r4 = run_case(CaughtThenWrapped)
+    assert not r4.wasSuccessful() and len(r4.errors) == 1 and len(r4.private_pkg_blocked) == 0
 
 
 def format_skips(result):
@@ -85,7 +170,7 @@ def run_unittest_mode(title, start_dir, pattern):
 
     runner = unittest.TextTestRunner(verbosity=2)
     result = runner.run(suite)
-    passed, failed, errored, skipped, unexpected = compute_counts(result)
+    passed, failed, errored, skipped, unexpected, _ = compute_counts(result)
     ok = result.wasSuccessful()
 
     lines = [
@@ -168,6 +253,8 @@ def load_module_standalone(path):
 
 def run_listener_mode(title):
     """Discover runnable listener/tests modules at runtime from real imports."""
+    self_check_listener_filter()
+    print("Tự kiểm tra quy tắc lọc lỗi thiếu gói riêng: Đạt.")
     tests_dir = ROOT / "listener" / "tests"
     test_files = sorted(tests_dir.glob("test_*.py"))
     if not test_files:
@@ -266,10 +353,21 @@ def run_listener_mode(title):
     for _, module in runnable:
         suite.addTests(loader.loadTestsFromModule(module))
 
-    runner = unittest.TextTestRunner(verbosity=2)
+    runner = unittest.TextTestRunner(verbosity=2, resultclass=ListenerTestResult)
     result = runner.run(suite)
-    passed, failed, errored, skipped, unexpected = compute_counts(result)
+    passed, failed, errored, skipped, unexpected, blocked = compute_counts(result)
     ok = result.wasSuccessful()
+
+    blocked_lines = []
+    if result.private_pkg_blocked:
+        blocked_lines = [
+            "",
+            f"### Chưa chạy được vì thiếu gói riêng ({len(result.private_pkg_blocked)} bài, không tính vào Đạt)",
+            *[f"- `{item_id}` — thiếu `{pkg}` (tại `{origin}`)" for item_id, pkg, origin in result.private_pkg_blocked],
+        ]
+        print(f"\nChưa chạy được vì thiếu gói riêng ({len(result.private_pkg_blocked)} bài, không tính vào Đạt):")
+        for item_id, pkg, origin in result.private_pkg_blocked:
+            print(f"  - {item_id}: thiếu {pkg} (tại {origin})")
 
     lines = [
         f"## {title}",
@@ -277,10 +375,11 @@ def run_listener_mode(title):
         f"- **Trạng thái:** {'Đạt' if ok else 'Thất bại'}",
         f"- **Tệp kiểm thử:** {len(test_files)} tổng · {len(runnable)} đã chạy · {len(left_out)} bỏ lại vì thiếu gói riêng `{PRIVATE_PKG}`",
         "",
-        "| Tổng bài test | Đạt | Trượt | Lỗi | Bỏ qua |",
-        "|---:|---:|---:|---:|---:|",
-        f"| {result.testsRun} | {passed} | {failed + unexpected} | {errored} | {skipped} |",
+        "| Tổng bài test | Đạt | Trượt | Lỗi | Bỏ qua | Chưa chạy được vì thiếu gói riêng |",
+        "|---:|---:|---:|---:|---:|---:|",
+        f"| {result.testsRun} | {passed} | {failed + unexpected} | {errored} | {skipped} | {blocked} |",
         *format_skips(result),
+        *blocked_lines,
         "",
         f"### Danh sách {len(runnable)} tệp đã chạy",
         *[f"- `{filename}`" for filename, _ in runnable],
