@@ -1,7 +1,7 @@
 // Restarts, lost machines and late messages across the boundary between the gate and DEV.
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -187,4 +187,14 @@ test('guide separates sudo npm from the sign-ins of the unprivileged machine use
       for (const item of ai.lenh.slice(1)) assert.doesNotMatch(item.lenh, /sudo/)
     }
   }
+})
+
+test('a machine is told nothing about the folders of the host, and the paths fit its own system', async t => {
+  const dir = join(temp(t), 'tài khoản', 'work'), desk = deskOf()
+  for (const name of ['repo', 'journal']) mkdirSync(join(dir, name), { recursive: true })
+  desk.give('A', { id: 'v1', dir, model: 'gpt', prompt: `Thư mục: \`${dir}\`\nGhi vào \`${join(dir, 'journal', 'buoc-01.md')}\` và \`${dir}\\RESULT.json\`. Giữ C:\\khác.`, bo_qua: '^(?!)', chuan_bi: [] }, { events() {}, answer() {} })
+  const job = await desk.hand('A', 'v1')
+  assert.ok(!JSON.stringify(job).includes('tài khoản'))
+  assert.equal(job.prompt.replaceAll(job.dir, '/home/a/cay'), 'Thư mục: `/home/a/cay`\nGhi vào `/home/a/cay/journal/buoc-01.md` và `/home/a/cay/RESULT.json`. Giữ C:\\khác.')
+  desk.drop('A')
 })

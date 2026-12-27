@@ -22,6 +22,7 @@ function given(t, more) {
   function approve(proposal = plan) {
     say('dev', 'de-xuat', proposal)
     send('owner', 'duyet')
+    team.beat('A')
     say('dieu-phoi', 'giao-may', { may: 'A', model: 'm' })
   }
   return { say, send, history, docs, approve }

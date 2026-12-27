@@ -60,6 +60,10 @@ async function originals(repo, tep, allowed, chay) {
  *  the result refuses it, although nothing is wrong with the answer. */
 const plain = item => Array.isArray(item) && item[0] === 'RESULT.json' && String(item[1]).startsWith('77u/') ? [item[0], item[1].slice(4), item[2]] : item
 
+/** A machine puts its own folder here. It never learns where ours is, and `/` is understood on every system. */
+const HERE = '{thu-muc-viec}'
+const placed = (prompt, dir) => prompt?.replaceAll(dir, HERE).replace(/\{thu-muc-viec\}[^\s`"'<>|]*/g, path => path.replaceAll('\\', '/'))
+
 /** The jobs that machines work on now. Only in memory: after a restart the ticket starts again from its last saved step. */
 export function desk({ machines, log = () => {} }) {
   const jobs = new Map(), receipts = new Map(), replaced = new Set()
@@ -105,7 +109,7 @@ export function desk({ machines, log = () => {} }) {
       // `luot`: which start of this job it is. Two programs on one machine, or an old one that comes back, must not mix their files.
       const goc = await originals(join(dir, 'repo'), tep, job.allowed, job.chay)
       if (current(ten, owner) !== job || job.handed !== luot) throw new Refused('gone', 'Việc này không còn.')
-      return { id, luot, ten: name, dir, model, effort, prompt, cai_dat, chuan_bi, bo_qua, tep, goc }
+      return { id, luot, ten: name, dir: HERE, model, effort, prompt: placed(prompt, dir), cai_dat, chuan_bi, bo_qua, tep, goc }
     },
 
     /** What the Agent has done since. The code arrives before the note about it, so a step is saved with its own code. */

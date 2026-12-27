@@ -150,6 +150,7 @@ test('two channels in one round see the same project, share one ticket and get a
   step('ba', 'ro-viec', CLEAR)
   step('dev', 'de-xuat', { main: s.main, ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] })
   team.event('owner', id, 'duyet')
+  team.beat('A')
   step('dieu-phoi', 'giao-may', { may: 'A', model: 'm' })
   step('dev', 'tra-ban-sua', { thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], checks: PLAN.checks, ban_sua: 'bản sửa' }, 'A')
   const passed = { ban_sua: 'bản sửa', anh: 'bản sửa-check.png', sha256: 'b'.repeat(64), criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng' }], bang_chung: 'ảnh' }

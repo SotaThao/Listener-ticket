@@ -5,6 +5,7 @@ import { autonomous, decider, permission, STATES } from './flow.mjs'
 export const ENOUGH = 10 // MM-61: with fewer tickets the numbers are shown and nothing is compared
 const OWNER = { 'cho-duyet': 'duyet', 'cho-owner': 'quyet', 'cho-merge': 'merge' }
 const REPEATED = 3
+const SOON = 60000 // as in team.mjs: the desk tells the bot of Orca within this time
 /** What the queue does not record. It is said on the page, so an empty place is not taken for a zero. */
 export const NOT_MEASURED = ['Tin bị Listener bỏ sót', 'Lỗi bị mở lại trong 14 ngày', 'Thời gian máy kết nối', 'Tiêu chí nghiệm thu bị Owner sửa', 'Token của lượt sửa chạy qua Orca trên máy trạm (Orca không báo)']
 
@@ -52,7 +53,9 @@ export function kpi({ tickets, events, usage = [], held, open = tickets.filter(t
       if (now) count[name] = (count[name] || 0) + 1
       if (who) {
         // The bot of Orca can also look and decide by itself, before anybody has told it.
-        const had = held?.get(id + ' ' + asked) ?? [], itself = !had.length && autonomous(event) && event.tu !== event.den
+        // Until the desk has told it a few seconds pass; when it then kept the request to the end, nobody waited for the Owner.
+        const had = held?.get(id + ' ' + asked) ?? [], alone = !had.length || had[0].tu - since <= SOON && !ownersPart(had, had[0].tu, at)
+        const itself = alone && autonomous(event) && event.tu !== event.den
         const part = who === 'owner' ? at - since : held && !itself ? ownersPart(had, since, at) : 0
         if (who === 'owner' || part) waited += part
       }

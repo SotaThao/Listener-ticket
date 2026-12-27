@@ -22,8 +22,12 @@ const refused = code => error => error.code === code || assert.fail(`${error.cod
 
 function given(t) {
   const dir = mkdtempSync(join(tmpdir(), 'team-test-')), file = join(dir, 'team.sqlite')
-  const team = openTeam(file)
+  const team = openTeam(file), { event, events } = team
   t.after(() => { team.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) })
+  // Only a machine that has reported can get a ticket. Those of these tests do so when they are first named.
+  const known = (name, may) => { if (name === 'giao-may' && may && !team.machines().some(machine => machine.ten === may)) team.beat(may) }
+  team.event = (by, id, name, data, ...more) => { known(name, data?.may); return event(by, id, name, data, ...more) }
+  team.events = list => { for (const [, , name, data] of list) known(name, data?.may); return events(list) }
   let so = 100
   const f = {
     team, file,

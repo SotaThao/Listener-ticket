@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { build, installAt, station, until, worker } from './station.mjs'
@@ -101,4 +101,34 @@ test('R7 a rolled-back release stays blocked beyond ten minutes until its id cha
   await until(() => f.starts.some(item => item.ban === f.offer.ban), 'new release')
   assert.equal(f.downloads, 2)
   await f.stop(child)
+})
+
+test('a version that has worked stays when it once stops before its first beat', async t => {
+  const f = await station(t)
+  f.offer = build('if (process.argv[2] === "lam" && existsSync(join(process.env.AGENT_TEAM_MAY_HOME, "die"))) process.exit(3)')
+  const child = f.start('chay')
+  await until(() => f.starts.some(start => start.ban === f.offer.ban), 'new release')
+  const { beats } = f
+  await until(() => f.beats > beats, 'it works')
+  child.kill()
+  await child.end(null)
+  writeFileSync(join(f.home, 'die'), '')
+  const next = f.start('chay')
+  await until(() => next.text.includes('dừng bất ngờ'), 'stopped before a beat')
+  assert.ok(!next.text.includes('quay lại bản cũ'))
+  assert.equal(f.version(), f.offer.ban)
+  next.kill()
+  await next.end(null)
+})
+
+test('an older machine is installed again although an interrupted update left a broken folder', async t => {
+  const f = await station(t), next = join(f.home, 'ban', f.offer.ban, worker)
+  writeFileSync(join(f.app, worker), "console.log('1111222233334444')\n")
+  mkdirSync(dirname(next), { recursive: true })
+  writeFileSync(next, '// cut off\n')
+  const setup = f.start('cai')
+  await setup.end()
+  assert.match(setup.text, /Đã ghi tên máy/)
+  assert.equal(f.version(), f.offer.ban)
+  assert.deepEqual(readdirSync(join(f.home, 'ban')), [f.offer.ban])
 })

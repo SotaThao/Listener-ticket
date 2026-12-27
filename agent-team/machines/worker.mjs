@@ -262,10 +262,16 @@ async function update(link, expected) {
   use(ban)
 }
 
+/** A version that has reached the gate is good. A later stop, such as the computer going down, is no reason to go back. */
+function proven(entry) {
+  const ban = readText(USED)
+  if (valid(ban) && programOf(ban) === entry) rmSync(join(NEWER, ban, 'truoc.txt'), { force: true })
+}
 /** A new program may pass "ban" yet fail before its first beat. Do not keep starting the same broken version. */
 function rollBack(entry) {
   const ban = readText(USED)
   if (!valid(ban) || programOf(ban) !== entry) return false
+  if (!existsSync(join(NEWER, ban, 'truoc.txt'))) return false // it has worked before, see proven()
   const previous = readText(join(NEWER, ban, 'truoc.txt'))
   writeFileSync(BAD, JSON.stringify({ ban, at: Date.now() }))
   if (previous !== ban && complete(previous)) use(previous)
@@ -405,7 +411,7 @@ async function supervise() {
   for (;;) {
     const entry = newest(), child = spawn(process.execPath, [entry, 'lam'], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], windowsHide: true })
     let ready = false
-    child.on('message', message => { ready ||= message?.ready === true })
+    child.on('message', message => { if (message?.ready === true && !ready) { ready = true; proven(entry) } })
     const end = signal => { child.kill(signal); process.exit(0) }
     for (const signal of ['SIGTERM', 'SIGINT']) process.removeAllListeners(signal).once(signal, () => end(signal))
     const code = await new Promise(done => { child.on('close', done); child.on('error', () => done(1)) })

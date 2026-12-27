@@ -291,6 +291,7 @@ test('quick delegation checks every displayed version before granting any ticket
   const f = given(t), { team, id, says, ask, act } = f
   toApproval(f)
   team.event('owner', id, 'duyet')
+  team.beat('A')
   says('dieu-phoi', 'giao-may', { may: 'A', model: 'm' })
   const dev = team.claim('dev', 'dev-A', { may: 'A' })
   team.event('dev', id, 'tra-ban-sua', { checks: ['TC-1: Ảnh đúng tỷ lệ'], thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Xem ảnh'], ban_sua: 'abc' }, dev.key)
