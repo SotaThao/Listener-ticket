@@ -145,6 +145,12 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
 
+      # The other tests of real accounts use a Telethon of their own. This one checks the real library, without a network.
+      - name: Kiểm chương trình tài khoản Telegram với Telethon thật
+        env:
+          TEST_TITLE: "agent-team · Python (test_telegram_user.py)"
+        run: python -B .github/scripts/run_python_tests.py --mode unittest --start-dir agent-team/bots/test --pattern test_telegram_user.py
+
       - name: Lọc import thật và chạy kiểm thử listener
         env:
           PYTHONPATH: ".:listener:listener/src"
