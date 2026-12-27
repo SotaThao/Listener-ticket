@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { assertSafePath, cleanGhEnv, DEVICE_URL, extractDeviceCode, finishOAuthStage, githubDir, scrubSecret, writeJsonAtomic } from './github-auth.mjs'
 
-const [home, id, expiresArg] = process.argv.slice(2)
+const [home, id, expiresArg, teamFile] = process.argv.slice(2)
 if (!home || !/^[0-9a-f]{16}$/.test(id || '')) process.exit(2)
 
 const base = githubDir(home)
@@ -130,6 +130,11 @@ async function main() {
       return
     }
     rmSync(cancelFile, { force: true })
+    if (teamFile) try {
+      const { openTeam } = await import('./team.mjs'), team = openTeam(teamFile)
+      // Another key: what the old one was refused says nothing about it, and its first failure is told again.
+      try { for (const name of [finished.id, ...finished.du_an_ghi]) team.connectionWorks('github:' + name) } finally { team.close() }
+    } catch { /* the account is connected all the same; an old error goes away with the next success */ }
     publish({
       trang_thai: 'xong',
       ma: null,

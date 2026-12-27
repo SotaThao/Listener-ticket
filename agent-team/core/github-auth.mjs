@@ -452,8 +452,8 @@ export async function finishOAuthStage(home, stageDir, { api, now = Date.now(), 
   return { ok: true, id, ten: checked.tai_khoan, du_an_ghi: checked.du_an_ghi, ghi_chu: checked.ghi_chu }
 }
 
-/** Check one connected account. A network fault leaves the stored state intact. `doi`: it was removed or connected again while GitHub
- *  answered, so the answer is about a key that is no longer here and nothing is stored. */
+/** Check one connected account. A network fault leaves the stored state intact. `doi`: it was removed, connected again or
+ *  looked at later than this while GitHub answered, so this answer is old and nothing is stored. */
 export async function checkAccount(home, id, { api, now = Date.now(), fetchImpl } = {}) {
   if (!validAccountId(id)) throw new Refused('data', 'Tài khoản GitHub không hợp lệ.')
   const { base, tk } = ensureGithubDirs(home)
@@ -463,7 +463,8 @@ export async function checkAccount(home, id, { api, now = Date.now(), fetchImpl 
   if (!meta) throw new Refused('data', 'Không tìm thấy tài khoản GitHub này.')
   const token = readAccountToken(home, id)
   const store = next => {
-    if (readAccountToken(home, id) !== token || !readMeta(base, dir)) return false
+    const current = readMeta(base, dir)
+    if (!current || current.kiem_luc > now || readAccountToken(home, id) !== token) return false
     writeJsonAtomic(base, join(dir, 'meta.json'), next)
     return true
   }
@@ -496,7 +497,7 @@ export function removeAccount(home, id) {
   assertSafePath(base, dir)
   const meta = readMeta(base, dir)
   if (!meta) throw new Refused('data', 'Không tìm thấy tài khoản GitHub này.')
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  for (const path of [dir, join(base, ASIDE + id)]) rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   const url = meta.loai === 'gh' ? REVOKE_OAUTH_URL : REVOKE_TOKEN_URL
   return {
     id: meta.id,
@@ -582,8 +583,9 @@ export function readLogin(home, now = Date.now()) {
   return sanitizeLoginState(state)
 }
 
+/** `team`: the file of the queue, where the helper says that the projects are connected again. */
 /** Start a detached gh OAuth login helper and briefly wait for the one-time code or an immediate error. */
-export async function startLogin(home, { now = Date.now(), waitMs = 4000 } = {}) {
+export async function startLogin(home, { now = Date.now(), waitMs = 4000, team = '' } = {}) {
   const { base, tk } = ensureGithubDirs(home)
   const current = readLogin(home, now)
   if (current && (current.trang_thai === 'khoi-tao' || current.trang_thai === 'cho')) {
@@ -604,7 +606,7 @@ export async function startLogin(home, { now = Date.now(), waitMs = 4000 } = {})
   const initial = { id, pid: null, trang_thai: 'khoi-tao', ma: null, url: null, bat_dau: now, het_han: expires, ket_thuc: null, ten: null, id_nguoi: null, du_an_ghi: [], loi: null }
   writeJsonAtomic(base, loginFile(home), initial)
 
-  const child = spawn(process.execPath, [LOGIN_HELPER, home, id, String(expires)], {
+  const child = spawn(process.execPath, [LOGIN_HELPER, home, id, String(expires), team], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,

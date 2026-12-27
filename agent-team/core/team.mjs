@@ -700,10 +700,13 @@ export function openTeam(path, { readOnly = false } = {}) {
     },
     /** Nothing could be kept of a batch. When it comes again its messages still belong to the projects of the first time. */
     keepRouting: (connection, cursor, retry) => run('INSERT INTO ket_noi (ten, con_tro) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET con_tro = excluded.con_tro', connection, JSON.stringify({ cursor, retry })),
-    /** A connection does not work. The Owner hears it once, until it has worked again (MM-101). */
-    connectionFailed(connection, loi) {
+    /** A connection does not work. The Owner hears it once, until it has worked again (MM-101). `sure`: this reason replaces the known one. */
+    connectionFailed(connection, loi, sure = false) {
       together(() => {
-        if (one('SELECT loi FROM ket_noi WHERE ten = ?', connection)?.loi) return
+        if (team.connectionError(connection)) {
+          if (sure) run('UPDATE ket_noi SET loi = ? WHERE ten = ? AND loi <> ?', loi, connection, loi)
+          return
+        }
         run('INSERT INTO ket_noi (ten, loi) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET loi = excluded.loi', connection, loi)
         tell(null, 'owner', 'kenh-loi', `${connection}: ${loi}`)
       })

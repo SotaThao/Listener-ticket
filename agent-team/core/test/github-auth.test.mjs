@@ -516,11 +516,13 @@ test('a cancelled sign-in stops gh, keeps no key, and never touches the account 
   const key = () => tokenOf(null, { ma_repo: 101, repo: 'To-Chuc/demo' }, f.home)
 
   // A company account has `_` in its name.
+  f.team.connectionFailed('github:demo', '401. Khóa cũ.')
   login(good)
   assert.equal((await act('gh-bat-dau')).json.ket_qua.trang_thai, 'cho')
   writeFileSync(release, '')
   await until(() => readLogin(f.home).trang_thai === 'xong', 'connected')
   assert.equal(key(), good)
+  assert.equal(f.team.connectionError('github:demo'), null, 'the new key has not failed yet')
   rmSync(release)
 
   // Cancelled while gh waits for the browser: gh is gone, so a later confirmation there stores nothing.
@@ -650,6 +652,21 @@ test('a check that ends after its account was removed or connected again changes
   assert.throws(() => tokenOf(null, demo, f.home), { code: 'route' })
   await f.runOwner({ op: 'do', action: 'gh-bat-dau', id: null, seen: null, data: {}, actor: 'admin' }, { AGENT_TEAM_GH: join(f.root, 'no-such-gh-bin') })
   assert.deepEqual([tokenOf(null, demo, f.home), existsSync(aside)], [fresh, false])
+
+  // A slow look that began earlier does not undo a later one.
+  revoked = false
+  const early = Date.now() - 5000
+  hold = true
+  const asked = new Promise(done => { arrived = done }), slow = checkAccount(f.home, again, { api: api.url, now: early })
+  await asked
+  assert.equal((await checkAccount(f.home, again, { api: api.url })).trang_thai, 'ok')
+  waiting.pop()()
+  assert.equal((await slow).doi, true)
+
+  // What is left of an interrupted change goes with the account.
+  mkdirSync(aside)
+  removeAccount(f.home, again)
+  assert.equal(existsSync(aside), false)
 })
 
 test('the bot of Orca is not asked for a machine while GitHub of the project is broken, and cannot give one', async t => {
@@ -700,6 +717,34 @@ test('one broken key is one message, whoever finds it first, and the next key th
   await look(t0 + 700_001)
   await work()
   assert.deepEqual(told(), ['kenh-loi'])
+})
+
+test('an error at work stays until the work succeeds or the Owner acts, and is looked at every ten minutes', async t => {
+  for (const code of ['401', '403', '404']) {
+    let fails = true
+    const s = await setup(t, {}, { github: async () => fails ? { status: 'error', code: 'github_' + code } : { status: 'done' } }), t0 = 1_700_000_000_000
+    let lost = false
+    const api = await fakeApi(t, req => req.url === '/user' ? USER('alice') : req.url === '/repos/To-Chuc/demo' && !lost ? REPO(1, 'To-Chuc/demo') : { status: 404 })
+    await saveToken(s.ctx.home, 'ghp_RefusedAtWork123456789', { api: api.url, now: t0 })
+    const ctx = s.ctx.of('demo'), work = () => github(ctx, { op: 'landing' }).catch(() => {}), look = now => checkGitHub(s.ctx, { now, api: api.url }), told = () => s.told().map(([kind]) => kind)
+    // The first round after a start asks GitHub nothing and forgets nothing.
+    await work()
+    assert.equal((await look(t0 + 30_000)).checked, 0)
+    // The account is good, the work uses another key or needs more: one message, however often it is looked at.
+    for (let i = 1; i <= 4; i++) { assert.equal((await look(t0 + i * 600_000)).checked, 1); await work() }
+    assert.deepEqual(told(), ['kenh-loi'], code)
+    fails = false; await work(); fails = true; await work()
+    assert.deepEqual(told(), ['kenh-loi'], code + ' again after it has worked')
+    // The look finds the same trouble. When that is over the next one is told.
+    lost = true
+    await look(t0 + 3_000_000)
+    assert.equal(withoutGitHub(s.ctx)({ du_an: 'demo' }), true)
+    await work()
+    lost = false
+    await look(t0 + 3_600_000)
+    await work()
+    assert.deepEqual(told(), ['kenh-loi'], code + ' again after the look has found it repaired')
+  }
 })
 
 test('one check has one limit for all its questions, and asks for several projects at once', async t => {

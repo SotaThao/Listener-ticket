@@ -2,7 +2,7 @@
 // What the Admin page may ask and do, one request for each start:  node owner.mjs <data file>  with JSON on stdin.
 // Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { refreshHandoff } from '../bots/context.mjs'
 import { numbers, repeatedText } from '../bots/summary.mjs'
 import { guide, installCommand } from '../machines/guide.mjs'
@@ -58,7 +58,7 @@ function githubOf() {
 }
 
 const GITHUB_ACTIONS = {
-  'gh-bat-dau': async () => startLogin(dirname(file)),
+  'gh-bat-dau': async () => startLogin(dirname(file), { team: resolve(file) }),
   'gh-khoa': async (team, { khoa }) => {
     const saved = await saveToken(dirname(file), khoa)
     for (const ma of saved.du_an_ghi) team.connectionWorks('github:' + ma)
@@ -67,7 +67,7 @@ const GITHUB_ACTIONS = {
   'gh-kiem': async (team, { id }) => {
     const checked = await checkAccount(dirname(file), id)
     if (checked.mang) throw new Refused('network', checked.loi)
-    if (checked.doi) throw new Refused('behind', 'Tài khoản vừa được gỡ hoặc kết nối lại. Tải lại trang để xem bản mới.')
+    if (checked.doi) throw new Refused('behind', 'Tài khoản vừa được gỡ, kết nối lại hoặc kiểm bởi lượt khác. Tải lại trang để xem kết quả mới.')
     if (checked.trang_thai === 'ok') {
       team.connectionWorks('github:' + checked.id)
       for (const ma of checked.du_an_ghi || []) team.connectionWorks('github:' + ma)

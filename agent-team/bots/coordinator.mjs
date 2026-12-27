@@ -20,32 +20,37 @@ function routeHasToken(routesFile, project) {
 }
 
 const AGAIN = 600000
-const good = new Map() // when each project was last found to work: only a new look says that a connection works again
+/** What GitHub answered at work, as release.mjs writes it down. */
+const atWork = error => /^40[134]\. /.test(error ?? '')
 /** Look at the connected GitHub accounts once a day, and at a broken one every ten minutes. A network fault is not a broken key.
- *  The Owner hears once when a connection breaks, and again only after it has worked. A key GitHub has refused at work (401) counts as broken. */
+ *  The Owner hears once when a connection breaks, and again only after it has worked. What was refused at work is looked at as if it were
+ *  broken. When the look finds nothing, that error stays until the work itself succeeds or the Owner acts: the work may use another key
+ *  (routes), or need a permission that cannot be seen without writing. */
 export async function checkGitHub(ctx, { now = Date.now(), api, fetchImpl } = {}) {
   let accounts
   try { accounts = loadAccounts(ctx.home) } catch { return { checked: 0, broken: 0 } }
   if (!accounts.length) return { checked: 0, broken: 0 }
   let checked = 0, mang = false
   for (const account of accounts) {
-    const broken = account.trang_thai === 'hong' || Object.entries(account.du_an || {}).some(([ma, entry]) => entry.trang_thai === 'hong' || entry.trang_thai === 'ok' && ctx.team.connectionError('github:' + ma)?.startsWith('401'))
+    const broken = account.trang_thai === 'hong' || Object.entries(account.du_an || {}).some(([ma, entry]) => entry.trang_thai === 'hong' || entry.trang_thai === 'ok' && atWork(ctx.team.connectionError('github:' + ma)))
     if (now - (account.kiem_luc || 0) < (broken ? AGAIN : DAY_MS)) continue
-    const found = await checkAccount(ctx.home, account.id, { now, api, fetchImpl })
+    let found
+    try { found = await checkAccount(ctx.home, account.id, { now, api, fetchImpl }) } catch (error) {
+      if (error instanceof Refused) continue // removed meanwhile
+      throw error
+    }
     if (found.mang) mang = true
     else if (!found.doi) checked++
   }
   const view = githubView(ctx.home, now), told = new Set()
   let broken = 0
   for (const item of view.du_an) {
-    const key = JSON.stringify([ctx.home, item.ma])
     if (item.trang_thai === 'ok') {
-      if (good.get(key) !== item.kiem_luc) ctx.team.connectionWorks('github:' + item.ma)
-      good.set(key, item.kiem_luc)
+      if (!atWork(ctx.team.connectionError('github:' + item.ma))) ctx.team.connectionWorks('github:' + item.ma)
     } else if (item.trang_thai === 'hong' && item.repo) {
       broken++
       told.add(item.id_nguoi)
-      ctx.team.connectionFailed('github:' + item.ma, `${item.ten} (${item.repo}): ${item.loi}`)
+      ctx.team.connectionFailed('github:' + item.ma, `${item.ten} (${item.repo}): ${item.loi}`, true)
     }
   }
   for (const account of view.ds) {
