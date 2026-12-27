@@ -5256,7 +5256,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/main_rotation.py": "ea9d9de7fa9ebff8462bb9cd42369442ce59b47bb8bd6dff6694bb1a74e75065",
     "listener/src/tg_triage/main_routes.py": "390991d8cced9e65ccc7ef5f87f3d9338c15bc18ce7398fb9e114e49ca259d6d",
     "listener/src/tg_triage/microbig_models.py": "dde570c0101fd6603d715c3eb1d099c5188203ea4782cd78b5e2b971b7b9ff5b",
-    "listener/src/tg_triage/model_prices.py": "48b030569f115760faa473cccf8e2706e8fc1a5a840656d29566119cfbac63b6",
+    "listener/src/tg_triage/model_prices.py": "d29dba977c9c71ca1507aa2abec10c118b0ff1a9babcfd97b682818f0a5779cf",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/nexora_cli.py": "1602d42790e5c9abe20c92567ce88baf100bbe33d3e2ed02607820008f827717",
     "listener/src/tg_triage/nexora_flow.py": "197c5fb8e92dc3546c041ae06b279bbe3536b3c86e1aa8e36b5b592a2fbb15b1",
@@ -5431,7 +5431,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "8d2224aa1f53aff6e43a55afb3d69923e0ff70129c8e534eec291009d95e8ad5"
+  "runtime_fingerprint": "71904cbe6df0f6ec3fbd14110e1e95e2e3185afb9828726a0176a9fdf1727f64"
 }
 ```
 

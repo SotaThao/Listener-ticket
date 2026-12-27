@@ -7,7 +7,7 @@ import re
 import stat
 import tempfile
 import time
-from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
+from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
 SOURCES = {
     "LiteLLM": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
@@ -94,7 +94,9 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def fetch(url):
-    with build_opener(ProxyHandler({}), _NoRedirect()).open(url, timeout=25) as response:
+    # models.dev answers 403 to the default name of urllib.
+    request = Request(url, headers={"User-Agent": "model-price-reader/1.0"})
+    with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=25) as response:
         if response.status != 200:
             raise ValueError()
         return response.read(MAX_SOURCE + 1)
