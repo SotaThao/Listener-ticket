@@ -10,11 +10,14 @@ import { assertSafePath, checkAccount, inspectGitHubRepo, saveToken, startLogin,
 import { cleanOldResultFiles, recordRecentResult, removeRequestSecret, reqDir, secretDir, takeRequestSecret, writeSupervisorStatus } from '../core/requests.mjs'
 import { CONN_NAME_RE, readOwnerSettings, readServerSettings, scrubAllSecrets, settingsOf, updateOwnerSettings, writeConnectionToken } from '../core/settings.mjs'
 import { openTeam } from '../core/team.mjs'
+import { cleanUp, forgetConnection, keyFile, readLogin, REAL, writeLogin } from '../core/telegram-user.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { inspectTelegramBot, telegramCall } from './channels/telegram-bot.mjs'
+import { askGate } from './channels/telegram-user.mjs'
 
 const RUN_SCRIPT = fileURLToPath(new URL('./run.mjs', import.meta.url))
 const BASE_BOTS = ['listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi']
+const GATE = 'telegram' // only there while a real Telegram account is connected or logs in
 const INITIAL_BACKOFF_MS = 5000
 const MAX_BACKOFF_MS = 5 * 60 * 1000
 const STEADY_MS = 10 * 60 * 1000
@@ -109,6 +112,11 @@ function privacyGuide(username) {
   return `Chế độ riêng tư (Privacy) của ${who} đang bật nên bot chỉ đọc được tin nhắc tên nó trong nhóm. Mở @BotFather, gửi /setprivacy, chọn ${who}, chọn Disable, rồi xóa và thêm lại bot vào nhóm.`
 }
 
+/** A login sends several secrets at once, as JSON. */
+function secretsIn(secret) {
+  try { return [secret, ...Object.values(JSON.parse(secret)).map(String)] } catch { return secret ? [secret] : [] }
+}
+
 function shortError(text, secrets = []) {
   const clean = scrubAllSecrets(String(text ?? ''), secrets)
     .split(/\r?\n/)
@@ -153,7 +161,7 @@ export async function startSupervisor(settingsFile, {
     let lastFingerprints = fingerprintsOf(currentSettings)
 
     const bots = [...BASE_BOTS, ...(server.cong_may ? ['cong-may'] : [])]
-    const states = new Map(bots.map(bot => [bot, {
+    const newState = () => ({
       child: null,
       trang_thai: 'dang-khoi-dong',
       tu: null,
@@ -166,7 +174,8 @@ export async function startSupervisor(settingsFile, {
       steadyTimer: null,
       stopping: false,
       exitWaiters: [],
-    }]))
+    })
+    const states = new Map(bots.map(bot => [bot, newState()]))
 
     let shuttingDown = false
     const inFlightReqs = new Set()
@@ -270,6 +279,7 @@ export async function startSupervisor(settingsFile, {
         if (s.steadyTimer) { clearTimeout(s.steadyTimer); s.steadyTimer = null }
         const waiters = s.exitWaiters.splice(0)
         for (const resolve of waiters) resolve()
+        if (bot === GATE) writeLogin(home, null) // its half of a login is gone with it
 
         if (shuttingDown || s.stopping) {
           s.trang_thai = 'dung'
@@ -357,6 +367,76 @@ export async function startSupervisor(settingsFile, {
       await Promise.all(unique.map(restartBot))
     }
 
+    let gateUsers = 0, gateTurn = Promise.resolve()
+    /** Start or stop the gate, one change after the other. */
+    const syncGate = () => {
+      gateTurn = gateTurn.then(async () => {
+        const wanted = gateUsers > 0 || Boolean(readLogin(home)) || Object.values(currentSettings.ket_noi || {}).some(entry => entry?.loai === REAL)
+        if (shuttingDown || wanted === states.has(GATE)) return
+        if (wanted) {
+          states.set(GATE, newState())
+          bots.push(GATE)
+          startBot(GATE)
+        } else {
+          await stopBot(GATE)
+          states.delete(GATE)
+          bots.splice(bots.indexOf(GATE), 1)
+          publishStatus()
+        }
+      }).catch(error => log(`[bo-chay] ${error.message}`))
+      return gateTurn
+    }
+    /** One question to the gate, which is there until the answer has come. */
+    const gate = async (request, options) => {
+      gateUsers++
+      try {
+        await syncGate()
+        return await askGate(home, request, options)
+      } catch (error) {
+        throw Object.assign(new Refused(error.ma || (error.network ? 'network' : 'telegram'), error.message), { again: error.con })
+      } finally { gateUsers-- }
+    }
+
+    /** One step of a login. What the page needs to show it again after a reload is in a file, without anything secret. */
+    const loginStep = async (phien, request) => {
+      const step = readLogin(home)
+      if (!step || typeof phien !== 'string' || step.phien !== phien) throw new Refused('expired', 'Lượt đăng nhập này đã hết hạn hoặc đã hủy. Hãy bắt đầu lại.')
+      try {
+        const answer = await gate({ ...request, phien })
+        if (answer.buoc === 'xong') return await keepAccount(step, answer.tai_khoan)
+        writeLogin(home, { ...step, buoc: answer.buoc, loi: null })
+        return { ten: step.ten, phien, buoc: answer.buoc, het_han: step.het_han }
+      } catch (error) {
+        writeLogin(home, error.again ? { ...step, loi: error.message } : null)
+        throw error
+      }
+    }
+    /** The account is logged in. The same rules as for a bot: never connected twice, and a name stays with its account. */
+    const keepAccount = async ({ phien, ten }, account) => {
+      const who = account.username ? '@' + account.username : account.ten || 'này'
+      try {
+        const connections = settingsOf(settingsFile).ket_noi || {}
+        const other = Object.entries(connections).find(([name, entry]) => name !== ten && entry?.bot_id === account.id)
+        if (other) throw new Refused('telegram', `Tài khoản ${who} đã được kết nối dưới tên "${other[0]}". Một tài khoản không thể kết nối hai lần.`)
+        const before = team.botOf(ten) ?? connections[ten]?.bot_id
+        if (before && before !== account.id) throw new Refused('telegram', `Tên "${ten}" đã dùng cho một tài khoản hoặc bot khác. Hãy kết nối ${who} với tên mới, rồi gán lại kênh.`)
+      } catch (error) {
+        await gate({ lenh: 'huy', phien }).catch(() => {})
+        throw error
+      }
+      await gate({ lenh: 'giu-lai', phien })
+      try {
+        team.rememberBot(ten, account.id)
+        updateOwnerSettings(home, data => ({ ...data, ket_noi: { ...data.ket_noi, [ten]: { loai: REAL, khoa: keyFile(home, ten), bot_id: account.id, ten_bot: account.username, ten_hien: account.ten, so_cuoi: account.so_cuoi, kiem_luc: Date.now() } } }))
+      } catch (error) {
+        await gate({ lenh: 'go', ten }).catch(() => {})
+        throw error
+      }
+      writeLogin(home, null)
+      team.connectionWorks(ten)
+      return { ten, buoc: 'xong', ten_bot: account.username, ten_hien: account.ten }
+    }
+
     let checkingConfig = false
     const checkConfigChanges = async () => {
       if (shuttingDown || checkingConfig) return
@@ -380,6 +460,7 @@ export async function startSupervisor(settingsFile, {
         }
         lastFingerprints = nextFp
         currentSettings = nextSettings
+        await syncGate()
         if (toRestart.length) await restartMany(toRestart)
       } finally {
         checkingConfig = false
@@ -479,6 +560,17 @@ export async function startSupervisor(settingsFile, {
         const merged = (() => { try { return settingsOf(settingsFile) } catch { return currentSettings } })()
         const cfg = merged.ket_noi?.[ten]
         if (!cfg) throw new Refused('data', `Không tìm thấy kết nối "${ten}".`)
+        if (cfg.loai === REAL) {
+          let account
+          try { account = await gate({ lenh: 'kiem', ten }) } catch (error) {
+            if (error.code !== 'mat-phien') throw error
+            team.connectionFailed(ten, error.message, true)
+            return { ten, trang_thai: 'hong', loi: error.message }
+          }
+          team.connectionWorks(ten)
+          updateOwnerSettings(home, data => data.ket_noi?.[ten] ? { ...data, ket_noi: { ...data.ket_noi, [ten]: { ...data.ket_noi[ten], ten_bot: account.username, ten_hien: account.ten, kiem_luc: Date.now() } } } : data)
+          return { ten, trang_thai: 'ok', ten_bot: account.username, ten_hien: account.ten }
+        }
         let token
         try {
           token = readFileSync(cfg.khoa, 'utf8').trim()
@@ -532,6 +624,36 @@ export async function startSupervisor(settingsFile, {
           huong_dan_privacy: info.can_read_all_group_messages ? null : privacyGuide(info.username),
         }
       },
+      'tk-them': async ({ ten }, secret) => {
+        if (typeof ten !== 'string' || !CONN_NAME_RE.test(ten)) throw new Refused('data', 'Tên kết nối không hợp lệ.')
+        const { api_id, api_hash, so } = JSON.parse(secret || '{}')
+        const now = readOwnerSettings(home).data.ket_noi?.[ten]
+        if (now && now.loai !== REAL) throw new Refused('data', `Tên "${ten}" đang dùng cho một bot. Hãy chọn tên khác.`)
+        writeLogin(home, null)
+        gateUsers++ // until the file says that a login is going on
+        try {
+          const { phien, het_han } = await gate({ lenh: 'dang-nhap', ten, api_id, api_hash, so })
+          const step = { phien, ten, buoc: 'ma', so_cuoi: so.slice(-2), het_han, loi: null }
+          writeLogin(home, step)
+          return step
+        } finally { gateUsers-- }
+      },
+      'tk-ma': async ({ phien }, secret) => loginStep(phien, { lenh: 'ma', ma: JSON.parse(secret || '{}').ma }),
+      'tk-mat-khau': async ({ phien }, secret) => loginStep(phien, { lenh: 'mat-khau', mat_khau: JSON.parse(secret || '{}').mat_khau }),
+      'tk-huy': async ({ phien }) => {
+        if (readLogin(home)?.phien !== phien) return { da_huy: false }
+        writeLogin(home, null)
+        await gate({ lenh: 'huy', phien }, { reachMs: 3000 }).catch(() => {}) // it forgets the login by itself later
+        return { da_huy: true }
+      },
+      'ket-noi-go': async ({ ten }) => {
+        if (readOwnerSettings(home).data.ket_noi?.[ten]?.loai !== REAL) throw new Refused('data', 'Không tìm thấy tài khoản Telegram này.')
+        // Logged out or not, the files go. Telegram may be out of reach, and the Owner does not want the account here any more.
+        const out = await gate({ lenh: 'go', ten }, { reachMs: 8000, timeoutMs: 30000 }).catch(error => { log(`[bo-chay] ${error.message}`); return null })
+        const wasReport = forgetConnection(home, team, ten)
+        return { ten, da_go: true, tat_bao_cao: wasReport, da_dang_xuat: Boolean(out?.da_dang_xuat),
+          huong_dan: out?.da_dang_xuat ? null : 'Chưa đăng xuất được khỏi Telegram. Tệp phiên đã xóa. Mở ứng dụng Telegram, vào Cài đặt, Thiết bị, rồi gỡ thiết bị của Agent system.' }
+      },
       'bao-cao-thu': async () => {
         const merged = (() => { try { return settingsOf(settingsFile) } catch { return currentSettings } })()
         const to = merged.bao_cao
@@ -540,6 +662,8 @@ export async function startSupervisor(settingsFile, {
         }
         const cfg = merged.ket_noi?.[to.ket_noi]
         if (!cfg) throw new Refused('data', `Không tìm thấy kết nối "${to.ket_noi}" cho báo cáo.`)
+        const text = 'Tin thử từ Agent system. Nơi nhận báo cáo đang hoạt động.'
+        if (cfg.loai === REAL) return { da_gui: true, ket_noi: to.ket_noi, den: to.den, ma_tin: (await gate({ lenh: 'gui', ten: to.ket_noi, den: to.den, noi_dung: text, tra_loi: null }, { timeoutMs: 300000 })).ma }
         let token
         try {
           token = readFileSync(cfg.khoa, 'utf8').trim()
@@ -550,7 +674,7 @@ export async function startSupervisor(settingsFile, {
         try {
           const sent = await telegramCall(token, 'sendMessage', {
             chat_id: Number(to.den),
-            text: 'Tin thử từ Agent system. Nơi nhận báo cáo đang hoạt động.',
+            text,
             link_preview_options: { is_disabled: true },
           })
           return { da_gui: true, ket_noi: to.ket_noi, den: to.den, ma_tin: String(sent.message_id) }
@@ -586,7 +710,7 @@ export async function startSupervisor(settingsFile, {
         })
         reply = { ok: true, ket_qua: ket_qua ?? null }
       } catch (error) {
-        const secrets = secret ? [secret] : []
+        const secrets = secretsIn(secret)
         reply = error instanceof Refused
           ? { ok: false, code: error.code, message: scrubAllSecrets(error.message, secrets) }
           : { ok: false, code: 'failed', message: scrubAllSecrets(error.message || 'Yêu cầu thất bại.', secrets) }
@@ -655,8 +779,10 @@ export async function startSupervisor(settingsFile, {
     }
 
     cleanupStaleRequests()
+    try { cleanUp(home) } catch (error) { log(`[bo-chay] ${error.message}`) }
     publishStatus()
     for (const bot of bots) startBot(bot)
+    await syncGate()
 
     const hbTimer = setInterval(publishStatus, heartbeatMs)
     const watchTimer = setInterval(() => { checkConfigChanges().catch(error => log(`[bo-chay] ${error.message}`)) }, watchMs)
@@ -671,6 +797,7 @@ export async function startSupervisor(settingsFile, {
       clearInterval(hbTimer)
       clearInterval(watchTimer)
       clearInterval(reqTimer)
+      await gateTurn
       await Promise.all(bots.map(stopBot))
       if (inFlightReqs.size) await Promise.allSettled([...inFlightReqs])
       // Mark status stopped so Admin immediately knows the supervisor is down.

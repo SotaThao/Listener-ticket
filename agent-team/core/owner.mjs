@@ -13,8 +13,9 @@ import { notesOf, noteText } from './contracts.mjs'
 import { FULL, ROLES, STATES } from './flow.mjs'
 import { listProjectsDetailed, readProject, readProjectDetailed, removeProject, saveProject } from './projects.mjs'
 import { readRecentResults, readSupervisorStatus, sendRequest } from './requests.mjs'
-import { clearReportChallenge, CONN_NAME_RE, createReportChallenge, readOwnerSettings, readReportChallengeState, removeConnectionToken, updateOwnerSettings } from './settings.mjs'
+import { clearReportChallenge, CONN_NAME_RE, createReportChallenge, readOwnerSettings, readReportChallengeState, updateOwnerSettings } from './settings.mjs'
 import { EVERYTHING, openTeam } from './team.mjs'
+import { forgetConnection, KEY_PAGE, readLogin, readStates, REAL } from './telegram-user.mjs'
 
 const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
 /** Work is only taken for a project we know: the bots could do nothing with the rest. */
@@ -61,7 +62,7 @@ function githubOf() {
 
 function settingsView(home, team) {
   try {
-    const { data } = readOwnerSettings(home)
+    const { data } = readOwnerSettings(home), states = readStates(home)
     const ket_noi = Object.entries(data.ket_noi || {}).map(([ten, cfg]) => ({
       ten,
       loai: cfg.loai,
@@ -70,6 +71,8 @@ function settingsView(home, team) {
       quyen_doc_nhom: cfg.quyen_doc_nhom ?? null,
       kiem_luc: cfg.kiem_luc ?? null,
       loi: team.connectionError(ten),
+      ...(cfg.loai === REAL ? { ten_hien: cfg.ten_hien ?? null, so_cuoi: cfg.so_cuoi ?? null, loi: states[ten]?.loi || team.connectionError(ten),
+        cho_den: states[ten]?.cho_den > Date.now() ? states[ten].cho_den : null } : {}),
     }))
     return {
       ket_noi,
@@ -77,6 +80,8 @@ function settingsView(home, team) {
       bao_cao_dang_cho: readReportChallengeState(home),
       nhat_ky: data.nhat_ky || {},
       bot_orca: data.bot_orca ?? null,
+      dang_nhap_telegram: readLogin(home),
+      trang_api_telegram: KEY_PAGE,
       loi: null,
     }
   } catch (error) {
@@ -114,11 +119,37 @@ const SUPERVISOR_ACTIONS = {
   'he-chay-lai': async (_team, { bot }) => sendRequest(dirname(file), { action: 'he-chay-lai', data: { bot } }),
 }
 
+const NAME = 'Tên kết nối chỉ gồm chữ thường, số và dấu gạch ngang, bắt đầu bằng chữ cái (tối đa 31 ký tự).'
+const text = value => typeof value === 'string' ? value.trim() : ''
+/** Everything the Owner types for a login is secret and goes through the secret file, never through the request itself. */
+const loginStep = (action, phien, secret) => {
+  if (!/^[0-9a-f]{32}$/.test(phien ?? '')) throw new Refused('data', 'Thiếu mã của lượt đăng nhập. Hãy bắt đầu lại.')
+  return sendRequest(dirname(file), { action, data: { phien }, secret: secret && JSON.stringify(secret) })
+}
+
 const TELEGRAM_ACTIONS = {
+  'tk-them': async (_team, given) => {
+    const ten = text(given.ten), api_id = text(given.api_id), api_hash = text(given.api_hash).toLowerCase(), so = '+' + text(given.so).replace(/[\s().-]/g, '').replace(/^(\+|00)/, '')
+    if (!CONN_NAME_RE.test(ten)) throw new Refused('data', NAME)
+    if (!/^[1-9]\d{0,9}$/.test(api_id)) throw new Refused('data', 'api_id là một số, lấy ở trang của Telegram.')
+    if (!/^[0-9a-f]{32}$/.test(api_hash)) throw new Refused('data', 'api_hash gồm 32 ký tự số và chữ a đến f.')
+    if (!/^\+[1-9]\d{6,14}$/.test(so)) throw new Refused('data', 'Số điện thoại phải có mã quốc gia, ví dụ +84.')
+    return sendRequest(dirname(file), { action: 'tk-them', data: { ten }, secret: JSON.stringify({ api_id: Number(api_id), api_hash, so }) })
+  },
+  'tk-ma': async (_team, { phien, ma }) => {
+    const code = text(ma).replace(/[\s-]/g, '')
+    if (!/^[A-Za-z0-9]{4,12}$/.test(code)) throw new Refused('data', 'Nhập mã Telegram vừa gửi.')
+    return loginStep('tk-ma', phien, { ma: code })
+  },
+  'tk-mat-khau': async (_team, { phien, mat_khau }) => {
+    if (typeof mat_khau !== 'string' || !mat_khau || mat_khau.length > 300) throw new Refused('data', 'Nhập mật khẩu hai lớp của Telegram.')
+    return loginStep('tk-mat-khau', phien, { mat_khau })
+  },
+  'tk-huy': async (_team, { phien }) => loginStep('tk-huy', phien, null),
   'ket-noi-them': async (_team, { ten, token }) => {
     const name = typeof ten === 'string' ? ten.trim() : ''
     if (!CONN_NAME_RE.test(name)) {
-      throw new Refused('data', 'Tên kết nối chỉ gồm chữ thường, số và dấu gạch ngang, bắt đầu bằng chữ cái (tối đa 31 ký tự).')
+      throw new Refused('data', NAME)
     }
     const cleanToken = typeof token === 'string' ? token.trim() : ''
     if (!cleanToken || cleanToken.length > 500 || /[\s\r\n]/.test(cleanToken)) {
@@ -135,7 +166,7 @@ const TELEGRAM_ACTIONS = {
     if (!CONN_NAME_RE.test(name)) throw new Refused('data', 'Tên kết nối không hợp lệ.')
     return sendRequest(dirname(file), { action: 'ket-noi-kiem', data: { ten: name } })
   },
-  'ket-noi-go': (team, { ten }) => {
+  'ket-noi-go': async (team, { ten }) => {
     const home = dirname(file)
     const name = typeof ten === 'string' ? ten.trim() : ''
     if (!CONN_NAME_RE.test(name)) throw new Refused('data', 'Tên kết nối không hợp lệ.')
@@ -143,18 +174,9 @@ const TELEGRAM_ACTIONS = {
     if (!data.ket_noi || !Object.hasOwn(data.ket_noi, name)) {
       throw new Refused('data', `Không tìm thấy kết nối "${name}".`)
     }
-    const wasReport = data.bao_cao?.ket_noi === name
-    removeConnectionToken(home, name)
-    updateOwnerSettings(home, cur => {
-      const nextKetNoi = { ...(cur.ket_noi || {}) }
-      delete nextKetNoi[name]
-      const next = { ...cur, ket_noi: nextKetNoi }
-      if (cur.bao_cao?.ket_noi === name) next.bao_cao = null
-      return next
-    })
-    if (wasReport) clearReportChallenge(home)
-    team.disableConnectionChannels(name)
-    return { ten: name, da_go: true, tat_bao_cao: wasReport }
+    // A real account is logged out of Telegram first, and only the gate has its session.
+    if (data.ket_noi[name].loai === REAL) return sendRequest(home, { action: 'ket-noi-go', data: { ten: name } })
+    return { ten: name, da_go: true, tat_bao_cao: forgetConnection(home, team, name) }
   },
   'bao-cao-chon': (_team, { ket_noi }) => {
     const home = dirname(file)
@@ -164,7 +186,7 @@ const TELEGRAM_ACTIONS = {
     if (!name || !Object.hasOwn(conns, name)) {
       throw new Refused('data', 'Cần thêm ít nhất một kết nối Telegram trước khi chọn nơi nhận báo cáo.')
     }
-    return createReportChallenge(home, { ket_noi: name, ten_bot: conns[name]?.ten_bot })
+    return createReportChallenge(home, { ket_noi: name, ten_bot: conns[name]?.ten_bot, loai: conns[name]?.loai })
   },
   'bao-cao-gio': (_team, { gio }) => {
     const home = dirname(file)
