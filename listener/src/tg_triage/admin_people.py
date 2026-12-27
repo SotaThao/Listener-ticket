@@ -32,13 +32,13 @@ ACTIONS = {
 NUMBER = r"[1-9][0-9]{0,9}"
 ROUTES = {
     "GET": {
-        "self": ("/api/me", "/api/projects"),
+        "self": ("/api/me", "/api/projects", "/api/overview"),
         "read": ("/api/agent-reports", rf"/api/agent-reports/{NUMBER}",
                  rf"/api/agent-reports/{NUMBER}/(?:preview\.png|changes\.patch|progress|(?:before|after|live)\.png)",
                  "/api/delivery", "/api/delivery/history", rf"/api/delivery/tickets/{NUMBER}",
                  "/api/gd2/progress", rf"/api/gd2/progress/{NUMBER}"),
         "owner": ("/api/people", "/api/agent-reports/(?:models|vendors|stages)", "/api/secrets(?:/.*)?",
-                  "/api/stream", "/api/costs", "/api/prices", "/api/runs(?:/.*)?", "/api/rounds/.*", "/api/batches(?:/.*)?"),
+                  "/api/stream", "/api/costs", "/api/prices", "/api/messages", "/api/runs/.*", "/api/rounds/.*", "/api/batches/.*"),
     },
     "POST": {
         "public": ("/api/login", "/api/logout", "/api/invitation"),

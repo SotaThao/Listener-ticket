@@ -70,7 +70,7 @@ RESULT_FLOW = r"""
   const text = "- **Trang:** `/san-pham/micro-bac` và 11 trang. Đích là `/ky-thuat#huong-dan`.\n"
     + "- **Kết luận ngắn:** Đổi thành **SẢN PHẨM CỦA CHÚNG TÔI**, giữ <img src=x onerror=alert(1)>.\nDòng thường";
   const box = resultSummary(text);
-  document.body.replaceChildren(box, ...richLines(["Sửa `a.tsx`", "Chạy **build**"], true));
+  document.body.replaceChildren(document.getElementById("flow-result"), box, ...richLines(["Sửa `a.tsx`", "Chạy **build**"], true));
   const all = selector => [...document.querySelectorAll(selector)].map(node => node.textContent).join("|");
   const ok = all(".gd2-result dt") === "Kết luận|Trang" && all(".gd2-result strong") === "SẢN PHẨM CỦA CHÚNG TÔI"
     && all(".gd2-result code") === "/san-pham/micro-bac|/ky-thuat#huong-dan" && all("ol.rich-list > li") === "Sửa a.tsx|Chạy build"
@@ -118,6 +118,38 @@ window.fetch = async (path, options = {}) => {
 };
 """
 # GĐ2 gave up, waits for quota or found nothing to change: the next step still says what the Owner can do.
+START_HTTP = r"""
+const startFetch = window.fetch, startReads = [];
+let failedParts = [], tasksCount = 2;
+const startProjects = [
+  {project_id: "legacy", project_name: "Nexora", stages: ["gd1", "gd2"], owner_decisions: false},
+  {project_id: "1498903305", project_name: "Microbig", stages: ["gd1", "gd2", "gd3"], owner_decisions: true}
+];
+const startNow = Math.floor(Date.now()/1000);
+window.fetch = async (path, options = {}) => {
+  startReads.push([path, options.method || "GET"]);
+  const reply = data => new Response(JSON.stringify(data));
+  if (path === "/api/projects") return reply({complete:true, projects:startProjects});
+  if (!path.startsWith("/api/overview")) return startFetch(path, options);
+  const id = new URL(path, "https://local/").searchParams.get("project");
+  const items = Array.from({length:tasksCount}, (_, i) => ({
+    number:47+i, state:i ? "awaiting-approval" : "gd2-unclear", actions:i ? ["approve"] : [],
+    answerable: !i, updated_at:startNow-3600*(i+1), title:i ? "Khôi phục bộ lọc sau khi mở lại danh sách" : report.title
+  }));
+  const data = {server_time:startNow, missing:failedParts, projects:startProjects.filter(p => !id || id===p.project_id)
+    .map((p,i) => p.owner_decisions ? {...p, reports:items, progress:[], delivery:{configured:false}}
+      : {...p, progress:[{number:36,status:"running",updated_at:startNow-30}]}),
+    bot:"running", last_message:startNow-132, stages:{legacy:{gd2:true}, "1498903305":{gd2:true,gd3:false}},
+    costs:{current:{total:66.8,unknown:0},previous:{total:72.4,unknown:0}},
+    prices:{unpriced:{},proposals:["gpt-6.3-astra"],checked:startNow-1800},
+    quota:{lowest:{name:"Codex · Nhóm QA",left:18,resets:startNow+7200},failed:[]},
+    keys:[{name:"gh-token",label:"GitHub",days:8,expires:new Date((startNow+8*86400)*1000).toISOString().slice(0,10)}],
+    checks:[],vendors:[]};
+  for (const key of failedParts) data[key]=null;
+  return reply(data);
+};
+"""
+
 ASK_FLOW = r"""
 (async () => {
   const until = async (check, what) => {
@@ -172,7 +204,7 @@ window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status });
   asked.push((options.method || "GET") + " " + path);
   if (path === "/api/agent-reports") return reply(200, { configured: true, chat_id: -1005964032909, items: reports });
-  if (path === "/api/batches") return reply(200, { batches: batchRows() });
+  if (path.startsWith("/api/messages?")) return reply(200, { items: batchRows(), next_before: null });
   if (path === "/api/logout") return reply(204);
   if (path === "/api/delivery") {
     const data = await (await boardFetch(path, options)).json();
@@ -361,10 +393,17 @@ window.fetch = async (path, options = {}) => {
   if (url.pathname === "/api/projects") return reply(200, { complete: true, projects: catalogue });
   const chosen = row => !query.get("project") || String(row.project ?? "legacy") === query.get("project");
   const note = missing.length ? { missing } : {}, there = row => !missing.includes(row.project_name) && chosen(row);
-  if (url.pathname === "/api/runs") return reply(200, { runs: allRuns.filter(there), next_before: null, ...note });
+  if (url.pathname === "/api/messages") {
+    const rows = [...allBatches.map(row => ({ outcome: "issue", ...row })),
+      ...allRuns.map(row => ({ ...row, started_at: row.created_at, preview: "Tin #" + row.run_id }))];
+    const items = rows.filter(there).filter(row => (!query.get("q") || row.preview.includes(query.get("q")))
+      && (!query.get("chat") || String(row.chat_id) === query.get("chat"))
+      && (!query.get("result") || (query.get("result") === "hold-errors" ? row.has_error || row.final_state === "HOLD"
+        : row.outcome === query.get("result")))).sort((a,b) => b.started_at - a.started_at);
+    return reply(200, { items, next_before: null, ...note });
+  }
   const one = /^\/api\/runs\/(\d+)$/.exec(url.pathname);
   if (one) return reply(200, { run: allRuns.find(run => run.run_id === Number(one[1])), inputs: [], steps: [] });
-  if (url.pathname === "/api/batches") return reply(200, { batches: allBatches.filter(there), ...note });
   if (url.pathname.startsWith("/api/batches/")) return reply(200, { batch: allBatches.find(row => row.batch_id === url.pathname.split("/").pop()), messages: [],
     cost_summary: { runs_count: 2, gd1_runs: 2, gd1_cost_usd: 0.03, gd1_tokens_in: 900, gd1_tokens_out: 80, gd2_tickets: ["#90"], gd2_cost_usd: 1.42, gd2_tokens_in: 6e5, gd2_tokens_out: 9e3,
       gd3_tickets: ["#90"], gd3_cost_usd: 2.88, gd3_tokens_in: 9e5, gd3_tokens_out: 2e4, total_cost_usd: 0.03, total_tokens_in: 900, total_tokens_out: 80, cache_hit_rate: 52, tokens_in: 900, tokens_out: 80 } });
@@ -399,14 +438,15 @@ OVERVIEW_FLOW = r"""
   const expect = (value, what) => { if (!value) throw new Error(what); };
   const $ = id => document.getElementById(id), seen = node => Boolean(node?.getClientRects().length);
   const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
-  const runs = () => [...document.querySelectorAll("#runs-list button")].map(node => node.querySelector(".title").textContent + " " + node.querySelector(".proj-tag").textContent).join("|");
-  const batches = () => [...document.querySelectorAll("#batches-list .batch-item")].map(node => node.title.slice(7)).join();
+  const runs = () => [...document.querySelectorAll('#batches-list [data-key^="r/"] button')];
+  const batches = () => [...document.querySelectorAll('#batches-list [data-key^="b/"] button')].map(node => node.title.split("#")[1]).join();
   const costs = () => [...$("costs-stage-rows").rows].map(row => row.cells[0].textContent.slice(0, 3)).join();
   const choose = name => { $("project-switcher-btn").click();
     [...document.querySelectorAll("#project-switcher-list [data-project-id]")].find(node => node.textContent.includes(name)).click(); };
   try {
     await until(() => batches() === "m-1,n-1,m-2", "batches of both projects " + batches());
-    expect([...document.querySelectorAll("#batches-list .proj-tag")].map(node => node.textContent).join() === "Microbig,Nexora,Microbig", "names on the batches");
+    document.querySelector('#batches-list [data-key^="b/"] button').click();
+    expect([...document.querySelectorAll('#batches-list [data-key^="b/"] .proj-tag')].map(node => node.textContent).join() === "Microbig,Nexora,Microbig", "names on the batches");
     await until(() => $("batch-kpis").textContent.includes("Chi phí ticket liên quan · GĐ3"), "related tickets");
     expect($("batch-kpis").querySelector("strong").textContent === "$0.0300" &&
       $("batch-kpis").textContent.includes("$1.42") && $("batch-kpis").textContent.includes("$2.88"), "batch is GĐ1 only");
@@ -414,16 +454,21 @@ OVERVIEW_FLOW = r"""
     await until(() => batches() === "m-1,m-2", "one project " + batches());
     // The same choice holds on the next page, and the server does the filtering there.
     go("#runs");
-    await until(() => runs() === "#41 · Microbig-DEV Microbig|#40 · Microbig-DEV Microbig", "runs of one project " + runs());
-    expect(called.some(path => path.startsWith("/api/runs?") && path.includes("project=" + shop)), "asked for the project");
+    await until(() => runs().length === 2, "runs of one project");
+    expect(called.some(path => path.startsWith("/api/messages?") && path.includes("project=" + shop)), "asked for the project");
     choose("Tất cả");
-    await until(() => runs().split("|").map(text => text.split(" ")[0]).join() === "#812,#41,#811,#40", "by time, not by number " + runs());
+    await until(() => runs().length === 4, "both projects");
+    expect(runs().map(node => node.parentElement.dataset.key).join() === ["r/812","r/"+(base+41),"r/811","r/"+(base+40)].join(), "order");
+    runs()[1].click();
+    await until(() => !$("run-detail").hidden && location.hash.startsWith("#messages/r/" + (base + 41)), "whole address");
+    const selected = document.querySelector(".batch-item[aria-current=true]");
     const live = shopRun(42, 0, { created_at: now + 1, updated_at: now + 1 });
     allRuns.unshift(live);
     liveSource.dispatchEvent(new MessageEvent("run.created", { data: JSON.stringify(live) }));
-    await until(() => runs().startsWith("#42 · Microbig-DEV Microbig|#812"), "a new run of the project " + runs());
-    document.querySelectorAll("#runs-list button")[2].click();
-    await until(() => $("run-title").textContent === "Lượt #41" && location.hash === "#run-" + (base + 41), "short number, whole address " + location.hash);
+    await until(() => !$("message-new").hidden, "new message");
+    expect(runs()[1] === selected && selected.ariaCurrent === "true", "moved reader");
+    $("message-new").click();
+    await until(() => runs().length === 5 && $("message-new").hidden, "refresh");
     // Costs: three stages, a table of the projects, and a project chosen from it.
     go("#costs");
     await until(() => costs() === "GĐ1,GĐ2,GĐ3", "stages " + costs());
@@ -444,11 +489,14 @@ OVERVIEW_FLOW = r"""
     $("project-scope-clear").click();
     await until(() => costs() === "GĐ1,GĐ2,GĐ3", "every project again");
     // A database that is busy: its rows stay and the page says what is missing.
+    go("#messages");
+    await until(() => batches() === "m-1,n-1,m-2", "restore list");
+    go("#costs");
     missing = ["Microbig"];
     $("costs-refresh").click();
     await until(() => $("costs-status").textContent.includes("Chưa đọc được dữ liệu của Microbig."), "missing in the costs");
     go("#batches");
-    await until(() => $("batches-status").textContent.includes("Chưa đọc được dữ liệu của Microbig."), "missing in the batches");
+    await until(() => $("messages-problem").textContent.includes("Microbig"), "missing in the batches");
     expect(batches() === "m-1,n-1,m-2", "rows kept " + batches());
     document.title = "OVERVIEW_PASS";
   } catch (error) { document.title = "OVERVIEW_FAIL " + error.message; }
@@ -915,42 +963,90 @@ BOARD_SCROLL_FLOW = r"""
 })();
 """
 
-# The list of batches: what was said, what came of it, by day, with search and filters.
-BATCHES_FLOW = r"""
-(async () => {
-  const until = async (check, what) => {
-    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
-    throw new Error("timeout " + what);
-  };
-  const expect = (value, what) => { if (!value) throw new Error(what); };
-  const $ = id => document.getElementById(id), rows = () => [...$("batches-list").querySelectorAll(".batch-item")];
-  const chip = key => document.querySelector(`[data-batch-filter="${key}"]`);
-  const type = text => { $("batch-search").value = text; $("batch-search").dispatchEvent(new Event("input", { bubbles: true })); };
-  const tags = () => rows().map(row => row.querySelector(".delivery-tag").textContent).join();
-  try {
-    await until(() => rows().length === 5, "rows " + rows().length);
-    const days = [...document.querySelectorAll(".batch-day")].map(node => node.textContent);
-    expect(days[0] === "Đang xử lý" && days.length >= 4 && new Set(days).size === days.length, "days " + days);
-    expect(tags() === "Đang gom,Đã tạo #64,Lỗi xử lý,Bỏ qua,Cần người xử lý", tags());
-    expect(rows()[1].textContent.includes("Khách A · Giá gift card") && /\d\d:\d\d/.test(rows()[1].querySelector("time").textContent), rows()[1].textContent);
-    expect(chip("look").textContent === "Cần xem (2)" && chip("").getAttribute("aria-pressed") === "true", chip("look").textContent);
-    chip("look").click();
-    expect(tags() === "Lỗi xử lý,Cần người xử lý" && chip("look").getAttribute("aria-pressed") === "true", tags());
-    chip("ticket").click();
-    expect(tags() === "Đã tạo #64", tags());
-    chip("").click();
-    type("lich hen"); expect(rows().length === 1 && tags() === "Lỗi xử lý", "search without marks " + tags());
-    type("#64"); expect(tags() === "Đã tạo #64", "search by ticket " + tags());
-    type("khong co gi"); expect(!rows().length && $("batches-none").textContent === "Không có batch nào khớp.", "nothing found");
-    type(""); expect(rows().length === 5 && !$("batches-none").textContent, "all again");
-    expect(document.documentElement.scrollWidth <= innerWidth, "width");
-    if (innerWidth < 768) {
-      for (const node of [$("batch-search"), chip("look"), rows()[0]]) {
-        expect(node.getBoundingClientRect().height >= 43.5, "a phone starts with the list, touch target " + node.className + node.getBoundingClientRect().height);
-      }
-      rows()[1].click();
-      expect(!$("batches-list").getClientRects().length && $("batch-detail").getClientRects().length, "a press opens the batch");
+MESSAGE_HTTP = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const inboxFetch = window.fetch;
+const sampleMessages = [
+  ["Minh Anh", "Ở màn hình thanh toán, bấm In hóa đơn nhưng máy không in."],
+  ["Tuấn", "Mình thử lại trên hai máy tại quầy, cả hai đều gặp lỗi này."]
+].map(([sender_name, text], i) => ({ sender_name, text, message_id: 121 + i, received_at: now - 120 + i * 20,
+  chat_id: -1005964032909, decision: "issue", run_ids: [base + 43], issue_url: "https://github.com/PersonalProjectJob/microbig/issues/90",
+  reply_id: 128 }));
+Object.assign(allBatches[0], { started_at: now - 120, sender: sampleMessages[0].sender_name, preview: sampleMessages[0].text });
+Object.assign(allBatches[1], { sender: "Thu Hà", outcome: "followup", tickets: [58] });
+Object.assign(allBatches[2], { sender: "Khánh", outcome: "needs_human", tickets: [] });
+const sampleRound = { run: shopRun(43, 2, { ticket_ref: "#90", ticket_url: sampleMessages[0].issue_url,
+  rule_display: "R9 · Báo lỗi đủ dữ kiện · Nội dung khớp", decision_rule: "R9",
+  proposal: [{ intent: "bug", message_ids: [121,122], title: "Không in được hóa đơn tại quầy" }],
+  outcomes: [{message_ids: [121,122], final_state: "READY", rule: "R9"}] }), steps: [], inputs: sampleMessages, round_index: 1 };
+const extra = [
+  ["Hải", "Cảm ơn, mình đã nhận được rồi.", "skip"],
+  ["Khánh", "Xem giúp mình tiến độ sửa lỗi hiển thị đơn hàng.", "reply"],
+  ["Ngọc", "Màn hình đặt lịch bị trắng sau khi đăng nhập.", "error"],
+  ["Tuấn", "Cần thêm bộ lọc theo ngày cho báo cáo.", "processing"]
+];
+window.fetch = async (path, options) => {
+  const url = new URL(path, "http://admin.test");
+  const reply = data => new Response(JSON.stringify(data));
+  if (url.pathname === "/api/gd2/progress/90") return reply({ ...inShop,
+    progress: { issue_number: 90, status: "running", last_detail: "Đang kiểm tra cách in hóa đơn." } });
+  if (url.pathname === "/api/rounds/" + (base + 43)) return reply(sampleRound);
+  if (url.pathname === "/api/runs/" + (base + 43)) return reply({ ...sampleRound, batch_id: "m-1", source_slot: 0 });
+  const response = await inboxFetch(path, options);
+  if (url.pathname === "/api/batches/m-1") return reply({ ...await response.json(), messages: sampleMessages });
+  if (url.pathname === "/api/messages") {
+    const data = await response.json();
+    for (const row of data.items) {
+      const info = extra[allRuns.findIndex(run => run.run_id === row.run_id)];
+      if (info) [row.sender, row.preview, row.outcome] = info;
     }
+    return reply(data);
+  }
+  return response;
+};
+"""
+BATCHES_FLOW = MONITOR_FLOW + r"""
+    const rows = () => [...$("batches-list").querySelectorAll(".batch-item")];
+    await until(() => rows().length === 7, "initial rows");
+    expect($("message-new").hidden && $("message-count").textContent === "7", "one count");
+    expect(document.documentElement.scrollWidth <= innerWidth, "list overflow");
+    const initial = location.hash;
+    rows()[0].click();
+    await until(() => first('#message-story a[href="#agent-reports/' + shop + '/90"]') &&
+      $("message-story").textContent.includes("128") && $("message-story").textContent.includes("Không in"), "conclusion");
+    expect(!$("message-tech").open && !$("batch-detail").innerText.includes("READY"), "technical data disclosed");
+    expect($("batch-messages").children.length === 2 && !first("#batch-messages a button"), "inputs");
+    if (innerWidth < 768) {
+      expect(!$("batches-list").getClientRects().length && $("batch-detail").getClientRects().length, "detail step");
+      expect($("choose-batch").getBoundingClientRect().height >= 44, "back target");
+    }
+    first("#message-tech > summary").click();
+    expect($("message-tech").innerText.includes("READY") && first("#batch-rounds .round"), "technical record");
+    expect(!first("#batch-rounds .steps") && first("#batch-rounds .round > .batch-note"), "compact missing steps");
+    expect(document.documentElement.scrollWidth <= innerWidth, "detail overflow");
+    first("#batch-rounds .batch-run-title a").click();
+    await until(() => !$("run-detail").hidden && $("batch-messages").children.length === 2, "standalone thread");
+    expect(rows()[0].ariaCurrent === "true", "source batch retained");
+    history.back();
+    await until(() => $("run-detail").hidden && first("#batch-rounds .round"), "back to batch");
+    $("choose-batch").click();
+    await until(() => location.hash === initial && $("batches-list").getClientRects().length, "list restored");
+    $("batch-search").value = "iPhone";
+    $("batch-search").dispatchEvent(new Event("input"));
+    await until(() => rows().length === 1 && location.hash.includes("q=iPhone"), "server search");
+    const search = location.hash;
+    $("message-result").value = "issue";
+    $("message-result").dispatchEvent(new Event("change"));
+    await until(() => called.some(path => path.includes("result=issue")) && !rows().length, "no matches");
+    history.back();
+    await until(() => rows().length === 1 && location.hash === search && !$("message-result").value, "history");
+    choose("legacy");
+    await until(() => location.hash.includes("project=legacy"), "prior filter");
+    location.hash = "#run-" + (base + 43);
+    await until(() => location.hash.startsWith("#messages/b/0/m-1") && $("batch-messages").children.length === 2, "legacy run to batch");
+    location.hash = "#rounds";
+    await until(() => location.hash.startsWith("#messages?") && rows().length === 7, "rounds alias");
+    location.hash = "#batches/m-1";
+    await until(() => location.hash.startsWith("#messages/b/0/m-1"), "batch alias");
     document.title = "BATCHES_PASS";
   } catch (error) { document.title = "BATCHES_FAIL " + error.message; }
 })();
@@ -1583,6 +1679,180 @@ class AdminStaticTests(unittest.TestCase):
     def read(self, name):
         return (STATIC_DIR / name).read_text(encoding="utf-8")
 
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_start_page_scope_queue_retry_and_title(self):
+        flow = r"""
+const $ = id => document.getElementById(id);
+const rows = () => [...$("overview-tasks").querySelectorAll(".overview-row")];
+function expect(ok, why) { if (!ok) throw Error(why); }
+async function until(check, why) {
+  for(let i=0; i<100; i++) { if(check()) return; await new Promise(r=>setTimeout(r,25)); }
+  throw Error(why + " " + $("overview-status").textContent);
+}
+(async () => {
+  try {
+    await until(()=>rows().length===4, "start");
+    expect(location.hash==="#overview" && !$("overview-dashboard").hidden && $("secrets-dashboard").hidden, "route");
+    expect($("nav-agent-count").textContent==="2" && document.title.startsWith("(2)"), "count " + document.title);
+    expect(!startReads.some(([path,method])=>method!=="GET" || path.includes("/agent-reports") || path.includes("secrets")), "duplicate reads");
+    expect($("overview-dashboard").scrollWidth <= innerWidth, "overflow");
+    expect([...$("overview-summary").children].map(tile=>tile.hash).join()==="#messages,#costs,#secrets/models", "tiles open their page");
+    tasksCount=10; failedParts=["costs","quota"]; $("overview-refresh").click();
+    await until(()=>rows().length===8 && $("overview-more"),"cap");
+    expect(!$("overview-tasks").querySelector(".read-stale"), "only a part that could not be read is dim");
+    expect(rows()[1].querySelector("a").hash.endsWith("/56"),"oldest first");
+    expect($("overview-status").querySelectorAll("button").length===1 && $("overview-summary").querySelectorAll(".read-stale").length===2, "shared retry");
+    expect($("overview-summary").textContent.includes("66.80"),"kept costs");
+    $("overview-more").click(); expect(rows().length===12, "expand");
+    failedParts=[]; $("overview-status").querySelector("button").click();
+    await until(()=>$("overview-status").hidden && !$("overview-summary").querySelector(".read-stale"),"recovered");
+    $("overview-projects").querySelector("a").click();
+    await until(()=>location.hash==="#agent-reports" && !$("agent-dashboard").hidden && $("overview-dashboard").hidden
+      && $("nav-agent-count").hidden && $("project-scope-name").textContent==="Nexora", "go to board");
+    expect(document.title==="Listener Admin","zero count");
+    $("overview-link").click();
+    await until(()=>startReads.some(([path])=>path==="/api/overview?project=legacy") && $("overview-projects").querySelectorAll(".overview-row").length===1,"scope");
+    expect(!rows().some(row=>row.textContent.includes("Microbig")),"foreign ticket");
+    document.title="START_PASS";
+  } catch(e) {document.title="START_FAIL "+e.message;}
+})();
+"""
+        for width, fragment in [(390, ""), (1366, "secrets")]:
+            with self.subTest(width=width):
+                self.assertEqual(self.headless_title(width, ANSWER_HTTP + START_HTTP, flow, fragment), "START_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_overview_login_and_price_link_land_on_the_named_model(self):
+        fixture = ANSWER_HTTP + START_HTTP + r"""
+let signedIn = false;
+const relay = window.fetch;
+window.fetch = async (path, options = {}) => {
+  if (path === "/api/me" && !signedIn) return new Response("{}", {status:401});
+  if (path === "/api/login") { signedIn = true; return new Response(null, {status:204}); }
+  if (path === "/api/prices") return new Response(JSON.stringify({
+    writable:true, table:[], plans:[], totals:[], proposals:[], failed:[], month:"2026-12",
+    missing:{"a":1, "abc/test-model":2}
+  }));
+  if (path === "/api/overview") {
+    const data = await (await relay(path, options)).json();
+    data.prices = {unpriced:{"abc/test-model":startNow-1}, proposals:[]};
+    data.costs.current = {unknown:3, total:null};
+    return new Response(JSON.stringify(data));
+  }
+  return relay(path, options);
+};
+"""
+        flow = r"""
+(async () => {
+  const $ = id => document.getElementById(id);
+  const until = async (fn, msg) => {
+    for (let i=0; i<100; i++) { if (fn()) return; await new Promise(r=>setTimeout(r,30)); }
+    throw Error(msg + " " + location.hash);
+  };
+  try {
+    await until(()=>!$("login-view").hidden, "login");
+    $("password").value="sample";
+    $("login-form").requestSubmit();
+    const action = ()=>$("overview-tasks").querySelector('a[href*="prices-missing"]');
+    await until(()=>action() && !$("overview-dashboard").hidden, "overview");
+    if (location.hash!=="#overview" || $("overview-summary").textContent.includes("$") || $("password").value) throw Error("price or password");
+    action().click();
+    await until(()=>document.activeElement?.dataset?.model==="abc/test-model" && !$("secrets-dashboard").hidden, "price target");
+    if (document.activeElement.closest("#prices-missing")==null || $("price-dialog").open) throw Error("wrong destination");
+    document.title="LINK_PASS";
+  } catch(e) { document.title="LINK_FAIL "+e.message; }
+})();
+"""
+        self.assertEqual(self.headless_title(390, fixture, flow, "costs"), "LINK_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_personal_overview_uses_only_my_actions_and_has_no_owner_controls(self):
+        mock = ANSWER_HTTP + START_HTTP + r"""
+const scopedFetch = window.fetch;
+const personal = {name:"Mai", role:"ROLE", projects:["1498903305"], merge:[], csrf_token:rev};
+window.fetch = async (path, options) => {
+  const reply = data => new Response(JSON.stringify(data));
+  if (path === "/api/me") return reply(personal);
+  if (path === "/api/projects") return reply({projects:startProjects.slice(1), complete:true});
+  if (path === "/api/overview") {
+    const data = await (await scopedFetch(path, options)).json();
+    const own = data.projects[1];
+    if (personal.role==="viewer") own.reports.forEach(row=>{row.actions=[];delete row.answerable;});
+    return reply({projects:[own],missing:[],server_time:data.server_time});
+  }
+  return scopedFetch(path,options);
+};
+"""
+        flow = r"""
+(async () => {
+  const $ = id => document.getElementById(id);
+  for(let i=0; i<100 && $("overview-projects").hidden; i++) await new Promise(r=>setTimeout(r,20));
+  const count = personal.role==="viewer" ? 0 : 2;
+  const links = [...$("overview-tasks").querySelectorAll("a")];
+  const page = $("overview-dashboard");
+  const ok = !page.hidden && $("overview-summary").hidden && !page.querySelector('input, [href^="#secrets"]')
+    && $("overview-projects").querySelectorAll(".overview-row").length===1 && !page.textContent.includes("Nexora")
+    && links.length===count && links.every(a=>a.hash.startsWith("#agent-reports/1498903305/"))
+    && $("nav-agent-count").hidden===!count && document.title===(count ? "(2) Cần bạn · Listener Admin" : "Listener Admin");
+  document.title = ok ? "PERSONAL_PASS" : "PERSONAL_FAIL " + page.textContent;
+})();
+"""
+        for role in ("reviewer", "viewer"):
+            with self.subTest(role=role):
+                self.assertEqual(self.headless_title(390, mock.replace("ROLE", role), flow, "overview"), "PERSONAL_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_costs_partial_refresh_keeps_totals_and_only_dims_incomplete_project(self):
+        mock = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const originalCosts = window.fetch;
+let broken=false;
+window.fetch = async (path, options) => {
+  if (!broken || !path.startsWith("/api/costs?")) return originalCosts(path, options);
+  const data = costsOf(null, "all");
+  data.summary.total_cost_usd=2;
+  data.missing_sources=[{...inShop,stage:"gd1"}];
+  Object.assign(data.by_project[1], {partial:true, missing_stages:["gd1"], cost_usd:0});
+  return new Response(JSON.stringify(data));
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    const amount = ()=>$("costs-kpis").querySelector("strong")?.textContent;
+    const row = ()=>$("costs-project-rows").rows[1];
+    await until(()=>amount() && row(), "initial");
+    const before = amount(), subtotal = row().querySelector("strong").textContent;
+    broken=true;
+    $("costs-refresh").click();
+    await until(()=>$("costs-status").querySelectorAll("button").length===1, "shared retry");
+    expect(amount()===before && row().querySelector("strong").textContent===subtotal, "lost complete data");
+    expect(row().classList.contains("read-stale") && !$("costs-project-rows").rows[0].classList.contains("read-stale"), "wrong scope");
+    broken=false;
+    $("costs-status").querySelector("button").click();
+    await until(()=>!$("costs-dashboard").querySelector(".read-stale"), "recovery");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        self.assertEqual(self.headless_title(390, mock, flow, "costs"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_cost_cards_use_the_actual_columns_and_fit_the_viewport(self):
+        flow = r"""
+(async () => {
+  const $ = id => document.getElementById(id);
+  for(let i=0; i<100 && !$("costs-stage-foot").rows.length; i++) await new Promise(r=>setTimeout(r,20));
+  const total = $("costs-stage-foot").querySelector("td:last-child");
+  const mobile = innerWidth < 600;
+  const correct = total && total.textContent===$("costs-kpis").querySelector("strong").textContent
+    && (getComputedStyle(total).display==="grid")===mobile
+    && (!mobile || [...document.querySelectorAll(".costs-table-wrap")].every(box=>box.scrollWidth<=box.clientWidth+1)
+      && [...document.querySelectorAll(".costs-table td:not([colspan])")].every(cell=>cell.dataset.label && cell.getBoundingClientRect().right<=innerWidth));
+  document.title = correct ? "CARDS_PASS" : "CARDS_FAIL";
+})();
+"""
+        for width in (390, 599, 600):
+            with self.subTest(width=width):
+                self.assertEqual(self.headless_title(width, ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP, flow, "costs"), "CARDS_PASS")
+
     def test_files_exist_in_listener_package(self):
         for name in ("index.html", "app.css", "app.js"):
             with self.subTest(name=name):
@@ -1637,7 +1907,6 @@ class AdminStaticTests(unittest.TestCase):
     def test_code_repro_run_labels_and_listener_step(self):
         script = self.read("app.js")
         self.assertIn('["CODE_REPRO", ["Tái hiện trên mã nguồn", "idle"]]', script)
-        self.assertIn('["CODE_REPRO", "Tái hiện trên code (chỉ đọc)"]', script)
         self.assertIn('step.link === "listener"', script)
         self.assertIn('run.phase === "code_repro"', script)
         self.assertIn("Kết luận Code Repro", script)
@@ -1659,11 +1928,11 @@ class AdminStaticTests(unittest.TestCase):
         for ident, expected in {
             "login-form": "form", "password": "input", "run-inputs": "div",
             "run-steps": "div", "run-proposal": "div", "run-decision": "div",
-            "back-button": "button", "pause-button": "button", "follow-button": "button",
-            "runs-list": "ol", "load-more": "button",
+            "message-tech": "details", "pause-button": "button", "message-new": "button",
+            "message-result": "select", "message-chat": "select", "message-days": "select", "load-more": "button",
             "batch-dashboard": "main", "batches-list": "ol", "batch-messages": "ol",
             "batch-trace": "section", "batch-scope": "select", "batch-rounds": "div",
-            "batch-trace-jump": "button", "choose-batch": "button", "run-view-link": "a",
+            "choose-batch": "button", "batch-view-link": "a",
         }.items():
             with self.subTest(ident=ident):
                 self.assertEqual(ids[ident][0], expected)
@@ -1671,11 +1940,13 @@ class AdminStaticTests(unittest.TestCase):
         self.assertIn(("label", {"for": "password"}), markup.elements)
         self.assertIn(("label", {"for": "batch-scope"}), markup.elements)
         self.assertEqual(ids["batch-trace"][1]["aria-labelledby"], "batch-trace-title")
-        self.assertEqual(ids["run-view-link"][1]["href"], "#runs")
+        self.assertEqual(ids["batch-view-link"][1]["href"], "#messages")
+        self.assertNotIn("run-view-link", ids)
+        self.assertNotIn("open", ids["message-tech"][1])
         self.assertEqual(ids["pause-button"][1]["aria-label"], "Tạm dừng cập nhật trực tiếp")
         for label in (
             "Mật khẩu", "Đầu vào", "Thinking & công cụ", "Đầu ra của trợ lý",
-            "Code quyết định", "Danh sách", "Theo lượt mới nhất", "Tải thêm",
+            "Code quyết định", "Tải thêm",
         ):
             with self.subTest(label=label):
                 self.assertIn(label, markup.text)
@@ -1698,8 +1969,8 @@ class AdminStaticTests(unittest.TestCase):
         self.assertEqual(ids["secret-result"][1]["aria-live"], "polite")
         self.assertEqual(ids["secret-history-table"][0], "table")
 
-    def headless_title(self, viewport, mock, flow, fragment="secrets", height=900, *, frames=False, browser_flags=()):
-        """Run the shipped HTML/CSS/JS in Chromium with a fake fetch and return the title the flow sets."""
+    def headless_title(self, viewport, mock, flow, fragment="secrets/models", height=900, *, frames=False, browser_flags=()):
+        """Run the shipped page in Chromium with fake HTTP and read the isolated flow verdict."""
         executable = Path(os.environ["TG_TRIAGE_TEST_HEADLESS"])
         self.assertTrue(executable.is_file(), "TG_TRIAGE_TEST_HEADLESS must point to an installed executable")
         markup = self.read("index.html").replace(
@@ -1712,6 +1983,11 @@ new MutationObserver(() => {
   if (document.title.startsWith("TICKET_")) console.log("BOARD_RESULT[" + document.title + "]");
 }).observe(document.querySelector("title"), {childList:true});
 """
+        else:
+            # The app now owns the tab title even after a flow ends (ticket polling).
+            # Isolate the fixture's result writes. Assertions still read the live browser title.
+            flow = re.sub(r"document\.title\s*=(?!=)", 'document.getElementById("flow-result").textContent =', flow)
+            markup = markup.replace("</body>", '<output hidden id="flow-result"></output></body>')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fixture = root / "fixture.html"
@@ -1745,7 +2021,7 @@ new MutationObserver(() => {
                         browser.terminate()
             result = subprocess.run([*options, "--virtual-time-budget=22000", "--dump-dom", url],
                                     capture_output=True, encoding="utf-8", errors="replace", timeout=30)
-        title = re.search(r"<title>([^<]*)</title>", result.stdout)
+        title = re.search(r'<output[^>]*id="flow-result"[^>]*>([^<]*)</output>', result.stdout)
         self.assertEqual(result.returncode, 0, result.stderr[-1500:])
         self.assertIsNotNone(title, "Chromium did not produce a document")
         return title[1]
@@ -1770,31 +2046,35 @@ window.fetch = async (path, options) => {
 };
 """
         flow = MONITOR_FLOW + r"""
+    await until(() => first('[data-key="r/812"] button'), "initial list");
+    first('[data-key="r/812"] button').click();
     await until(() => $("run-meta").textContent.includes("Chưa có giá"), "unpriced run");
     expect(!$("run-meta").textContent.includes("$0"), "unknown treated as zero");
-    document.querySelectorAll("#runs-list button")[1].click();
+    first('[data-key="r/' + (base + 41) + '"] button').click();
     await until(() => !$("run-detail").hidden && $("run-meta").textContent.includes("Microbig"), "shop run");
     choose("legacy");
-    expect(location.hash === "#runs" && !document.body.classList.contains("show-detail"), "old address");
+    expect(location.hash === "#messages?project=legacy", "old address");
+    await until(() => first('[data-key="r/812"] button'), "main list");
+    first('[data-key="r/812"] button').click();
     await until(() => !$("run-detail").hidden && $("run-meta").textContent.includes("Nexora"), "main run");
     expect(!$("run-detail").textContent.includes("Microbig") && $("nav-agent-count").hidden, "wrong scope");
-    location.hash = "#run-" + (base + 41);
-    await until(() => location.hash === "#runs" && $("run-detail").hidden, "direct address outside scope");
+    location.hash = "#messages/r/" + (base + 41) + "?project=legacy";
+    await until(() => !$("batch-detail-status").hidden && $("run-detail").hidden, "direct address outside scope");
     location.hash = "#costs";
     await until(() => $("costs-stage-rows").rows.length === 2, "main stage rows");
     expect(first('[data-cost-stage="gd3"]').hidden && $("costs-stages-note").textContent.includes("Nexora không có GĐ3"), "absent stage");
     expect(!$("costs-stage-foot").textContent.includes("3 giai đoạn"), "three-stage total");
     fail = true;
     $("costs-refresh").click();
-    await until(() => $("costs-status").textContent.includes("Dữ liệu cũ"), "same scope");
+    await until(() => $("costs-status").querySelector("button") && $("costs-kpis").classList.contains("read-stale"), "same scope");
     expect(!$("costs-kpis").hidden, "old scope lost");
     first('[data-cost-days="30"]').click();
-    await until(() => $("costs-status").textContent.includes("Không tải được"), "new scope failure");
-    expect($("costs-kpis").hidden && !$("costs-stage-rows").rows.length && !$("costs-status").textContent.includes("Dữ liệu cũ"), "stale amounts");
+    await until(() => $("costs-status").querySelector("button"), "new scope failure");
+    expect($("costs-kpis").hidden && !$("costs-stage-rows").rows.length && !$("costs-status").querySelector("time"), "stale amounts");
     fail = false;
     choose(String(shop));
     await until(() => $("costs-stage-rows").rows.length === 3, "shop stage rows");
-    expect(!$("nav-run-count").textContent && !first('[data-cost-stage="gd3"]').hidden, "old count or stage");
+    expect(!$("message-count").textContent && !first('[data-cost-stage="gd3"]').hidden, "old count or stage");
     if (innerWidth < 768) expect(!document.body.classList.contains("sidebar-open") && document.activeElement === $("sidebar-toggle"), "drawer");
     first('[data-cost-stage="gd3"]').click();
     await until(() => $("costs-stage-rows").rows.length === 1, "GĐ3");
@@ -1816,7 +2096,7 @@ window.fetch = async (path, options) => {
 const original = window.fetch;
 let reads = 0, broken = true, holdRefresh = false, releaseRefresh;
 window.fetch = async (path, options) => {
-  if (holdRefresh && path === "/api/runs/" + (base + 41)) {
+  if (holdRefresh && path.startsWith("/api/runs/" + (base + 41))) {
     holdRefresh = false;
     await new Promise(resolve => { releaseRefresh = resolve; });
   }
@@ -1826,16 +2106,16 @@ window.fetch = async (path, options) => {
       project_id: String(shop), progress: { issue_number: 90, status: "failed", last_detail: "Thất bại" }
     }));
   }
-  if (path.startsWith("/api/runs?") && path.includes("state=hold-errors")) {
-    return new Response(JSON.stringify({runs: allRuns.filter(row => row.has_error && row.project === shop), next_before: null}));
-  }
   return original(path, options);
 };
 """
         flow = MONITOR_FLOW + r"""
-    await until(() => $("runs-list").children.length === 4, "initial runs");
+    await until(() => first(".batch-item"), "initial messages");
     choose(String(shop));
-    await until(() => $("run-title").textContent.includes("#41") && !$("run-detail").hidden, "run #41");
+    await until(() => first('[data-key="r/' + (base + 41) + '"] button'), "shop");
+    first('[data-key="r/' + (base + 41) + '"] button').click();
+    await until(() => !$("run-detail").hidden, "run #41");
+    $("message-tech").querySelector("summary").click();
     const gd2 = () => $("run-gd2").textContent;
     await until(() => gd2().includes("Không tải được tiến trình"), "read error");
     expect(first(".journey-timeline").textContent.includes("Không tải được tiến trình"), "read error in summary");
@@ -1851,30 +2131,28 @@ window.fetch = async (path, options) => {
     broken = false;
     $("pause-button").click();
     await until(() => gd2().includes("GĐ2 gặp lỗi") && first(".journey-timeline").textContent.includes("GĐ2 gặp lỗi"), "summary and panel");
-    first('[data-filter="hold-errors"]').click();
-    await until(() => $("list-status").textContent.includes("Không có lượt"), "error filter");
+    $("message-result").value = "hold-errors";
+    $("message-result").dispatchEvent(new Event("change"));
+    await until(() => !first(".batch-item") && called.some(p => p.includes("result=hold-errors")), "server error filter");
     $("pause-button").click();
-    emit("run.created", oneRun(923, 0, { has_error: true }));
-    emit("run.created", shopRun(91, 0, { has_error: false }));
     const run = shopRun(92, 0, { has_error: true });
+    allRuns.unshift(run, oneRun(923, 0, { has_error: true }), shopRun(91, 0));
     emit("run.created", run);
-    expect($("connection-label").textContent.includes("1 cập nhật"), "pending count outside scope");
+    expect(!first(".batch-item"), "changed while paused");
     $("pause-button").click();
-    expect($("runs-list").children.length === 1 && $("runs-list").textContent.includes("#92"), "server error flag");
+    await until(() => $("message-count").textContent === "1", "server error flag");
     missing = ["Microbig"];
-    emit("sources", { missing, missing_sources: [{...inShop, stage: "gd1"}] });
-    await until(() => $("list-status").textContent.includes("Microbig"), "missing source");
-    emit("run.updated", run);
-    expect($("list-status").textContent.includes("Microbig"), "new event hid missing source");
+    emit("sources", { missing });
+    await until(() => !$("messages-problem").hidden && first("#messages-problem button"), "missing source");
+    expect(first(".batch-item"), "lost stale row");
     missing = [];
-    emit("sources", { missing, missing_sources: [] });
-    await until(() => !$("list-status").textContent.includes("Microbig"), "source recovered");
-    $("pause-button").click();
+    first("#messages-problem button").click();
+    await until(() => $("messages-problem").hidden, "source recovered");
     location.hash = "#batches";
-    await until(() => $("batches-list").querySelectorAll(".batch-item").length === 2, "first read while switching screens");
+    await until(() => $("message-count").textContent === "6", "first read while switching screens");
     $("batch-search").value = "iPhone";
     $("batch-search").dispatchEvent(new Event("input"));
-    expect($("nav-batch-count").textContent === "1", "batch count follows search");
+    await until(() => $("message-count").textContent === "1", "batch count follows search");
     document.title = "FLOW_PASS";
   } catch (error) { document.title = "FLOW_FAIL " + error.message; }
 })();
@@ -1894,12 +2172,12 @@ window.fetch = async (path, options) => {
 };
 """
         flow = MONITOR_FLOW + r"""
-    await until(() => $("runs-list").childElementCount === 4, "old server");
+    await until(() => document.querySelectorAll(".batch-item").length === 7, "old server");
     $("project-switcher-btn").click();
     await until(() => $("project-switcher-list").textContent.includes("Tải lại"), "retry after catalogue failure");
     expect(!first('[data-project-id^="chat:"]'), "chat offered as a project");
     first('[data-project-id="legacy"]').click();
-    await until(() => $("runs-list").childElementCount === 2, "fallback by project");
+    await until(() => document.querySelectorAll(".batch-item").length === 3, "fallback by project");
     expect(!called.some(path => path.includes("chat=")), "sent chat for a project");
     document.title = "FLOW_PASS";
   } catch (error) { document.title = "FLOW_FAIL " + error.message; }
@@ -1926,8 +2204,8 @@ const reloaded = performance.getEntriesByType("navigation")[0]?.type === "reload
       return;
     }
     expect(location.hash === "#costs" && !location.search.includes("project"), "address");
-    expect($("project-switcher-label").textContent === "Microbig" && document.title.includes("Chi phí") &&
-      document.title.includes("Microbig"), "project name and page title");
+    expect($("project-switcher-label").textContent === "Microbig" && $("topbar-title").textContent === $("costs-view-link").textContent.trim() &&
+      document.title === ($("nav-agent-count").hidden ? "Listener Admin" : "(" + $("nav-agent-count").textContent + ") Cần bạn · Listener Admin"), "project, breadcrumb and tab count");
     expect(first('[data-cost-stage="gd2"]').getAttribute("aria-pressed") === "true" &&
       first('[data-cost-days="30"]').getAttribute("aria-pressed") === "true", "restored controls");
     const query = new URL(called.find(path => path.startsWith("/api/costs?")), "http://admin.test").searchParams;
@@ -1965,13 +2243,17 @@ window.fetch = async (path, options) => {
       expect(links.length === 2 && links[0].hash === "#agent-reports/" + project.project_id + "/90"
         && links[1].href === issueIn(project) && links[1].textContent === "GitHub", "ticket links " + links.map(a => a.href));
     };
-    await until(() => first("#batch-messages .ticket-links"), "batch links");
-    checkLinks($("batch-messages"), catalogue[1]);
+    await until(() => first('[data-key="b/0/m-1"] button'), "shop batch");
+    first('[data-key="b/0/m-1"] button').click();
+    await until(() => first("#message-story .ticket-links"), "batch links");
+    checkLinks($("message-story"), catalogue[1]);
     expect(!first("#batch-messages button a"), "ticket link inside button");
     choose("legacy");
-    await until(() => first('#batch-messages a[href="#agent-reports/legacy/90"]'), "main batch");
-    checkLinks($("batch-messages"), catalogue[0]);
-    location.hash = "#run-812";
+    await until(() => first('[data-key="b/0/n-1"] button'), "main batch");
+    first('[data-key="b/0/n-1"] button').click();
+    await until(() => first('#message-story a[href="#agent-reports/legacy/90"]'), "main batch");
+    checkLinks($("message-story"), catalogue[0]);
+    location.hash = "#messages/r/812?project=legacy";
     await until(() => first("#run-decision .ticket-links a"), "decision");
     checkLinks($("run-decision"), catalogue[0]);
     expect($("run-decision").textContent.includes("Sẵn sàng tạo ticket"), "decision vocabulary");
@@ -2035,8 +2317,12 @@ window.fetch = async (path, options) => {
     const partly = $("costs-project-rows").rows[0];
     expect(partly.cells[2].textContent.includes("Tạm tính") && partly.cells[5].textContent.includes("Tạm tính"), partly.textContent);
     location.hash = "#batches";
+    await until(() => first('[data-key="b/0/m-1"] button'), "shop batch list");
+    first('[data-key="b/0/m-1"] button').click();
     await until(() => $("batch-kpis").textContent.includes("GĐ3"), "shop batch");
     choose("legacy");
+    await until(() => first('[data-key="b/0/n-1"] button'), "main batch list");
+    first('[data-key="b/0/n-1"] button').click();
     await until(() => $("batch-kpis").textContent.includes("GĐ2") && !$("batch-content").hidden, "main batch");
     expect(!$("batch-kpis").textContent.includes("GĐ3"), "unsupported related stage");
     document.title = "FLOW_PASS";
@@ -2508,9 +2794,9 @@ bad.add("/api/agent-reports");
     await until(() => notice.textContent.includes("trạng thái GĐ3"), "delivery outage");
     expect(card("1498903305-68") && !card("1498903305-68").closest("[data-drag]"), "stale action disabled");
     bad.clear(); bad.add(path47); card("legacy-47").click();
-    await until(() => find('#agent-body [data-tone="danger"]'), "read failure");
+    await until(() => find('#delivery-notice [data-tone="danger"]'), "read failure");
     expect(!find(".delivery-toast") && location.hash === "#agent-reports/legacy/47", "single error with address");
-    bad.clear(); $("agent-body").querySelector("button").click();
+    bad.clear(); $("delivery-notice").querySelector("button").click();
     await until(() => $("agent-body").textContent.includes(mainRows[0].title), "retry");
     go("legacy/2");
     await until(() => $("agent-body").textContent.includes("Chưa có tiến trình"), "empty");
@@ -3038,7 +3324,7 @@ slow = true;
         mock = PROVIDER_HTTP + "const runFetch = window.fetch;" + TICKET_HTTP + r"""
 Object.assign(detail.run, { project_id: "legacy", project_name: "Nexora", ticket_url: activeProgress.ticket_url, gd2_progress: activeProgress });
 const withTicket = window.fetch;
-window.fetch = async (path, options) => path.startsWith("/api/runs") ? runFetch(path, options) : withTicket(path, options);
+window.fetch = async (path, options) => (path.startsWith("/api/runs") || path.startsWith("/api/messages")) ? runFetch(path, options) : withTicket(path, options);
 """
         flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
     await until(() => find('#run-gd2 .gd2-stepper[data-steps="4"]'), "same stepper");
@@ -3052,12 +3338,67 @@ window.fetch = async (path, options) => path.startsWith("/api/runs") ? runFetch(
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, mock, flow, "run-9"), "TICKET_PASS")
 
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_message_pages_keep_200_rows_and_reader_through_refresh_and_failure(self):
+        fixture = MESSAGE_HTTP + r"""
+const fetchPage = window.fetch;
+let newer = false, offline = false;
+const dataset = Array.from({length: 200}, (_, i) => ({ ...allBatches[0], batch_id: String(200-i),
+  started_at: now - 60 * (i + 1), preview: "Nội dung " + (200-i), outcome: i === 99 ? "FUTURE" : "skip" }));
+window.fetch = async (path, options) => {
+  const url = new URL(path, "http://admin.test");
+  const reply = data => new Response(JSON.stringify(data));
+  if (url.pathname === "/api/messages") {
+    if (offline) return new Response("", {status:503});
+    const from = Number(url.searchParams.get("before") || 0);
+    const page = dataset.slice(from, from+50);
+    if (newer && !from) page.unshift({...page[0], batch_id:"201", preview:"Mới"});
+    return reply({items:page.slice(0,50), next_before:from < 150 ? String(from+50) : null});
+  }
+  if (url.pathname.startsWith("/api/batches/")) {
+    const id = url.pathname.split("/").at(-1);
+    return reply({batch:dataset.find(row => row.batch_id === id),messages:[{message_id:1,text:"Nội dung " + id,run_ids:[]}]});
+  }
+  return fetchPage(path, options);
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    const rows = () => document.querySelectorAll("#batches-list .batch-item");
+    await until(() => rows().length === 50, "first page");
+    for (const n of [100, 150, 200]) {
+      $("load-more").click();
+      await until(() => rows().length === n, "page " + n);
+    }
+    expect($("load-more").hidden && rows()[99].textContent.includes("FUTURE"), "unknown outcome");
+    const row = rows()[130];
+    row.scrollIntoView({block:"center"});
+    row.click();
+    await until(() => $("batch-messages").textContent.includes("Nội dung 70"), "selected");
+    const top = row.getBoundingClientRect().top;
+    newer = true;
+    emit("run.created", {});
+    await until(() => !$("message-new").hidden, "pending row");
+    expect(row === rows()[130] && row.ariaCurrent === "true" && row.getBoundingClientRect().top === top, "reader moved");
+    offline = true;
+    $("message-new").click();
+    await until(() => !$("messages-problem").hidden, "failure");
+    expect(rows().length === 200 && row.ariaCurrent === "true" && $("batch-messages").textContent.includes("Nội dung 70"), "stale data");
+    offline = false;
+    first("#messages-problem button").click();
+    await until(() => $("messages-problem").hidden && rows().length === 201, "recover");
+    expect(row === rows()[131] && row.ariaCurrent === "true" && $("message-new").hidden, "selection after merge");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        self.assertEqual(self.headless_title(1366, fixture, flow, "messages"), "FLOW_PASS")
+
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
     def test_the_batch_list_says_what_came_of_each_batch_in_browser(self):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP, BATCHES_FLOW, "batches"), "BATCHES_PASS")
+                self.assertEqual(self.headless_title(viewport, MESSAGE_HTTP, BATCHES_FLOW, "batches"), "BATCHES_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -3125,8 +3466,8 @@ const beforeOutage = window.fetch;
 const moved = { ...allBatches[0], source_project_id: "legacy" };
 let offline = null;
 window.fetch = async (path, options) => {
-  if (path !== "/api/batches") return beforeOutage(path, options);
-  return new Response(JSON.stringify({ batches: offline === inMain ? [] : [moved],
+  if (!path.startsWith("/api/messages?")) return beforeOutage(path, options);
+  return new Response(JSON.stringify({ items: offline === inMain ? [] : [moved],
     missing_sources: offline ? [{ ...offline, stage: "gd1", history_for: offline === inMain ? [String(shop)] : [] }] : [] }));
 };
 """
@@ -3135,9 +3476,10 @@ window.fetch = async (path, options) => {
     await until(() => list.textContent.includes(moved.preview), "initial batch");
     choose(String(shop));
     const poll = () => { $("pause-button").click(); $("pause-button").click(); };
+    await until(() => list.textContent.includes(moved.preview), "scoped list");
     offline = inMain; poll();
     await until(() => list.textContent.includes("Dữ liệu cũ"), "retained transferred batch");
-    expect($("batches-status").textContent.includes("Nexora"), "source hidden by project filter");
+    expect($("messages-problem").textContent.includes("Nexora"), "source hidden by project filter");
     offline = inShop; moved.preview = "Bản mới của nhóm đã chuyển"; poll();
     await until(() => list.textContent.includes(moved.preview), "fresh main row wins");
     expect(!list.textContent.includes("Dữ liệu cũ"), "wrong database marked stale");
@@ -3162,14 +3504,14 @@ allBatches.splice(1);
     await until(() => $("batches-list").textContent.includes(next.preview), "new list");
     expect($("pause-button").ariaPressed === "false", "batch pause leaked");
     location.hash = "#runs";
-    await until(() => $("runs-list").children.length === 2, "shop runs");
+    await until(() => document.querySelectorAll('[data-key^="r/"] button').length === 2, "shop runs");
     $("pause-button").click();
     emit("run.created", shopRun(99, 0));
     choose(String(shop));
-    expect($("pause-button").ariaPressed === "true" && $("connection-label").textContent.includes("1 cập nhật"),
+    expect($("pause-button").ariaPressed === "true" && $("message-new").hidden,
       "selecting the same project lost the pause or pending changes");
     choose("legacy");
-    await until(() => $("runs-list").textContent.includes("#812"), "main runs");
+    await until(() => first('[data-key="r/812"] button'), "main runs");
     expect($("pause-button").ariaPressed === "false", "run pause leaked");
     document.title = "FLOW_PASS";
   } catch (error) { document.title = "FLOW_FAIL " + error.message; }
@@ -3334,11 +3676,12 @@ configured = false;
         mock = PROVIDER_HTTP + "const runFetch = window.fetch;" + TICKET_HTTP + r"""
 Object.assign(detail.run, { ...mainProject, ticket_url: activeProgress.ticket_url, gd2_progress: activeProgress });
 const withTicket = window.fetch;
-window.fetch = async (path, options) => path.startsWith("/api/runs") ? runFetch(path, options) : withTicket(path, options);
+window.fetch = async (path, options) => (path.startsWith("/api/runs") || path.startsWith("/api/messages")) ? runFetch(path, options) : withTicket(path, options);
 """
         flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
     const round = () => find('#run-gd2 details[data-key$="gd2-round-1"]');
     await until(() => round(), "first round");
+    $("message-tech").querySelector("summary").click();
     round().open = true; round().querySelector("summary").focus();
     activeProgress.last_detail = "Đã có bước mới";
     await until(() => $("run-gd2").textContent.includes("Đã có bước mới"), "live update");
@@ -3441,7 +3784,7 @@ window.fetch = async (path, options) => {
     expect(location.hash === "#secrets/projects", "opened all projects on failure");
     ready = true;
     $("project-status").querySelector("button").click();
-    await until(() => location.hash === "#batches", "monitor");
+    await until(() => location.hash.startsWith("#messages?project="), "monitor");
     expect($("project-switcher-btn").textContent.includes("Dự án mới"), "wrong project");
 """, "secrets/projects", widths=(1440,))
 
@@ -3542,9 +3885,9 @@ window.fetch = async (path, options = {}) => {
     await until(() => row("7")?.textContent.includes("Dịch vụ chưa cấu hình"), "unconfigured service");
     expect(!$("stage-7-gd3") && !$("stage-legacy-gd3"), "no imaginary switches");
     stageMode = "error"; $("secrets-refresh-btn").click();
-    await until(() => $("stages-status").querySelector("button"), "read failed");
-    expect($("stages-status").getAttribute("role") === "alert" && row("7").textContent.includes("Chưa đọc được"), "explicit error");
-    stageMode = "ok"; $("stages-status").querySelector("button").click();
+    await until(() => $("secrets-updated").querySelector('[data-source="stages"][data-tone="danger"]'), "read failed");
+    expect($("secrets-updated").querySelectorAll("button").length === 1 && row("7").querySelector(".project-stages.read-stale"), "shared error");
+    stageMode = "ok"; $("secrets-updated").querySelector("button").click();
     await until(() => $("stage-7-gd3") && reads >= 4, "retry");
     expect(!stagePosts.length && $("stages-status").hidden, "retry only reads");
     for (const [state, text] of [["stopped", "Cần kiểm tra"], ["unknown", "Chưa rõ trạng thái chạy"]]) {
@@ -3667,7 +4010,7 @@ window.fetch = async (path, options) => {
     const link = $("secret-card-codex-auth")?.querySelector('a[href="#secrets/accounts"]');
     expect(link && link.textContent.includes("AI & Provider"), "single account link");
     pick(main, "gpt-catalog"); shut(main); $("secrets-refresh-btn").click();
-    await until(() => $("secrets-status").getAttribute("role") === "alert", "failed key read");
+    await until(() => $("secrets-updated").querySelector('[data-source="keys"][data-tone="danger"]'), "failed key read");
     expect($("models-save").disabled && $(main).disabled && !$("mb-check").disabled, "independent service");
     expect(shown(main).includes("gpt-catalog") && bar().includes("chưa lưu"), "preserve choice");
     $("secrets-refresh-btn").click();
@@ -3716,14 +4059,14 @@ window.fetch = async (path, options) => {
                  for name in ("element", "appendInlineMarkdown", "richText", "richLines", "resultSummary")]
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, "\n".join(parts) + RESULT_FLOW), "RESULT_PASS")
+                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, "\n".join(parts) + RESULT_FLOW, "secrets/keys"), "RESULT_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
     def test_x3_secret_panel_real_dom_events_and_breakpoints(self):
         for viewport in (390, 900):
             with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, UI_FLOW), "SECRET_UI_PASS")
+                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, UI_FLOW, "secrets/keys"), "SECRET_UI_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -3731,7 +4074,7 @@ window.fetch = async (path, options) => {
         for viewport in (390, 1200):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, CODEX_HTTP + CODEX_MODEL_HTTP,
-                                                     CODEX_FLOW + CODEX_MODEL_FLOW.replace("PICKER", PICKER)), "CODEX_UI_PASS")
+                                                     CODEX_FLOW + CODEX_MODEL_FLOW.replace("PICKER", PICKER), "secrets/keys"), "CODEX_UI_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -3822,7 +4165,7 @@ window.fetch = async (path, options) => {
     def test_v2_theme_resource_tabs_and_responsive_shell_in_browser(self):
         for viewport in (390, 780, 1200):
             with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, V2_SHELL_FLOW, "secrets"), "V2_SHELL_PASS")
+                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, V2_SHELL_FLOW, "secrets/keys"), "V2_SHELL_PASS")
 
 
 # Real shipped JS/CSS run in Chromium with local HTTP and clipboard fixtures.
@@ -4637,7 +4980,7 @@ PICKER
   async function refresh() {
     byId("batch-view-link").click();
     await until(() => byId("secrets-dashboard").hidden, "left Secrets view");
-    byId("secrets-view-link").click();
+    byId("res-models-link").click();
     await until(() => !byId("secrets-dashboard").hidden, "returned to Secrets view");
     await wait(60);
   }
@@ -4781,7 +5124,7 @@ window.EventSource = FakeSource;
 window.fetch = async path => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
   if (path === "/api/me") return reply(200, {});
-  if (path.startsWith("/api/runs?")) return reply(200, { runs: [summary(8, "assistant_decide", "READY"),
+  if (path.startsWith("/api/messages?")) return reply(200, { items: [summary(8, "assistant_decide", "READY"),
     summary(7, "code_repro", "CODE_REPRO")], next_before: null });
   if (path === "/api/runs/7") return reply(200, repro);
   if (path === "/api/runs/8") return reply(200, other);
@@ -4805,6 +5148,7 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
 (async () => {
   const viewport = Number(new URLSearchParams(location.search).get("viewport"));
   await until(() => steps().length === 5, "steps not rendered: " + steps().length);
+  document.querySelector("#message-tech > summary").click();
   const [seed, seedTool, ask, bad, last] = steps();
   must(seed.classList.contains("think") && text(seed.querySelector(".kind")) === "Listener", "step 0 not labelled Listener");
   must(text(seed).split("Bước 1").length === 2 && text(seed).includes("0,8 s"), "listener metadata");
@@ -4832,9 +5176,9 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
   must(bad.querySelector("pre").textContent.includes('"path": "src/pages"'), "tool args missing");
   must(text(last.querySelector(".lbl")) === "Lần gọi 2", "last model label");
 
-  must(text(document.querySelector("#run-badge .badge")) === "Tái hiện trên mã nguồn"
-    && document.querySelector("#run-badge .badge").dataset.tone === "idle", "badge");
-  must(text(document.querySelector("#run-decision")).includes("Tái hiện trên code (chỉ đọc)"), "action label");
+  must(text(document.querySelector("#run-decision .badge")) === "Tái hiện trên mã nguồn"
+    && document.querySelector("#run-decision .badge").dataset.tone === "idle", "badge");
+  must(text(document.querySelector("#run-decision")).includes("chỉ đọc"), "missing read-only qualification");
   const heading = document.querySelector("#run-decision").closest("article").querySelector("h3");
   must(text(heading) === "4Kết luận Code Repro", "decision heading: " + text(heading));
   const proposal = text(document.querySelector("#run-proposal"));
@@ -4843,7 +5187,7 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
   must(document.documentElement.scrollWidth <= viewport, "horizontal overflow at " + viewport);
 
   location.hash = "#run-8";
-  await until(() => text(document.querySelector("#run-title")).includes("8") && steps().length === 1, "legacy run not shown");
+  await until(() => text(document.querySelector("#batch-trace-title")).includes("8") && steps().length === 1, "legacy run not shown");
   const legacy = document.querySelector("#run-decision").closest("article").querySelector("h3");
   must(text(legacy) === "4Code quyết định", "other phases lost their heading: " + text(legacy));
   must(text(steps()[0].querySelector(".kind")) === "Thinking", "non-listener step relabelled");
@@ -4886,7 +5230,7 @@ window.EventSource = FakeSource;
 window.fetch = async path => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
   if (path === "/api/me") return reply(200, {});
-  if (path.startsWith("/api/runs?")) return reply(200, { runs: [summary], next_before: null });
+  if (path.startsWith("/api/messages?")) return reply(200, { items: [summary], next_before: null });
   if (path === "/api/runs/9") return reply(200, detail);
   return reply(503, { error: "unavailable" });
 };
@@ -4951,7 +5295,8 @@ async function until(expect, why) {
   toggle.click();
   must(document.documentElement.dataset.theme === "light", "theme toggle did not switch back to light");
   // The bot's state is short in the sidebar; the process number is in the hint and on the page of the keys.
-  must(/^Bot (đang|chưa)/.test(byId("sidebar-bot-state").textContent) && !byId("sidebar-bot-state").textContent.includes("PID"),
+  must(byId("sidebar-bot-state").dataset.state === byId("secret-bot-state").dataset.state
+    && byId("sidebar-bot-state").textContent.trim() && !byId("sidebar-bot-state").textContent.includes("PID"),
     "sidebar bot state: " + byId("sidebar-bot-state").textContent);
 
   // Resource sub-view routing (#secrets/keys, #secrets/history, #secrets/models, #secrets)
@@ -4959,7 +5304,7 @@ async function until(expect, why) {
     ["res-keys-link", "keys"],
     ["res-history-link", "history"],
     ["res-models-link", "models"],
-    ["secrets-view-link", "all"]
+    ["res-projects-link", "projects"]
   ]) {
     byId(linkId).click();
     await until(() => byId("secrets-dashboard").dataset.resourceTab === expectedTab, "tab not switched to " + expectedTab);

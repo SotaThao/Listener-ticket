@@ -634,13 +634,15 @@ reportFor(72).files=file("patch",day);
         states[micro].alerts = []; states[micro].policy.ops_alert = false; refresh();
         await until(()=>text(micro).includes("Không có cảnh báo."),"empty");
         expect(!text(micro).includes("nhóm Ops"), "no Ops note");
-        for (const [mode, message] of [["failed","Chưa đọc được"],["old","đã cũ"],["missing","Chưa đọc được"],["ok","Không có cảnh báo."]]) {
-          readMode = mode; const before = panel(micro); refresh();
-          await until(()=>before !== panel(micro) && text(micro).includes(message),"delivery "+mode);
-          expect((mode === "ok") === text(micro).includes("Không có cảnh báo.") && text("legacy").includes("Lưu bộ lọc"),"read boundaries");
+        const last = text(micro);
+        for (const mode of ["failed","old","missing","ok"]) {
+          readMode = mode; const before = row(micro); refresh();
+          await until(()=>before !== row(micro) && panel(micro)?.classList.contains("read-stale") === (mode !== "ok"),"delivery "+mode);
+          expect(text(micro) === last && text("legacy").includes("Lưu bộ lọc") && !panel("legacy").classList.contains("read-stale"),"read boundaries");
+          if (mode !== "ok") expect($("secrets-updated").querySelectorAll("button").length===1, "one retry");
         }
         states[micro].alerts = null; refresh();
-        await until(()=>text(micro).includes("Chưa đọc được cảnh báo."),"invalid alerts");
+        await until(()=>panel(micro)?.hasAttribute("data-alerts-missing") && text(micro)===last,"invalid alerts");
         states[micro].alerts = [{ticket:103,kind:"slow_run"}]; refresh();
         await until(()=>panel(micro)?.querySelector("a")?.hash === "#agent-reports/"+micro+"/103","link outside the list");
         ""","secrets/projects")

@@ -58,8 +58,8 @@ class AdminProjectTests(service.AdminServiceTests):
         return json.loads(body)
 
     def runs(self, query=""):
-        page = self.read("/api/runs?" + query)
-        return [(run.get("project_name"), run["run_id"]) for run in page["runs"]], page
+        page = self.read("/api/messages?" + query)
+        return [(run.get("project_name"), run["run_id"]) for run in page["items"] if "run_id" in run], page
 
     def usage(self, path, **values):
         line = dict(ts=self.now - 5, provider="codex", model="gpt-6.3-astra", model_calls=1, tokens_in=1000,
@@ -100,14 +100,30 @@ class AdminProjectTests(service.AdminServiceTests):
         self.assertEqual(self.runs(f"project={PROJECT}")[0], [row for row in expected if row[0] == "Shop"])
         self.assertEqual(self.runs("project=legacy")[0], [row for row in expected if row[0] == "Nexora"])
         self.assertEqual(self.runs("project=2")[0], [])
-        self.read("/api/runs?project=77", 400)
-        self.read("/api/runs?before=1:2:3", 400)
+        self.read("/api/messages?project=77", 400)
+        self.read("/api/messages?before=1:2:3", 400)
 
     def test_runs_from_before_a_group_was_handed_over_belong_to_the_project(self):
         old = self.add_run(chat_id=GROUP, created_at=self.now - 9)
         self.assertEqual(self.runs()[0], [("Shop", old)])
         self.assertEqual(self.runs(f"project={PROJECT}")[0], [("Shop", old)])
         self.assertEqual(self.runs("project=legacy")[0], [])
+
+    def test_message_detail_and_group_choices_obey_project_even_with_identical_batch_ids(self):
+        for db, chat in [(self.db, service.CHAT), (self.other, GROUP)]:
+            init_store(db, recover_pending=False)
+            db.execute("INSERT INTO collection_batches VALUES ('same',?,NULL,?,'finished')", (chat, self.now))
+        before = self.add_run(chat_id=GROUP)
+        for path in ("runs", "rounds"):
+            self.read(f"/api/{path}/{before}?project=legacy", 404)
+            self.assertEqual(self.read(f"/api/{path}/{before}?project={PROJECT}")["run"]["project"], PROJECT)
+        self.read(f"/api/batches/same?slot={SLOT}&project=legacy", 404)
+        self.assertEqual(self.read(f"/api/batches/same?slot={SLOT}&project={PROJECT}")["batch"]["chat_id"], GROUP)
+        self.assertEqual(self.read("/api/batches/same?slot=0&project=legacy")["batch"]["chat_id"], service.CHAT)
+        page = self.read(f"/api/messages?project={PROJECT}&groups=1")
+        self.assertEqual([group["chat_id"] for group in page["groups"]], [GROUP])
+        self.assertEqual({row["project_id"] for row in page["items"]}, {str(PROJECT)})
+        self.assertEqual({row["source_slot"] for row in page["items"]}, {0, SLOT})
 
     def test_transferred_runs_need_the_owning_repository_before_using_a_ticket_number(self):
         bare, wrong, qualified, from_message = [
@@ -268,9 +284,17 @@ class AdminProjectTests(service.AdminServiceTests):
         self.assertEqual(original, dict(chat_id=1, message_id=11, has_image=True, text="Yêu cầu <script>",
                                         received_at="2026-12-23T08:00:00Z",
                                         images=[dict(label="Ảnh đầu", url=image)]))
+        init_store(self.db, recover_pending=False)
+        self.db.execute("INSERT INTO collection_batches VALUES ('images',1,'QA',?,'finished')", (self.now,))
+        self.db.execute("INSERT INTO collection_batch_messages VALUES ('images',11,0)")
+        run = self.add_run(chat_id=1, message_ids="[11]")
+        for endpoint, key in (("/api/batches/images", "messages"), (f"/api/runs/{run}", "inputs")):
+            self.assertEqual(self.read(endpoint)[key][0]["images"], original["images"])
         for changed in (dict(source_ids=[10]), dict(issue_number=13), dict(repo="other/project")):
             self.db.execute("UPDATE followup_roots SET context_state=?", (json.dumps(dict(managed_snapshot=snapshot | changed)),))
             self.assertEqual(self.read(path)["original"]["images"], [])
+            self.assertEqual(self.read("/api/batches/images")["messages"][0]["images"], [])
+            self.assertEqual(self.read(f"/api/runs/{run}")["inputs"][0]["images"], [])
         self.assertNotIn("original", self.read("/api/gd2/progress?board=1")["items"][0])
 
     def test_board_checks_the_repository_for_the_title_and_counts_before_limiting(self):
@@ -303,9 +327,9 @@ class AdminProjectTests(service.AdminServiceTests):
         self.other.execute("INSERT INTO messages VALUES (?,1,'2025-01-01T01:00:00+01:00','An','Lỗi','issue',?,'Shop')",
                            (GROUP, f"https://github.com/{REPO}/issues/12"))
         self.other.execute("INSERT INTO collection_batches VALUES ('open',?,'shop',?,'collecting')", (GROUP, self.now - 90))
-        rows = self.read("/api/batches")["batches"]
+        rows = self.read("/api/messages")["items"]
         self.assertEqual([(row["batch_id"], row.get("project")) for row in rows],
-                         [("open", PROJECT), ("main", None), ("shop", PROJECT)])
+                         [("main", None), ("shop", PROJECT), ("open", PROJECT)])
         for state in ("failed", "done"):
             self.usage(self.agents / "gd2-usage.jsonl", ticket_ref=REPO + "#12", state=state)
             self.usage(self.agents / "gd3-usage.jsonl", ticket_ref=REPO + "#12", phase="gd3_fix", state=state)
@@ -333,7 +357,7 @@ class AdminProjectTests(service.AdminServiceTests):
         self.usage(self.nexora_usage, ticket_ref="own/Nexora#12", tokens_in=5000)
         detail = self.read("/api/batches/moved")
         self.assertNotIn("issue_url", detail["messages"][0])
-        self.assertEqual(self.read("/api/batches")["batches"][0]["tickets"], [])
+        self.assertEqual(self.read("/api/messages")["items"][0]["tickets"], [])
         cost = detail["cost_summary"]
         self.assertEqual(cost["gd2_tickets"], [])
         self.assertIsNone(cost["total_cost_usd"])
@@ -346,6 +370,42 @@ class AdminProjectTests(service.AdminServiceTests):
         self.assertIsNone(detail["cost_summary"]["gd3_cost_usd"])
         self.assertEqual(detail["cost_summary"]["missing_sources"], [
             dict(project_id=str(PROJECT), project_name="Shop", stage="gd3")])
+
+    def test_overview_stopped_services_ignore_paused_and_foreign_workers(self):
+        from tg_triage import project_ipc
+        self.enterContext(patch.object(project_ipc, "socket_path")).return_value.is_socket.return_value = True
+        status = self.enterContext(patch.object(project_ipc, "request", return_value={"projects": [
+            dict(id=PROJECT, mode="live", running=False), dict(id=2, mode="paused", running=False),
+            dict(id=9, mode="live", running=False)]}))
+        self.assertEqual(self.read("/api/overview")["stopped"], [str(PROJECT)])
+        status.assert_called_once_with(self.db_path, "list", {})
+        self.assertEqual(self.read("/api/overview?project=2")["stopped"], [])
+        status.side_effect = OSError()
+        data = self.read("/api/overview")
+        self.assertIsNone(data["stopped"])
+        self.assertIn("stopped", data["missing"])
+        self.assertEqual(len(data["projects"]), 3)
+
+    def test_overview_follows_transferred_groups_and_counts_only_selected_usage(self):
+        self.enterContext(patch.object(admin.price_admin, "available", return_value=(admin.price_settings.Settings(), True)))
+        tokens = dict(provider="codex", model="gpt-6.3-astra", tokens_in=1000, tokens_out=100, model_calls=1)
+        self.add_run(**tokens)
+        self.add_run(chat_id=GROUP, **tokens)
+        self.run_in(self.other, chat_id=GROUP, **tokens)
+        self.db.execute("INSERT INTO messages VALUES (?,1,'2025-01-03T00:00:00Z','x','private','created',NULL,'test')", (GROUP,))
+        self.usage(self.nexora_usage)
+        self.usage(self.agents / "gd2-usage.jsonl")
+        self.usage(self.agents / "gd3-usage.jsonl")
+        for scope, turns, last in (("legacy", 2, 1735689600), (str(PROJECT), 4, 1735862400), ("all", 6, 1735862400)):
+            data = self.read("/api/overview?project=" + scope)
+            self.assertEqual(data["last_message"], last)
+            self.assertNotIn("private", str(data))
+            self.assertEqual(data["costs"]["current"]["turns"], turns)
+            self.assertAlmostEqual(data["costs"]["current"]["total"], turns * .012)
+            self.assertEqual(len(data["projects"]), 3 if scope == "all" else 1)
+        self.nexora_usage.write_text("invalid")
+        self.assertIsNone(self.read("/api/overview")["costs"])
+        self.assertEqual(self.read(f"/api/overview?project={PROJECT}")["costs"]["current"]["turns"], 4)
 
     def test_costs_of_three_stages_and_every_project(self):
         tokens = dict(provider="codex", model="gpt-6.3-astra", tokens_in=1000, tokens_out=100, model_calls=1)
@@ -398,7 +458,7 @@ class AdminProjectTests(service.AdminServiceTests):
 
     def test_held_and_error_flags_are_the_same_on_a_page_and_in_the_stream(self):
         run = self.add_run(final_state="READY", error_class=None)
-        self.assertFalse(self.runs()[1]["runs"][0]["has_error"])
+        self.assertFalse(self.runs()[1]["items"][0]["has_error"])
         _, stream = self.request("/api/stream", cookie=self.login_cookie, stream=True)
         self.assertEqual(self.sse(stream)[0], "hello")
         self.db.execute("UPDATE classification_runs SET error='private text' WHERE run_id=?", (run,))
@@ -407,7 +467,7 @@ class AdminProjectTests(service.AdminServiceTests):
         self.assertTrue(payload["has_error"])
         self.assertNotIn("private text", json.dumps(payload))
         self.assertEqual(payload["project_id"], "legacy")
-        self.assertTrue(self.runs("state=hold-errors")[1]["runs"][0]["has_error"])
+        self.assertTrue(self.runs("state=hold-errors")[1]["items"][0]["has_error"])
 
     def test_the_stream_reports_a_missing_source_and_its_recovery(self):
         _, stream = self.request("/api/stream", cookie=self.login_cookie, stream=True)
@@ -436,7 +496,7 @@ class AdminProjectTests(service.AdminServiceTests):
             self.assertTrue(next(row for row in rows if row["project"] == PROJECT)["partial"])
         finally:
             self.db.execute("ROLLBACK")
-        runs = self.read(f"/api/runs?project={PROJECT}")["runs"]
+        runs = self.read(f"/api/messages?project={PROJECT}")["items"]
         self.assertEqual({row.get("source_project_id", row["project_id"]) for row in runs}, {"legacy", str(PROJECT)})
 
     def test_a_busy_main_database_does_not_hide_the_other_project(self):
@@ -449,7 +509,7 @@ class AdminProjectTests(service.AdminServiceTests):
             runs, page = self.runs()
             self.assertEqual(runs, [("Shop", SLOT * admin.RUN_BASE + 1)])
             self.assertEqual(page["missing"], ["Nexora"])
-            self.assertEqual(self.read("/api/batches")["missing"], ["Nexora"])
+            self.assertEqual([r["batch_id"] for r in page["items"] if "batch_id" in r], ["open"])
             self.assertEqual(self.read("/api/batches/open")["batch"]["project_id"], str(PROJECT))
             self.read("/api/batches/unknown", 503)
             data = self.read("/api/costs?stage=gd1")

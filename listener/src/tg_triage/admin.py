@@ -17,6 +17,7 @@ import sqlite3
 import stat
 import threading
 import time
+import unicodedata
 import warnings
 from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
@@ -30,7 +31,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import admin_people as people, admin_sources, microbig_models
 from . import classification_log, codex_accounts, codex_quota, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
-from . import price_admin, price_settings, vendor_quota
+from . import model_prices, price_admin, price_settings, vendor_quota
 from .admin_sources import MAIN, RUN_BASE
 from .delivery_flow import file_summary
 from .delivery_profiles import MICROBIG, NEXORA, TARGETS, profile
@@ -214,6 +215,8 @@ class _Sessions:
     def login(self, password, source, name=""):
         with self.login_lock:
             actor, epoch, credential = people.OWNER, 0, self.password_hash
+            if isinstance(name, str) and name.strip().casefold() == "owner":
+                name = ""  # reserved: no person can be invited under this name
             if name != "":
                 source = ("personal", source)
                 key = name.casefold() if isinstance(name, str) else ""
@@ -430,6 +433,8 @@ def _messages(db, run, ids, *, include_text=False):
     fields = "message_id, issue_url, " + label
     if include_text:
         fields += ", chat_id, received_at, sender_name, text, decision"
+        if "has_image" in columns:
+            fields += ", has_image"
     placeholders = ",".join("?" for _ in ids)
     rows = db.execute(f"SELECT {fields} FROM messages WHERE chat_id=? AND message_id IN ({placeholders})",
                       (run["chat_id"], *ids))
@@ -445,6 +450,8 @@ def _indexed_messages(db, run, *, include_text=True):
     fields = "s.message_id,m.issue_url," + label
     if include_text:
         fields += ",s.chat_id,m.received_at,m.sender_name,m.text,m.decision"
+        if "has_image" in columns:
+            fields += ",m.has_image"
         if run["id_space"] == "topic_ref":
             fields += ",s.input_id AS input_ref"
     return [dict(source) for source in db.execute(f"""
@@ -634,68 +641,259 @@ def _project_filter(params, found):
     return chosen
 
 
-def _runs(db, query, now):
-    return _all_runs([MAIN], [(MAIN, db)], query, now)
+_MESSAGE_RESULTS = {"issue", "followup", "reply", "skip", "processing", "error", "look", "ticket",
+                    "READY", "NEED_INFO", "hold-errors"}
 
 
-def _all_runs(found, databases, query, now):
-    """One page of the runs of every database, newest first."""
-    params = parse_qs(query, keep_blank_values=True, max_num_fields=16)
-    predicates, values = [], []
-    before = None
-    if "before" in params:
-        before = admin_sources.cursor_places(params["before"][0])
-        if any(place > MAX_SQLITE_ID for place in before.values()) or before == {0: 0}:
-            raise ValueError()
-    if params.get("state") == ["hold-errors"]:
-        predicates.append("(final_state = 'HOLD' OR error_class IS NOT NULL OR error IS NOT NULL)")
-    elif "state" in params:
-        predicates.append("final_state = ?")
-        values.append(params["state"][0])
-    if "model" in params:
-        predicates.append("instr(lower(model), lower(?)) > 0")
-        values.append(params["model"][0])
-    if "chat" in params:
-        predicates.append("chat_id = ?")
-        values.append(_bounded_int(params["chat"][0], minimum=-(2**63)))
-    if params.get("errors") == ["1"]:
-        predicates.append("(error_class IS NOT NULL OR error IS NOT NULL)")
-    limit = _bounded_int(params.get("limit", [str(PAGE_SIZE)])[0])
-    limit = min(limit, PAGE_SIZE)
-    project = _project_filter(params, found)
-    moved = sorted(chat for source in found for chat in source.chats)
-    lists, places = [], {}
-    for source, db in databases:
-        place = None if before is None else before.get(source.slot, 0)
-        where, bound = list(predicates), list(values)
-        if project is not None and project.slot != source.slot:
-            if source.slot:
+def _message_result(status, decisions, state, failed, sent, running):
+    """Execution receipts outrank proposals. READY alone does not prove that a ticket exists."""
+    kinds = set(decisions.split(",")) if decisions else set()
+    if status in ("collecting", "queued", "processing") or running:
+        return "processing"
+    if status == "interrupted" or "error" in kinds:
+        return "error"
+    if kinds & {"issue", "created"}:
+        return "issue"
+    if "followup" in kinds:
+        return "followup"
+    if sent:
+        return "reply"
+    if failed:
+        return "error"
+    if kinds & {"pending_review", "needs_human"}:
+        return "needs_human" if "needs_human" in kinds else "pending_review"
+    if (kinds and kinds <= {"noise", "chat", "duplicate"}) or (not kinds and state == "CHAT"):
+        return "skip"
+    if kinds & {"classifying", "queued", "in_case"}:
+        return "processing"
+    return next(iter(kinds)) if len(kinds) == 1 else state or status or ""
+
+
+def _fold_message(value):
+    return "".join(c for c in unicodedata.normalize("NFD", value.casefold().replace("đ", "d"))
+                   if not unicodedata.combining(c))
+
+
+def _message_cursor(token):
+    if not token:
+        return None
+    if len(token) > 1024 or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        raise ValueError()
+    data = _parse_json(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+    if not (isinstance(data, list) and len(data) == 3 and type(data[0]) in (int, float)
+            and abs(data[0]) < 10**12 and type(data[1]) is int and 0 <= data[1] <= MAX_SQLITE_ID
+            and isinstance(data[2], str) and len(data[2]) <= 129):
+        raise ValueError()
+    return data
+
+
+def _receipt_sql(db):
+    """Only a confirmed send counts. A saved draft or a reservation is not a reply."""
+    choices = []
+    if _columns(db, "group_notices"):
+        choices.append("""(SELECT notice_message_id FROM group_notices n
+            WHERE n.chat_id=m.chat_id AND n.message_id=m.message_id AND n.status='sent' AND notice_message_id>0)""")
+    if _columns(db, "rules_notices") and _columns(db, "rules_sources"):
+        choices.append("""(SELECT n.notice_id FROM rules_sources s JOIN rules_notices n ON n.topic_id=s.topic_id
+            WHERE s.chat_id=m.chat_id AND s.message_id=m.message_id AND s.ref=1
+              AND n.status='sent' AND n.notice_id>0 ORDER BY n.sequence DESC LIMIT 1)""")
+    return "COALESCE(" + ",".join(choices + ["NULL"]) + ")" if choices else "NULL"
+
+
+def _sent_body(db, chat, message):
+    """Show saved analysis/status text only for an unambiguous, confirmed receipt."""
+    if not message.get("reply_id") or not _columns(db, "rules_readonly_notices"):
+        return
+    if not _columns(db, "rules_sources") or not _columns(db, "rules_notices"):
+        return
+    rows = db.execute("""SELECT p.body,p.body_hash,n.status,n.notice_id
+        FROM rules_readonly_notices p JOIN rules_sources s USING(chat_id,message_id)
+        JOIN rules_notices n ON n.topic_id=s.topic_id
+        WHERE p.chat_id=? AND p.message_id=? AND s.ref=1 LIMIT 2""", (chat, message["message_id"])).fetchall()
+    if len(rows) != 1:
+        return
+    body, digest, status, receipt = rows[0]
+    if (status == "sent" and receipt == message["reply_id"] and isinstance(body, str)
+            and hashlib.sha256(body.encode()).hexdigest() == digest):
+        message["reply_text"] = _bounded(body, 4096)
+
+
+def _message_candidates(db, source, found, project, filters, before, limit, now, groups):
+    """Select keys in SQLite. In the ordinary live poll only the page needs message text or receipts."""
+    columns = _columns(db, "classification_runs")
+    batches = bool(_columns(db, "collection_batches"))
+    indexed = bool(_columns(db, "classification_run_sources"))
+    if not columns and not batches:
+        return []
+    where, args = [], {"slot": source.slot, "cap": limit + 1, "now": now}
+    if project is not None:
+        if source.slot and project.slot != source.slot:
+            return []
+        if not source.slot:
+            chats = project.chats if project.slot else {chat for item in found for chat in item.chats}
+            if project.slot and not chats:
+                return []
+            if chats:
+                args.update({f"c{i}": chat for i, chat in enumerate(sorted(chats))})
+                marks = ",".join(f":c{i}" for i in range(len(chats)))
+                where.append(f"chat_id {'IN' if project.slot else 'NOT IN'} ({marks})")
+    if filters.get("groups") == "1":
+        # The selector must include groups that are not represented on the first page.
+        tables = []
+        if batches:
+            tables.append("SELECT chat_id,chat_label,started_at FROM collection_batches")
+        if columns:
+            tables.append("SELECT chat_id,NULL AS chat_label,created_at AS started_at FROM classification_runs")
+        for chat, name in db.execute(f"""SELECT chat_id,MAX(chat_label) FROM ({" UNION ALL ".join(tables)})
+                WHERE {" AND ".join(where) or "1"} GROUP BY chat_id ORDER BY MAX(started_at) DESC LIMIT 200""", args):
+            if chat not in groups or name:
+                groups[chat] = name
+    if before:
+        args.update(ts=before[0], db=before[1], key=before[2])
+        where.append("(started_at,:slot,uid)<(:ts,:db,:key)")
+    if "chat" in filters:
+        args["chat"] = _bounded_int(filters["chat"], minimum=-(2**63))
+        where.append("chat_id=:chat")
+    if "days" in filters:
+        args["since"] = now - 86400 * _bounded_int(filters["days"], maximum=3650)
+        where.append("started_at>=:since")
+    if "model" in filters:
+        args["model"] = filters["model"]
+        where.append("instr(lower(model),lower(:model))>0")
+    if "state" in filters:
+        args["state"] = filters["state"]
+        where.append("(final_state='HOLD' OR failed)" if args["state"] == "hold-errors" else "final_state=:state")
+    if filters.get("errors") == "1":
+        where.append("failed")
+    # Only indexed (chat, message) pairs bind a round to a collection window. In particular,
+    # a topic reference with the same number as a Telegram message is not evidence of membership.
+    linked = """SELECT bm.batch_id,s.run_id FROM collection_batches b
+        CROSS JOIN collection_batch_messages bm ON bm.batch_id=b.batch_id
+        CROSS JOIN classification_run_sources s ON s.chat_id=b.chat_id AND s.message_id=bm.message_id""" \
+        if batches and indexed else "SELECT NULL AS batch_id,NULL AS run_id WHERE 0"
+    key = _thread_key(columns)
+    terms = _fold_message(filters.get("q", "")).split()
+    entries, members = [], []
+    threads = f"SELECT run_id,{key} AS root FROM classification_runs" if columns else "SELECT NULL run_id,NULL root WHERE 0"
+    if batches:
+        entries.append("""SELECT 'b'||b.batch_id AS uid,b.started_at,b.chat_id,b.chat_label,b.status,
+            l.latest,b.batch_id FROM collection_batches b
+            LEFT JOIN (SELECT batch_id,MAX(run_id) AS latest FROM linked GROUP BY batch_id) l
+            ON l.batch_id=b.batch_id""")
+        members.append("""SELECT p.uid,p.chat_id,bm.message_id FROM page p
+            JOIN collection_batch_messages bm ON bm.batch_id=p.batch_id""")
+    if columns:
+        entries.append("""SELECT 'r'||printf('%020d',r.run_id),r.created_at,r.chat_id,NULL,NULL,r.run_id,NULL
+            FROM classification_runs r WHERE r.run_id IN (SELECT MAX(run_id) FROM threads GROUP BY root)
+            AND r.run_id NOT IN (SELECT run_id FROM linked)""")
+        # In a search, older rounds of the same standalone thread can contain the matching text.
+        # CROSS JOIN fixes the order: from the page to its rounds, never through every round for every row.
+        history = "CROSS JOIN threads t ON t.run_id=p.latest CROSS JOIN threads h ON h.root=t.root" if terms else ""
+        member_id = "h.run_id" if terms else "p.latest"
+        if indexed:
+            members.append(f"""SELECT p.uid,s.chat_id,s.message_id FROM page p {history}
+                CROSS JOIN classification_run_sources s ON s.run_id={member_id} WHERE p.batch_id IS NULL""")
+        fallback = "AND NOT EXISTS (SELECT 1 FROM classification_run_sources s WHERE s.run_id=r.run_id)" if indexed else ""
+        members.append(f"""SELECT p.uid,r.chat_id,j.value FROM page p {history}
+            CROSS JOIN classification_runs r ON r.run_id={member_id}
+            JOIN json_each(CASE WHEN json_valid(r.message_ids) THEN r.message_ids ELSE '[]' END) j
+            WHERE p.batch_id IS NULL AND r.id_space='message' AND j.type='integer' {fallback}""")
+    result = filters.get("result")
+    if result and result not in _MESSAGE_RESULTS:
+        raise ValueError()
+
+    def matches(chat, label, batch, ref, sender, body, url, username):
+        owner = admin_sources.owner(found, source, chat)
+        parts = (label, batch, sender, body, username)
+        text = _fold_message(" ".join([owner.name, *(str(part) for part in parts if part is not None)]))
+        tickets = {_project_ticket(owner, value, transferred=source is not owner)[1] for value in (ref, url) if value}
+        for term in terms:
+            if term in text or term in tickets or "#" + term in tickets:
                 continue
-            chats = sorted(project.chats)  # its older runs, from before the group was handed over
-            where.append(f"chat_id IN ({','.join('?' * len(chats))})")
-            bound += chats
-        elif project is not None and not source.slot and moved:
-            where.append(f"chat_id NOT IN ({','.join('?' * len(moved))})")
-            bound += moved
-        if place is not None:
-            where.append("run_id < ?")
-            bound.append(place)
-        key = _thread_key(_columns(db, "classification_runs"))
-        # Filter the current round of each thread. Apply the cursor after grouping so
-        # older rounds cannot reappear as separate entries on the next page.
-        where.append(f"run_id IN (SELECT MAX(run_id) FROM classification_runs GROUP BY {key})")
-        rows = db.execute(f"SELECT * FROM classification_runs WHERE {' AND '.join(where)} ORDER BY run_id DESC LIMIT ?",
-                          (*bound, limit + 1)).fetchall()
-        places[source.slot] = rows[0]["run_id"] + 1 if rows else 0
-        lists.append([(source, db, key, row) for row in rows])
-    # Each list stays in its own order, so the next page can go on from one place in each database.
-    rows = list(merge(*lists, key=lambda item: item[3]["created_at"] or 0, reverse=True))
-    for source, _, _, row in rows[:limit]:
-        places[source.slot] = row["run_id"]
-    return {
-        "runs": [_in_project(_thread_summary(db, row, now, key), source, found) for source, db, key, row in rows[:limit]],
-        "next_before": admin_sources.cursor_text(places) if len(rows) > limit else None,
-    }
+            if not (batch and term.startswith("#") and term[1:] and batch.casefold().startswith(term[1:])):
+                return False
+        return True
+
+    db.create_function("message_matches", -1, matches)
+    db.create_function("message_result", 6, _message_result)
+    condition = " AND ".join(where) or "1"
+    order = "ORDER BY started_at DESC,uid DESC LIMIT :cap"
+    window = "" if terms or result else order
+    search = ""
+    if terms:
+        search = """HAVING MAX(message_matches(p.chat_id,p.chat_label,p.batch_id,p.ticket_ref,
+            m.sender_name,m.text,m.issue_url,m.chat_username))"""
+    select_result = ""
+    if result:
+        args["result"] = result
+        select_result = "WHERE " + {
+            "look": "outcome IN ('error','needs_human','pending_review','HOLD','NEED_INFO','ESCALATED')",
+            "ticket": "has_ticket",
+            "hold-errors": "(final_state='HOLD' OR failed OR outcome='error')",
+            "READY": "final_state='READY'", "NEED_INFO": "final_state='NEED_INFO'",
+        }.get(result, "outcome=:result")
+    run_info = """SELECT e.*,r.model,r.ticket_ref,r.final_state,
+        (r.error_class IS NOT NULL OR r.error IS NOT NULL) AS failed,
+        (r.phase LIKE 'assistant_%' AND r.provider IS NULL AND r.model_calls=0 AND r.error_class='infra'
+        AND r.created_at BETWEEN :now-600 AND :now) AS running
+        FROM entries e LEFT JOIN classification_runs r ON r.run_id=e.latest""" if columns else """
+        SELECT e.*,NULL AS model,NULL AS ticket_ref,NULL AS final_state,0 AS failed,0 AS running FROM entries e"""
+    message_columns = _columns(db, "messages")
+    messages = "messages" if message_columns else "(SELECT NULL chat_id,NULL message_id,NULL decision,NULL issue_url,NULL text,NULL sender_name)"
+    if "chat_username" not in message_columns:
+        search = search.replace("m.chat_username", "NULL")
+    return db.execute(f"""WITH linked AS ({linked}), threads AS MATERIALIZED ({threads}),
+        entries(uid,started_at,chat_id,chat_label,status,latest,batch_id) AS ({" UNION ALL ".join(entries)}),
+        info AS ({run_info}), page AS (SELECT * FROM info WHERE {condition} {window}),
+        members(uid,chat_id,message_id) AS ({" UNION ALL ".join(members)}),
+        results AS (
+            SELECT p.*,message_result(p.status,group_concat(DISTINCT m.decision),p.final_state,p.failed,
+                max({_receipt_sql(db)}),p.running) AS outcome,
+                max(m.issue_url IS NOT NULL OR p.ticket_ref IS NOT NULL) AS has_ticket
+            FROM page p LEFT JOIN members s ON s.uid=p.uid
+            LEFT JOIN {messages} m ON m.chat_id=s.chat_id AND m.message_id=s.message_id
+            GROUP BY p.uid {search})
+        SELECT * FROM results {select_result} {order}""", args).fetchall()
+
+
+def _message_page(found, databases, query, now):
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=12)
+    if (set(params) - {"project", "q", "chat", "days", "result", "state", "model", "errors", "before", "limit", "groups"}
+            or any(len(v) != 1 or len(v[0]) > (1024 if k == "before" else 128) for k, v in params.items())):
+        raise ValueError()
+    project = _project_filter(params, found)
+    filters = {k: v[0] for k, v in params.items() if v[0]}
+    limit = min(PAGE_SIZE, _bounded_int(filters.get("limit", str(PAGE_SIZE))))
+    before = _message_cursor(filters.get("before"))
+    lists, groups = [], {}
+    for source, db in databases:
+        rows = _message_candidates(db, source, found, project, filters, before, limit, now, groups)
+        lists.append([((r["started_at"], source.slot, r["uid"]), source, db, r) for r in rows])
+    rows = list(merge(*lists, key=lambda item: item[0], reverse=True))
+    items, grouped = [], {}
+    for (_, slot, _), source, db, row in rows[:limit]:
+        if row["batch_id"] is not None:
+            item = dict(db.execute(_BATCH_SUMMARY + " WHERE b.batch_id=?", (row["batch_id"],)).fetchone())
+            grouped.setdefault((source, db), []).append(item)
+        else:
+            latest = db.execute("SELECT * FROM classification_runs WHERE run_id=?", (row["latest"],)).fetchone()
+            key = _thread_key(_columns(db, "classification_runs"))
+            item = _thread_summary(db, latest, now, key)
+            inputs = _messages(db, latest, _list_json(latest["message_ids"]), include_text=True)
+            first = next((m for m in inputs if m["text"]), inputs[0] if inputs else {})
+            item.update(started_at=row["started_at"], sender=first.get("sender_name"),
+                        preview=(first.get("text") or "")[:200])
+        item.update(source_slot=slot, outcome=row["outcome"])
+        items.append(_in_project(item, source, found))
+    for (source, db), page in grouped.items():
+        _batch_results(db, page, source, found)
+    cursor = None
+    if len(rows) > limit:
+        cursor = base64.urlsafe_b64encode(json.dumps(rows[limit - 1][0]).encode()).decode().rstrip("=")
+    page = {"items": items, "next_before": cursor}
+    if filters.get("groups") == "1":
+        page["groups"] = [dict(chat_id=chat, chat_label=label) for chat, label in list(groups.items())[:200]]
+    return page
 
 
 def _step_rows(db, run_id):
@@ -1079,6 +1277,27 @@ def _ticket_titles(source, numbers):
     return titles
 
 
+def _source_images(db, source, row, number):
+    images = []
+    # Older databases may predate managed attachments. Never fetch URLs or expose the surrounding context.
+    with suppress(sqlite3.Error, ValueError, TypeError, AttributeError, RecursionError):
+        root = db.execute("""SELECT context_state FROM followup_roots
+            WHERE chat_id=? AND source_message_id=? AND issue_number=? AND length(context_state)<=1048576""",
+                          (row["chat_id"], row["message_id"], number)).fetchone()
+        if root:
+            snapshot = json.loads(root["context_state"]).get("managed_snapshot", {})
+            if (snapshot.get("issue_number") == number and snapshot.get("repo", "").casefold() == source.repo.casefold()
+                    and row["message_id"] in snapshot.get("source_ids", [])):
+                for pair in snapshot.get("images", [])[:32]:
+                    if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[1], str):
+                        continue
+                    label, link = pair
+                    if re.fullmatch(r"https://github\.com/user-attachments/assets/[a-fA-F0-9-]{36}", link) or re.fullmatch(
+                            rf"https://github\.com/{re.escape(source.repo)}/releases/download/[\w-][\w.-]*/[\w.-]+\.(png|jpg|jpeg|webp)", link, re.I):
+                        images.append(dict(label=_bounded(label, 100), url=link))
+    return images
+
+
 def _ticket_request(source, number):
     """Only the original message of this repository and the image links recorded for that same issue."""
     if not source or not source.db_path or not source.repo:
@@ -1094,22 +1313,7 @@ def _ticket_request(source, number):
                        has_image=bool(row["has_image"]), images=[])
         if row["received_at"]:
             request["received_at"] = row["received_at"]
-        # Older databases may predate managed attachments. Never fetch URLs or expose the surrounding context.
-        with suppress(sqlite3.Error, ValueError, TypeError, AttributeError, RecursionError):
-            root = db.execute("""SELECT context_state FROM followup_roots
-                WHERE chat_id=? AND source_message_id=? AND issue_number=? AND length(context_state)<=1048576""",
-                              (row["chat_id"], row["message_id"], number)).fetchone()
-            if root:
-                snapshot = json.loads(root["context_state"]).get("managed_snapshot", {})
-                if (snapshot.get("issue_number") == number and snapshot.get("repo", "").casefold() == source.repo.casefold()
-                        and row["message_id"] in snapshot.get("source_ids", [])):
-                    for pair in snapshot.get("images", [])[:32]:
-                        if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[1], str):
-                            continue
-                        label, link = pair
-                        if re.fullmatch(r"https://github\.com/user-attachments/assets/[a-fA-F0-9-]{36}", link) or re.fullmatch(
-                                rf"https://github\.com/{re.escape(source.repo)}/releases/download/[\w-][\w.-]*/[\w.-]+\.(png|jpg|jpeg|webp)", link, re.I):
-                            request["images"].append(dict(label=_bounded(label, 100), url=link))
+        request["images"] = _source_images(db, source, row, number)
         return request
     return None
 
@@ -1163,15 +1367,20 @@ def _repro_files(db_path, rows):
                 wanted[number]["files"] = summary
 
 
-def _board_progress(sources, items):
-    """Read-only ticket summaries. Count distinct tickets before limiting the visible rows."""
-    main = _ticket_project(sources[0])
-    projects = [_ticket_project(s) for s in sources if s.project is not None]
+def _distinct_progress(items):
     unique = {}
     for item in items:
         number = item.get("issue_number")
         if type(number) is int and 0 < number <= 9999999999:
             unique.setdefault(number, item)
+    return unique
+
+
+def _board_progress(sources, items):
+    """Read-only ticket summaries. Count distinct tickets before limiting the visible rows."""
+    main = _ticket_project(sources[0])
+    projects = [_ticket_project(s) for s in sources if s.project is not None]
+    unique = _distinct_progress(items)
     numbers = list(unique)[:50]
     titles = _ticket_titles(sources[0], numbers)
     rows = []
@@ -1214,6 +1423,13 @@ def _round_detail(db, row, now, *, messages=None):
     if _columns(db, "classification_run_sources"):
         from .admin_journey import journey
         run["journey"] = journey(db, row)
+    if messages:
+        receipt = _receipt_sql(db)
+        if receipt != "NULL":
+            for message in messages:
+                message["reply_id"] = db.execute(f"SELECT {receipt} FROM messages m WHERE chat_id=? AND message_id=?",
+                                                  (message["chat_id"], message["message_id"])).fetchone()[0]
+                _sent_body(db, message["chat_id"], message)
     return run, messages, row["proposal_json"], row["outcomes_json"], _step_rows(db, row["run_id"])
 
 
@@ -1235,27 +1451,6 @@ _BATCH_SUMMARY = """SELECT b.batch_id,b.chat_id,b.chat_label,b.started_at,b.stat
     FROM collection_batches b"""
 
 
-def _batches(db, source=MAIN, projects=()):
-    if not _columns(db, "collection_batches"):
-        return {"batches": []}
-    by_activity = _BATCH_SUMMARY + """
-        WHERE (b.status IN ('collecting','queued','processing')) = ?
-        ORDER BY b.started_at DESC,b.batch_id DESC"""
-    batches = [dict(row) for row in db.execute(by_activity, (1,))]
-    batches.extend(dict(row) for row in db.execute(by_activity + " LIMIT ?", (0, PAGE_SIZE)))
-    _batch_results(db, batches, source, projects)
-    return {"batches": batches}
-
-
-def _all_batches(found, databases):
-    """The batches of every project: the open ones first, then the newest."""
-    batches = [_in_project(batch, source, found) for source, db in databases
-               for batch in _batches(db, source, found)["batches"]]
-    batches.sort(key=lambda batch: (batch["status"] in ("collecting", "queued", "processing"), batch["started_at"]),
-                 reverse=True)
-    return {"batches": batches}
-
-
 def _batch_results(db, batches, source, projects):
     """What the list says about each batch: its first text, and what became of its messages."""
     found = {}
@@ -1271,7 +1466,7 @@ def _batch_results(db, batches, source, projects):
             CROSS JOIN messages m ON m.chat_id=b.chat_id AND m.message_id=bm.message_id
             WHERE b.batch_id IN ({",".join("?" * len(found))}) ORDER BY b.batch_id,bm.ordinal""", tuple(found)):
         batch, text = found[row["batch_id"]], " ".join((row["text"] or "").split())
-        if text and not batch["preview"]:
+        if not batch["preview"] and (text or not batch["sender"]):
             batch.update(sender=row["sender_name"], preview=text)
         if row["decision"]:
             batch["results"][row["decision"]] = batch["results"].get(row["decision"], 0) + 1
@@ -1290,7 +1485,9 @@ def _batch_detail(db, batch_id, source=MAIN, found=()):
         return None
     chat_id = batch["chat_id"]
     project = admin_sources.owner(found, source, chat_id)
-    rows = db.execute("""SELECT bm.message_id,m.received_at,m.sender_name,m.text,m.decision,m.issue_url
+    image = "m.has_image" if "has_image" in _columns(db, "messages") else "NULL"
+    rows = db.execute(f"""SELECT bm.message_id,m.received_at,m.sender_name,m.text,m.decision,m.issue_url,{image} AS has_image,
+        {_receipt_sql(db)} AS reply_id
         FROM collection_batch_messages bm
         LEFT JOIN messages m ON m.chat_id=? AND m.message_id=bm.message_id
         WHERE bm.batch_id=? ORDER BY bm.ordinal""", (chat_id, batch_id))
@@ -1298,10 +1495,13 @@ def _batch_detail(db, batch_id, source=MAIN, found=()):
     batch_ticket_refs = []
     for row in rows:
         message = dict(row, run_ids=[])
+        _sent_body(db, chat_id, message)
         ticket = _project_ticket(project, message.pop("issue_url"), transferred=project is not source)
         if ticket[2]:
             message["issue_url"] = ticket[2]
             batch_ticket_refs.append(ticket[2])
+            if message.get("has_image") and project.repo:
+                message["images"] = _source_images(db, project, dict(message, chat_id=chat_id), int(ticket[1][1:]))
         message["received_at"] = _timestamp(message["received_at"])
         messages[row["message_id"]] = message
     batch_run_ids = set()
@@ -1693,6 +1893,200 @@ def _costs(found, databases, query, now, missing=()):
         "rate_cards": pricing_catalog.rate_cards_public(now),
         "price_note": catalog.note, "missing_prices": missing_prices,
     }
+
+
+def _overview_usage(found, selected, now, settings):
+    """Two disjoint seven-day windows. Avoid building the Costs page's ticket, message and run details."""
+    week = 7 * 86400
+    cutoff = now - 2 * week
+    catalog = settings.catalog()
+    periods = [dict(total=0., unknown=0, turns=0) for _ in range(2)]
+    used, unpriced = set(), {}
+
+    def remember(name, ts, missing_rate):
+        if name not in used:
+            if not model_prices.valid_model(name):
+                return
+            used.add(name)
+            if catalog.at(name, now) is None:
+                unpriced[name] = ts
+        if missing_rate:
+            unpriced[name] = min(ts, unpriced.get(name, ts))
+
+    def count(turn):
+        ts = turn["ts"]
+        if ts > now:
+            return
+        estimate = price_settings.estimate(turn, catalog)
+        if estimate["billing_mode"] != "zero" or turn["model_calls"]:
+            name = estimate["pricing_model"] or pricing_catalog.normalize_model(turn["model"], turn["provider"])
+            remember(name, ts, estimate["cost_usd"] is None)
+        if ts < cutoff:
+            return
+        period = periods[int(ts < now - week)]
+        period["turns"] += 1
+        if estimate["cost_usd"] is None:
+            period["unknown"] += 1
+        else:
+            period["total"] += estimate["cost_usd"]
+
+    # Groups transferred to a project keep their original history in the main database.
+    sources = [found[0], *(s for s in selected if s.project is not None)]
+    with _read_databases(sources) as (databases, missing):
+        if missing:
+            raise ValueError()
+        for source, db in databases:
+            if not _columns(db, "classification_runs"):
+                continue
+
+            def visible(chat):
+                return source.project is not None or len(found) == len(selected) or admin_sources.owner(found, source, chat) in selected
+
+            # Old runs matter for missing rates, but only one timestamp per model and chat is needed.
+            old = """SELECT chat_id, provider, model, MIN(created_at),
+                            MIN(CASE WHEN tokens_in > 0 OR tokens_out > 0 OR reasoning_tokens > 0 THEN created_at END)
+                     FROM classification_runs WHERE created_at < ?
+                       AND (model_calls > 0 OR tokens_in > 0 OR tokens_out > 0 OR reasoning_tokens > 0)
+                     GROUP BY chat_id, provider, model"""
+            for chat, provider, model, first, billed in db.execute(old, (cutoff,)):
+                if visible(chat):
+                    name = pricing_catalog.normalize_model(model, provider)
+                    remember(name, first, billed is not None and catalog.at(name, billed) is None)
+            for row in db.execute(f"SELECT {_cost_columns(db)}, model_calls, chat_id FROM classification_runs "
+                                  "WHERE created_at >= ?", (cutoff,)):
+                if visible(row["chat_id"]):
+                    count(dict(row, ts=row["created_at"], auth=row["auth_kind"]))
+    for source in selected:
+        for stage, path in _agent_logs(source):
+            for turn in _load_usage(path, None, stage, source, missing):
+                count(turn)
+    if missing:
+        raise ValueError()
+    for period in periods:
+        period["total"] = None if period["unknown"] else round(period["total"], 6)
+    return dict(current=periods[0], previous=periods[1]), used, unpriced
+
+
+def _overview_last_message(found, selected):
+    latest = []
+    with _read_databases([found[0], *(s for s in selected if s.project is not None)]) as (databases, missing):
+        if missing:
+            raise ValueError()
+        for source, db in databases:
+            if _columns(db, "messages"):
+                for chat, stamp in db.execute("SELECT chat_id, MAX(received_at) FROM messages GROUP BY chat_id"):
+                    if admin_sources.owner(found, source, chat) in selected:
+                        latest.append(_timestamp(stamp))
+    return max(latest, default=None)
+
+
+def _overview_quota(helper):
+    choices, failed, quotas = [], [], []
+    if "codex_accounts" in helper:
+        accounts = codex_quota.attach(codex_accounts.public_accounts(helper["codex_accounts"]))
+        quotas.extend((row["alias"], "codex", row.get("quota") or {}, row.get("check")) for row in accounts["accounts"])
+    quotas.extend((name, "vendor", quota, None) for name, quota in vendor_quota.view().items())
+    for name, kind, quota, check in quotas:
+        if quota.get("state") == "login" or check in ("auth", "identity"):
+            failed.append(dict(name=name, kind=kind))
+        if quota.get("state") == "ok":
+            for window in quota["windows"]:
+                used = window.get("used")
+                if type(used) in (int, float) and 0 <= used <= 100:
+                    choices.append(dict(name=name, kind=kind, left=100 - used, resets=window.get("resets")))
+    return dict(lowest=min(choices, key=lambda row: row["left"], default=None), failed=failed)
+
+
+def _overview_keys(server, now):
+    today = datetime.fromtimestamp(now).date()
+    rows = server.secret_store.status(server.required_secrets, metadata_only=True, today=today)
+    keys = []
+    for row in rows:
+        if row["state"] != "missing" and row.get("expires_at"):
+            expires = datetime.fromisoformat(row["expires_at"]).date()
+            days = (expires - today).days
+            if days <= 14:
+                keys.append(dict(name=row["name"], label=row["description"], days=days, expires=expires.isoformat()))
+    return keys
+
+
+def _overview_stopped(db_path, selected):
+    """The Listener's local list operation reports worker state without scanning Telegram."""
+    from . import project_ipc
+    ids = {s.project for s in selected if s.project is not None}
+    if not ids or not project_ipc.socket_path(db_path).is_socket():
+        return []
+    rows = project_ipc.request(db_path, "list", {})["projects"]
+    return [str(row["id"]) for row in rows if row["id"] in ids and row["mode"] != "paused" and row["running"] is False]
+
+
+def _overview_progress(source):
+    for _ in range(2):
+        missing = []
+        _, items = _project_progress(source, missing)
+        if not missing:
+            return [dict(number=n, status=r.get("status"), updated_at=_count(r.get("updated_at")))
+                    for n, r in list(_distinct_progress(items).items())[:50]]
+    raise ValueError()
+
+
+def _overview_fields(row, *fields):
+    return {k: row[k] for k in fields if k in row}
+
+
+def _overview_reports(source):
+    nx = profile(NEXORA) if source.project is None else None
+    reports = _agent_reports(source.agents, "/api/agent-reports", nx=nx)
+    rows = []
+    for item in reports["items"]:
+        row = _overview_fields(item, "number", "state", "headline", "title", "updated_at", "actions",
+                               "answerable", "gd2_state", "idle", "native")
+        if item.get("approved_revision"):
+            row["approved_revision"] = True
+        if item.get("line"):
+            row["line"] = _overview_fields(item["line"], "stage", "running")
+        rows.append(row)
+    return rows
+
+
+def _overview_pull(pull):
+    # Only what the board needs to decide if this person can review the release.
+    row = _overview_fields(pull, "repo", "target", "pr", "url", "carried", "state", "actions", "can_merge",
+                           "head_sha", "base_sha", "tree_sha", "merge_sha", "run_id", "attempt")
+    proof = pull.get("proofs")
+    if proof:
+        row["proofs"] = {key: _overview_fields(proof[key], "id", "attempt")
+                         for key in ("run", "build_job", "deploy_job") if proof.get(key)}
+        row["proofs"]["served"] = proof.get("served")
+    return row
+
+
+def _overview_delivery(server, source):
+    reader = server.nexora if source.project is None else server.delivery
+    if not reader:
+        return {"configured": False}
+    data = reader.board() if source.project is None else reader.overview()
+    view = data["overview"]
+    if not view:
+        raise ValueError()
+    gates = ("github_write", "merge_staging", "merge_master", "telegram_send")
+    tickets = []
+    for ticket in view["tickets"]:
+        row = _overview_fields(ticket, "number", "title", "state", "updated_at", "actions", "reason", "paused")
+        if ticket.get("prs"):
+            row["prs"] = [_overview_pull(pull) for pull in ticket["prs"]]
+        if ticket.get("gates"):
+            row["gates"] = _overview_fields(ticket["gates"], *gates)
+        if ticket.get("live"):
+            row["live"] = {k: _overview_fields(v, "verdict", "release_id")
+                           for k, v in ticket["live"].items() if k in TARGETS and v}
+        _add_headline(row)
+        tickets.append(row)
+    alerts = [_overview_fields(a, "ticket", "kind") for a in view.get("alerts") or ()
+              if a.get("kind") in ("no_run", "slow_run")]
+    return dict(configured=True, stale=data["stale"], overview=dict(
+        tickets=tickets, policy=_overview_fields(view["policy"], "enabled", "stopped"),
+        gates=_overview_fields(view.get("gates") or {}, *gates), heartbeat_at=view.get("heartbeat_at"), alerts=alerts))
 
 
 def _exact_round(db, run_id, now):
@@ -3861,6 +4255,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/stream":
             self._stream()
             return
+        if path == "/api/overview":
+            self._overview()
+            return
         if path == "/api/projects":
             found, complete = self._sources()
             if self.person["actor"] != people.OWNER:
@@ -3937,26 +4334,31 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, view)
             return
         route, _, identifier = path.removeprefix("/api/").partition("/")
-        if not path.startswith("/api/") or route not in ("runs", "batches", "rounds"):
+        if not path.startswith("/api/") or route not in ("runs", "batches", "rounds", "messages"):
             self._json(404, {"error": "not_found"})
             return
         try:
             now = self.server.clock()
-            if path in ("/api/runs", "/api/batches"):
+            if path == "/api/messages":
                 with self._databases() as (found, databases, missing):
-                    value = _all_batches(found, databases) if route == "batches" else _all_runs(
-                        found, databases, self.path.partition("?")[2], now)
+                    value = _message_page(found, databases, self.path.partition("?")[2], now)
                     if missing:
                         value.update(_missing_data(missing))
-            elif route == "batches":
-                value = self._batch(unquote(identifier))
-            elif identifier.isascii() and identifier.isdecimal():
-                value = self._run(_bounded_int(identifier), now, route == "rounds")
             else:
-                value = None
+                params = parse_qs(self.path.partition("?")[2], keep_blank_values=True, max_num_fields=2)
+                if any(len(v) != 1 for v in params.values()) or set(params) - {"slot", "project"}:
+                    raise ValueError()
+                project = params.get("project", [None])[0]
+                if route == "batches":
+                    slot = _bounded_int(params["slot"][0], minimum=0) if "slot" in params else None
+                    value = self._batch(unquote(identifier), slot, project)
+                elif route in ("runs", "rounds") and identifier.isascii() and identifier.isdecimal():
+                    value = self._run(_bounded_int(identifier), now, route == "rounds", project)
+                else:
+                    value = None
         except ValueError:
-            self._json(400 if path == "/api/runs" else 404,
-                       {"error": "bad_request" if path == "/api/runs" else "not_found"})
+            self._json(400 if path == "/api/messages" else 404,
+                       {"error": "bad_request" if path == "/api/messages" else "not_found"})
             return
         except sqlite3.Error:
             self._unavailable()
@@ -3965,6 +4367,103 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not_found"})
         else:
             self._json(200, value)
+
+    def _overview(self):
+        """Only local projections. Scope before opening project files or reporting a missing source."""
+        try:
+            params = parse_qs(self.path.partition("?")[2], keep_blank_values=True, max_num_fields=1)
+            project, = params.pop("project", ["all"])
+            if params or project != "all" and not people.allowed(self.person, "read", project):
+                raise ValueError()
+        except ValueError:
+            self._json(404, {"error": "not_found"})
+            return
+        now = self.server.clock()
+        owner = self.person["actor"] == people.OWNER
+        missing = []
+        result = dict(server_time=now, missing=missing)
+
+        def read(name, reader):
+            try:
+                return reader()
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, OverflowError,
+                    RecursionError, SecretError, secret_ipc.RemoteError, vendor_connect.RemoteError):
+                missing.append(name)
+                return None
+
+        catalogue = read("projects", self._sources)
+        found, complete = catalogue or ([], False)
+        selected = [s for s in found if people.allowed(self.person, "read", s.identity()["project_id"])
+                    and project in ("all", s.identity()["project_id"])]
+        if project != "all" and not selected and complete:
+            self._json(404, {"error": "not_found"})
+            return
+        # A damaged routing file can leave the main project readable. Keep its independent ticket feeds.
+        if catalogue and not complete:
+            if not selected:
+                missing.append("projects")
+            elif project == "all" and (owner or set(self.person["projects"]) - {s.identity()["project_id"] for s in selected}):
+                result["catalogue"] = None
+                missing.append("catalogue")
+        projects = []
+        for source in selected:
+            row = source.catalogue_entry()
+            key = row["project_id"]
+            row["progress"] = read("progress:" + key, lambda: _overview_progress(source))
+            if source.agents:
+                row["reports"] = read("reports:" + key, lambda: _overview_reports(source))
+                row["delivery"] = read("delivery:" + key, lambda: _overview_delivery(self.server, source))
+            people.present(row, self.person, {})
+            projects.append(row)
+        result["projects"] = projects if "projects" not in missing else None
+        if owner:
+            result["stages"] = read("stages", lambda: {
+                key: flags for key, flags in microbig_models.switches(*self._stage_roots()).items()
+                if any(row["project_id"] == key for row in projects)})
+            helper = read("bot", lambda: self._call_secret_helper("status"))
+            states = ("running", "stopped", "transitioning", "unknown")
+            result["bot"] = read("bot", lambda: _enum(helper["bot"]["state"], states)) if helper is not None else None
+            result["quota"] = read("quota", lambda: _overview_quota(helper))
+            result["stopped"] = read("stopped", lambda: _overview_stopped(self.server.db_path, selected))
+            result["keys"] = read("keys", lambda: _overview_keys(self.server, now))
+            result["last_message"] = read("last_message", lambda: _overview_last_message(found, selected)) if complete else None
+
+            def checks():
+                check = microbig_models.view(_REPORTS).get("check") if _models_enabled(_REPORTS) else None
+                return [dict(name=check.get("model"), at=check["at"])] if check and check["state"] == "failed" else []
+
+            def vendors():
+                if not _models_enabled(_REPORTS) or not vendor_connect.SOCKET.exists():
+                    return []
+                job = self.server.vendor_client("status", {}).get("job")
+                return [job["vendor"]] if job and job["phase"] == "failed" else []
+
+            result["checks"] = read("checks", checks)
+            result["vendors"] = read("vendors", vendors)
+            settings, available = price_admin.available(self)
+            usage = read("costs", lambda: _overview_usage(found, selected, now, settings)) if complete and available else None
+            result["costs"] = result["prices"] = None
+            if usage:
+                costs, used, unpriced = usage
+                result["costs"] = costs
+
+                def prices():
+                    feed = model_prices.read()
+                    catalog = settings.catalog()
+                    names = used | price_admin.selected_models(self)
+                    proposals = [name for name in sorted(names)
+                                 if price_settings.proposal(settings, catalog, name, feed, now)]
+                    return dict(unpriced=unpriced, proposals=proposals, checked=feed["checked"])
+
+                result["prices"] = read("prices", prices)
+            for key in ("last_message", "costs", "prices"):
+                if key not in missing and (not complete or key != "last_message" and result[key] is None):
+                    missing.append(key)
+        # An account can lose access while a slow reader is open.
+        if self.person != self.server.sessions.person(self._sid()):
+            self._json(401, {"error": "unauthorized"})
+            return
+        self._json(200, result)
 
     def _personal_progress(self, found):
         """Scope before opening any files, counting or capping results. Numbers are local to one project."""
@@ -4016,7 +4515,7 @@ class _Handler(BaseHTTPRequestHandler):
         with _read_databases(found) as (databases, missing):
             yield found, databases, missing + ([] if complete else [{"project_name": "các dự án khác"}])
 
-    def _run(self, public_id, now, exact):
+    def _run(self, public_id, now, exact, project_id=None):
         """One run with all its rounds, or only the round of that number."""
         slot, run_id = divmod(public_id, RUN_BASE)
         found, _ = self._sources()
@@ -4024,11 +4523,30 @@ class _Handler(BaseHTTPRequestHandler):
         if source is None or source.slot and not source.db_path.exists():
             return None
         with _read_database(source.db_path) as db:
+            if project_id is not None:
+                row = db.execute("SELECT chat_id FROM classification_runs WHERE run_id=?", (run_id,)).fetchone()
+                if not row or admin_sources.owner(found, source, row[0]).identity()["project_id"] != project_id:
+                    return None
             if exact:
                 value = _exact_round(db, run_id, now)
             else:
                 detail = _detail(db, run_id, now)
                 value = _format_detail(detail) if detail is not None else None
+            for entry in value.get("rounds", [value]) if value else ():
+                for message in entry["inputs"]:
+                    project = admin_sources.owner(found, source, message["chat_id"])
+                    ticket = _project_ticket(project, message.get("issue_url"), transferred=project is not source)
+                    if message.get("issue_url"):
+                        message["issue_url"] = ticket[2]
+                    if message.get("has_image") and ticket[2] and project.repo:
+                        message["images"] = _source_images(db, project, message, int(ticket[1][1:]))
+            if value and not exact and _columns(db, "collection_batches") and _columns(db, "classification_run_sources"):
+                match = db.execute("""SELECT b.batch_id FROM classification_run_sources s
+                    JOIN collection_batches b ON b.chat_id=s.chat_id
+                    JOIN collection_batch_messages bm ON bm.batch_id=b.batch_id AND bm.message_id=s.message_id
+                    WHERE s.run_id=? ORDER BY b.started_at DESC,b.batch_id DESC LIMIT 1""", (run_id,)).fetchone()
+                if match:
+                    value.update(batch_id=match[0], source_slot=slot)
         progress = {}  # One reading per project for every round in the response.
         for entry in value.get("rounds", [value]) if value else ():
             run = _in_project(entry["run"], source, found)
@@ -4038,19 +4556,28 @@ class _Handler(BaseHTTPRequestHandler):
                 run["gd2_progress"] = _gd2_progress_for_ref(ref, project, progress)
         return value
 
-    def _batch(self, batch_id):
+    def _batch(self, batch_id, slot=None, project_id=None):
         found, _ = self._sources()
         unreadable = None
         for source in found:
+            if slot is not None and slot != source.slot:
+                continue
             if source.slot and not source.db_path.exists():
                 continue
             try:
                 with _read_database(source.db_path) as db:
+                    if project_id is not None:
+                        if not _columns(db, "collection_batches"):
+                            continue
+                        row = db.execute("SELECT chat_id FROM collection_batches WHERE batch_id=?", (batch_id,)).fetchone()
+                        if not row or admin_sources.owner(found, source, row[0]).identity()["project_id"] != project_id:
+                            continue
                     value = _batch_detail(db, batch_id, source, found)
             except sqlite3.Error as exc:
                 unreadable = exc
                 continue
             if value is not None:
+                value["batch"]["source_slot"] = source.slot
                 _in_project(value["batch"], source, found)
                 for message in value["messages"]:
                     message["run_ids"] = [source.public(run_id) for run_id in message["run_ids"]]
