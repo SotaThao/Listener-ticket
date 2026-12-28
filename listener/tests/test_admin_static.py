@@ -375,6 +375,10 @@ window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
   const common = { configured: true, ok: true, csrf_token: "b".repeat(64), confirm_seconds: 0 };
   if (path === "/api/me") return reply(200, {});
+  if (path.startsWith("/api/agent-team/server-guide/")) {
+    const he = path.split("/").pop();
+    return reply(200, { ok: true, he, muc: [{ so: 1, ten: he === "macos" ? "Chuẩn bị tài khoản & tắt ngủ máy" : "Chuẩn bị máy chủ Linux & công cụ nền", loi: ["Không cần cài Orca hay công cụ AI trên máy chủ."], lenh: [{ cho: "Chạy bộ cài", lenh: he === "macos" ? "bash deploy/agent-team/install-agent-team-macos.sh install" : "sudo bash deploy/agent-team/install-agent-team.sh install" }] }] });
+  }
   if (path === "/api/agent-team") return reply(200, {
     ...common,
     chua_khoi_tao: MODE === "fresh",
@@ -461,6 +465,14 @@ TEAM_SETUP_FLOW = r"""
     // MODE === "setup": checklist open with required vs optional distinction
     expect($("team-card-setup").textContent.includes("Bắt buộc") && $("team-card-setup").textContent.includes("Nên có"), "required vs optional tags");
     expect(document.documentElement.scrollWidth <= innerWidth, "setup fits at " + innerWidth);
+
+    // Server setup guide opens inline inside #team-card-system and switches macOS <-> Linux
+    press("team-server-guide");
+    await until(() => $("team-card-system").textContent.includes("install-agent-team-macos.sh"), "macOS server guide shown");
+    press("team-server-guide-linux");
+    await until(() => $("team-card-system").textContent.includes("install-agent-team.sh"), "Linux server guide shown");
+    press("team-server-guide-close");
+    await until(() => !$("team-card-system").querySelector(".team-guide"), "server guide closed");
 
     // System restart dialog explains safe restart from latest step
     press("team-sys-restart-ba");

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { refreshHandoff } from '../bots/context.mjs'
 import { numbers, repeatedText } from '../bots/summary.mjs'
-import { guide, installCommand } from '../machines/guide.mjs'
+import { guide, installCommand, serverGuide } from '../machines/guide.mjs'
 import { openMachines, SYSTEMS } from '../machines/registry.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { cancelLogin, githubView, removeAccount } from './github-auth.mjs'
@@ -254,6 +254,11 @@ const ASKS = {
     if (!Object.hasOwn(SYSTEMS, he)) throw new Refused('data', 'Chọn Windows, Linux hoặc macOS.')
     return { he, muc: guide(he) }
   },
+  /** Server installation steps for macOS or Linux (works even before team.sqlite exists). */
+  'huong-dan-may-chu': (_, { he }) => {
+    if (!['linux', 'macos'].includes(he)) throw new Refused('data', 'Chọn Linux hoặc macOS.')
+    return { he, muc: serverGuide(he) }
+  },
   /** Full profile of one project for the Admin add/edit form. */
   'du-an': (team, { ma }) => {
     const home = dirname(file)
@@ -310,11 +315,15 @@ const ASKS = {
 const [file] = process.argv.slice(2)
 let answer, team
 try {
-  if (!file || !existsSync(file)) throw new Refused('missing', 'Chưa có dữ liệu của Agent system.') // openTeam would make an empty one
   const ask = JSON.parse(readFileSync(0, 'utf8'))
   if (!Object.hasOwn(ASKS, ask.op)) throw new Refused('data', 'Không có yêu cầu này.')
-  team = openTeam(file)
-  answer = { ok: true, ...await ASKS[ask.op](team, ask) }
+  if (ask.op === 'huong-dan-may-chu') {
+    answer = { ok: true, ...await ASKS[ask.op](null, ask) }
+  } else {
+    if (!file || !existsSync(file)) throw new Refused('missing', 'Chưa có dữ liệu của Agent system.') // openTeam would make an empty one
+    team = openTeam(file)
+    answer = { ok: true, ...await ASKS[ask.op](team, ask) }
+  }
 } catch (error) {
   if (!(error instanceof Refused)) console.error(error.stack)
   answer = error instanceof Refused ? { ok: false, code: error.code, message: error.message } : { ok: false, code: 'failed', message: 'Không đọc được dữ liệu của Agent system.' }

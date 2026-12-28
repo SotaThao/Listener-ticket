@@ -24,7 +24,7 @@ window.agentTeam = parts => {
     "tra-ban-sua": "Đã có bản sửa", "mat-may": "Mất kết nối máy", "nghiem-thu-dat": "Nghiệm thu đạt", "khong-dat": "Không đạt, sửa lại", "da-tao-pr": "Đã có PR", "ci-loi": "CI không đạt", "bat-dau-merge": "Bắt đầu merge",
     "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Trả lời",
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
-  let data = null, ticket = null, numbers = null, costs = null, costsDays = 7, costsBot = "all", costsAsked = 0, install = null, guide = null, ghNotice = null, tgNotice = null, scanNotice = null, scanningGroups = false, reportLink = null, projNotice = null, sysNotice = null;
+  let data = null, ticket = null, numbers = null, costs = null, costsDays = 7, costsBot = "all", costsAsked = 0, install = null, guide = null, serverGuide = null, ghNotice = null, tgNotice = null, scanNotice = null, scanningGroups = false, reportLink = null, projNotice = null, sysNotice = null;
   let pendingReqs = new Map(); // id -> action label for requests that exceeded 15s
   let listKey = "", bodyKey = "", stepKey = "", stepOf = "github", tgLeft = "", drawn = "", timer = 0, asked = 0, shown = false;
 
@@ -366,6 +366,47 @@ window.agentTeam = parts => {
     return cardWithId("team-card-setup", "Cài đặt", line(summaryText), list);
   }
 
+  const serverSystems = { macos: "macOS", linux: "Linux" };
+
+  async function openServerGuide(he) {
+    serverGuide = { he };
+    draw();
+    let next;
+    try {
+      const response = await request("/api/agent-team/server-guide/" + he);
+      if (!response) return;
+      if (!response.ok) throw new Error();
+      next = { he, muc: (await response.json()).muc };
+    } catch { next = { he, failed: true }; }
+    if (serverGuide?.he !== he || !data) return;
+    serverGuide = next;
+    draw();
+  }
+
+  function serverGuideNode() {
+    const panel = element("section", "team-guide"), head = element("div", "delivery-actions team-choices");
+    head.append(...Object.entries(serverSystems).map(([he, text]) => {
+      const button = deliveryButton(text, "", () => { void openServerGuide(he); }, "team-server-guide-" + he);
+      button.setAttribute("aria-pressed", String(serverGuide.he === he));
+      return button;
+    }), deliveryButton("Đóng hướng dẫn", "", () => { serverGuide = null; draw(); }, "team-server-guide-close"));
+    panel.append(element("h3", "", "Hướng dẫn cài máy chủ " + serverSystems[serverGuide.he]), head);
+    if (!serverGuide.muc) {
+      panel.append(line(serverGuide.failed ? "Chưa tải được hướng dẫn cài máy chủ. Bấm lại tên hệ điều hành để thử lại." : "Đang tải…"));
+      return panel;
+    }
+    const steps = element("ol", "team-steps");
+    for (const step of serverGuide.muc) {
+      const item = element("li"), title = element("div", "team-line");
+      title.append(element("strong", "", step.so + ". " + step.ten));
+      item.append(title, ...step.loi.map(line));
+      for (const { cho, lenh } of step.lenh) item.append(element("p", "agent-note", cho), secretCommand(lenh));
+      steps.append(item);
+    }
+    panel.append(steps);
+    return panel;
+  }
+
   function systemNode() {
     const sup = data.bo_chay || { chay: false, bot: {} };
     const caiDat = data.cai_dat || {};
@@ -399,15 +440,13 @@ window.agentTeam = parts => {
       return [about, deliveryTag(label, tone), sup.chay ? deliveryButton("Chạy lại", "", () => restartConfirm(ma, botNames[ma] || ma), "team-sys-restart-" + ma) : null];
     }) : null;
 
-    const actionsBar = sup.chay && entries.length
-      ? (() => {
-        const bar = element("div", "delivery-actions team-choices");
-        bar.append(deliveryButton("Chạy lại tất cả", "", () => restartConfirm("tat-ca", "tất cả bot"), "team-sys-restart-all"));
-        return bar;
-      })()
-      : null;
+    const actionsBar = element("div", "delivery-actions team-choices");
+    if (sup.chay && entries.length) actionsBar.append(deliveryButton("Chạy lại tất cả", "", () => restartConfirm("tat-ca", "tất cả bot"), "team-sys-restart-all"));
+    const guideBtn = deliveryButton("Hướng dẫn cài máy chủ", "", () => { if (serverGuide) { serverGuide = null; draw(); } else void openServerGuide("macos"); }, "team-server-guide");
+    guideBtn.setAttribute("aria-expanded", String(Boolean(serverGuide)));
+    actionsBar.append(guideBtn);
 
-    return cardWithId("team-card-system", "Tình trạng hệ thống", ...headParts, listNode, actionsBar);
+    return cardWithId("team-card-system", "Tình trạng hệ thống", ...headParts, listNode, actionsBar, serverGuide && serverGuideNode());
   }
 
   // --- telegram & reports -------------------------------------------------------
@@ -1973,7 +2012,7 @@ window.agentTeam = parts => {
       });
     }
     const boChayKey = data.bo_chay && { ...data.bo_chay, nhip: data.bo_chay.nhip ? Math.floor(data.bo_chay.nhip / 60000) : null };
-    const view = JSON.stringify(id === null ? { sec, ...data, only: onlyAgentTeam(), csrf_token: "", confirm_seconds: 0, bo_chay: boChayKey, numbers, costs, costsDays, costsBot, install: install?.lenh, guide, ghNotice, tgNotice, reportLink, projNotice, sysNotice,
+    const view = JSON.stringify(id === null ? { sec, ...data, only: onlyAgentTeam(), csrf_token: "", confirm_seconds: 0, bo_chay: boChayKey, numbers, costs, costsDays, costsBot, install: install?.lenh, guide, serverGuide, ghNotice, tgNotice, reportLink, projNotice, sysNotice,
       may_tram: data.may_tram && { ...data.may_tram, ds: data.may_tram.ds.map(({ luc, lenh_con, viec, ...item }) => ({ ...item, luc: ago(luc), con: Math.ceil((lenh_con ?? 0) / 60000), viec: viec?.chi_tiet })) },
       may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [sec, ticket.ticket, ticket.da_xem, ticket.tien_do]);
     if (view === bodyKey) return;
@@ -2030,6 +2069,6 @@ window.agentTeam = parts => {
     look: load,
     show() { main.hidden = false; shown = true; if (onlyAgentTeam() && section() === "costs" && (!costs || costs.days !== costsDays || costs.bot !== costsBot)) void loadCosts(costsDays, costsBot); if (data && chosen() === null) draw(); void load(); },
     hide() { main.hidden = true; shown = false; stepBox.close(); },
-    close() { asked++; costsAsked++; tgLeft = ""; clearTimeout(timer); stepBox.close(); $("team-step-body").replaceChildren(); main.hidden = true; shown = false; data = ticket = numbers = costs = install = guide = ghNotice = tgNotice = reportLink = projNotice = sysNotice = null; costsDays = 7; costsBot = "all"; pendingReqs = new Map(); listKey = bodyKey = drawn = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; if ($("nav-team-tickets-count")) $("nav-team-tickets-count").hidden = true; },
+    close() { asked++; costsAsked++; tgLeft = ""; clearTimeout(timer); stepBox.close(); $("team-step-body").replaceChildren(); main.hidden = true; shown = false; data = ticket = numbers = costs = install = guide = serverGuide = ghNotice = tgNotice = scanNotice = reportLink = projNotice = sysNotice = null; scanningGroups = false; costsDays = 7; costsBot = "all"; pendingReqs = new Map(); listKey = bodyKey = drawn = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; if ($("nav-team-tickets-count")) $("nav-team-tickets-count").hidden = true; },
   };
 };

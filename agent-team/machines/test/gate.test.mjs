@@ -10,7 +10,7 @@ import { changedFiles } from '../../bots/job.mjs'
 import { place, wait } from '../../bots/test/support.mjs'
 import { openTeam } from '../../core/team.mjs'
 import { desk as makeDesk, tend } from '../gate.mjs'
-import { guide } from '../guide.mjs'
+import { guide, serverGuide } from '../guide.mjs'
 import { handsOf } from '../hands.mjs'
 import { childrenOf } from '../main.mjs'
 import { trySample } from '../sample.mjs'
@@ -192,6 +192,23 @@ test('guide separates sudo npm from the sign-ins of the unprivileged machine use
       assert.match(steps[7].loi.join(' '), /command not found: brew/)
     }
   }
+})
+
+test('serverGuide covers macOS and Linux servers without requiring AI tools or Orca on the server', () => {
+  const mac = serverGuide('macos'), lin = serverGuide('linux')
+  assert.deepEqual(mac.map(s => s.so), [1, 2, 3, 4])
+  assert.deepEqual(lin.map(s => s.so), [1, 2, 3])
+  for (const steps of [mac, lin]) {
+    assert.ok(steps.every(step => step.ten && step.loi.length && step.lenh.every(item => item.cho && item.lenh)))
+    assert.match(steps[0].loi.join(' '), /không cần cài Orca, Playwright hay công cụ AI/)
+  }
+  const macCmds = mac.flatMap(s => s.lenh.map(x => x.lenh)).join('\n')
+  const linCmds = lin.flatMap(s => s.lenh.map(x => x.lenh)).join('\n')
+  assert.match(macCmds, /install-agent-team-macos\.sh install/)
+  assert.match(macCmds, /Homebrew\/install\/HEAD\/install\.sh/)
+  assert.match(macCmds, /brew install node python@3\.12 git gh/)
+  assert.doesNotMatch(macCmds, /sudo bash deploy\/agent-team\/install-agent-team-macos\.sh/)
+  assert.match(linCmds, /sudo bash deploy\/agent-team\/install-agent-team\.sh install/)
 })
 
 test('a machine is told nothing about the folders of the host, and the paths fit its own system', async t => {
