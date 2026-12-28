@@ -14,6 +14,8 @@ from .projects import ProjectError
 
 LOG = logging.getLogger(__name__)
 OPERATIONS = {"list", "scan", "freeze", "check", "save", "drafts", "main-preview"}
+# Only the dedicated Owner endpoints may issue these, never the generic /api/secrets/projects/* proxy.
+TICKET_OPERATIONS = {"manual-capability", "create-ticket", "confirm-analysis"}
 CONTROL = Path("/run/tg-triage-main/control.sock")
 REQUEST_LIMIT = 32768
 RESPONSE_LIMIT = 2**21
@@ -80,7 +82,8 @@ async def serve(db_path, command, *, control=False):
                         return
                 peer.check()
             try:
-                if (message.get("op") not in ({"take", "ready"} if control else OPERATIONS) or not isinstance(message.get("args"), dict)):
+                permitted = {"take", "ready"} if control else OPERATIONS | TICKET_OPERATIONS
+                if message.get("op") not in permitted or not isinstance(message.get("args"), dict):
                     raise ProjectError("bad_request")
                 response = await command(message["op"], message["args"])
             except ProjectError as exc:

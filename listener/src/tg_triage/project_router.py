@@ -6,7 +6,7 @@ import sqlite3
 import time
 from collections import deque
 
-from . import main_project, main_routes, project_ipc
+from . import main_project, main_routes, manual_commands, project_ipc
 from .project_worker import ProjectWorker, build_pipeline, project_config
 from .projects import ProjectError, ProjectRegistry, check_repository, group_ids, project_chats
 from .store import Store
@@ -20,6 +20,7 @@ class ProjectRouter:
         self.config, self.parent, self.client = config, parent, client
         self.events, self.react = events, react
         self.server = self.control_server = self.main_plan = None
+        self.manual_recovery = None
         self.workers = {}
         self.switching = {}
         self.groups = {}
@@ -123,6 +124,7 @@ class ProjectRouter:
                         except Exception as exc:
                             LOG.error("Project unavailable exception=%s", type(exc).__name__)
             self.server = await project_ipc.serve(self.config.db_path, self.command)
+            self.manual_recovery = asyncio.create_task(self._recover_manual())
             await self.start_control()
         except Exception as exc:
             LOG.error("Project Admin unavailable exception=%s", type(exc).__name__)
@@ -132,6 +134,9 @@ class ProjectRouter:
     async def close(self):
         self.closing = True
         self.ready.set()
+        if self.manual_recovery:
+            self.manual_recovery.cancel()
+            await asyncio.gather(self.manual_recovery, return_exceptions=True)
         if self.control_server:
             self.control_server.close()
             await self.control_server.wait_closed()
@@ -227,12 +232,35 @@ class ProjectRouter:
         finally:
             store.close()
 
+    async def _recover_manual(self):
+        # An interrupted publish leaves a confirmed request in SQLite. Replay only local work.
+        while not self.closing:
+            await asyncio.sleep(60)
+            if self.registry.broken or self.lock.locked() or self.closing:
+                continue
+            async with self.lock:
+                try:
+                    config = manual_commands.active(self)
+                    await asyncio.to_thread(manual_commands.drain, config)
+                except ProjectError:
+                    pass  # No active route or the Owner paused GĐ2.
+                except Exception as exc:
+                    LOG.warning("Admin ticket handoff unavailable exception=%s", type(exc).__name__)
+
     async def command(self, op, args):
-        if self.lock.locked() or self.closing:
+        if self.closing:
+            raise ProjectError("busy")
+        if op == "manual-capability":
+            if self.registry.broken:
+                raise ProjectError("invalid_state")
+            return await asyncio.to_thread(manual_commands.command, self, op, args)
+        if self.lock.locked():
             raise ProjectError("busy")
         async with self.lock:
             if self.registry.broken:
                 raise ProjectError("invalid_state")
+            if op in project_ipc.TICKET_OPERATIONS:
+                return await asyncio.to_thread(manual_commands.command, self, op, args)
             if op == "list":
                 return await self._status()
             if op == "scan":

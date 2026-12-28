@@ -204,7 +204,7 @@ export function formatUnifiedResult({ resultMd, intent = 'bug', uploaded = [], p
   ].join('\n').trim()
 }
 
-export function composeIssueBody({ existingBody = '', formattedMd, revTag, provider }) {
+export function composeIssueBody({ existingBody = '', formattedMd, revTag, provider, admin = false }) {
   const normalized = existingBody.replace(/\r\n/g, '\n')
   // Preserve leading GĐ1 Telegram tracking comment (e.g. <!-- tg:-1003936738808:64 -->)
   const tgMatch = normalized.match(/^(<!--\s*tg:[^>]+-->)\s*\n?/)
@@ -231,6 +231,11 @@ export function composeIssueBody({ existingBody = '', formattedMd, revTag, provi
     END_MARKER,
   ].join('\n')
 
+  if (admin) {
+    // The primary body (including the Admin source marker) is bound to the Listener receipt.
+    const primary = normalized.split(START_MARKER)[0].trimEnd()
+    return primary + '\n\n' + gd2Block + '\n'
+  }
   return [tgTag, gd2Block, tail].filter(Boolean).join('\n\n') + '\n'
 }
 
@@ -268,7 +273,9 @@ export async function publishTicketResult({
   if (!getResp.ok) throw new Error(`github_get_${getResp.status}`)
   const issue = await getResp.json()
   guard?.()
+  task.verifyAdmin?.(issue)
   const existingBody = issue.body || ''
+  if (!task.verifyAdmin && existingBody.startsWith('<!-- admin:')) throw new Error('unverified_admin_source')
   const revTag = `<!-- gd2-native-rev:${task.revSha} -->`
   if (!force && existingBody.includes(revTag)) {
     return { skipped: true, reason: 'already_published', issueNumber: task.issueNumber }
@@ -286,7 +293,7 @@ export async function publishTicketResult({
   }
 
   const formattedMd = formatUnifiedResult({ resultMd, intent: task.intent, uploaded, pngs, ticketDir: evidenceNote })
-  const nextBody = composeIssueBody({ existingBody, formattedMd, revTag, provider })
+  const nextBody = composeIssueBody({ existingBody, formattedMd, revTag, provider, admin: Boolean(task.verifyAdmin) })
 
   guard?.()
   const patchResp = await fetch(url, {

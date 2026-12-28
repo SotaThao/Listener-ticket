@@ -246,6 +246,8 @@ class DeliveryAdmin:
         ticket = self._view_of(number, overview)
         if ticket is None:
             raise Rejected(404, "not_found")
+        if action in flow.REPLY_ACTIONS and (ticket.get("source") or {}).get("kind") == "admin":
+            raise Rejected(409, "not_allowed")
         if self.profile and not narrow:
             if revision != ticket["revision"]:
                 raise Rejected(409, "revision_changed")

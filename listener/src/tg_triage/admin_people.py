@@ -46,7 +46,8 @@ ROUTES = {
         "review": (rf"/api/agent-reports/{NUMBER}/decision", "/api/delivery/commands"),
         "owner": ("/api/people", "/api/quota", "/api/secrets/(?!projects/).*",
                   "/api/secrets/projects/(?:list|scan|drafts|check|save|freeze|main-preview|main-save)",
-                  "/api/agent-reports/(?:models|vendors|stages|order)", "/api/prices(?:/(?:preview|check))?"),
+                  "/api/agent-reports/(?:models|vendors|stages|order|create)",
+                  rf"/api/agent-reports/{NUMBER}/confirm-analysis", "/api/prices(?:/(?:preview|check))?"),
     },
 }
 
@@ -111,7 +112,7 @@ def present(value, person, names, project=None):
             value[field + "_name"] = names.get(actor, "Chủ (phiên cũ)")
     if person["actor"] != OWNER:
         for key in ("cost_estimate", "usage", "provider", "models", "model", "effort", "capabilities",
-                    "revocable", "ops_alert", "off", "store_id"):
+                    "revocable", "ops_alert", "off", "store_id", "manual_create"):
             value.pop(key, None)
         # A ticket needs to explain whether work is running. The switches, their
         # revisions and the counters for undoing pending work stay with the Owner.
