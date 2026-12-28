@@ -9478,7 +9478,7 @@
     costs: { group: "Giám sát", title: "Chi phí" },
     metrics: { group: "Giám sát", title: "Số liệu" },
     projects: { group: "Tài nguyên & Cài đặt", title: "Dự án" },
-    machines: { group: "Tài nguyên & Cài đặt", title: "Máy trạm" },
+    machines: { group: "Tài nguyên & Cài đặt", title: "Hạ tầng" },
     telegram: { group: "Tài nguyên & Cài đặt", title: "Telegram & Kênh" },
     github: { group: "Tài nguyên & Cài đặt", title: "GitHub" },
   };

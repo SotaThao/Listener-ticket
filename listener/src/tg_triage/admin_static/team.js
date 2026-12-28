@@ -36,7 +36,7 @@ window.agentTeam = parts => {
   };
   const cardSections = {
     "team-card-setup": "overview", "team-card-system": "overview",
-    "team-card-projects": "projects", "team-card-machines": "machines",
+    "team-card-projects": "projects", "team-card-server": "machines", "team-card-machines": "machines",
     "team-card-telegram": "telegram", "team-card-channels": "telegram",
     "team-card-github": "github",
   };
@@ -341,7 +341,7 @@ window.agentTeam = parts => {
         nut: onlyAgentTeam() ? null : "Mở AI & Provider", mo: onlyAgentTeam() ? null : () => { location.hash = "#secrets/models"; } },
       { id: "may-tram", ten: "Máy trạm", bat_buoc: false, xong: hasMachine,
         thieu: "Chưa có máy trạm sẵn sàng nhận việc sửa mã.",
-        nut: "Thêm máy", mo: () => data.may_tram?.cong?.chay ? addMachine() : jumpTo("team-card-machines") },
+        nut: "Thêm máy trạm", mo: () => data.may_tram?.cong?.chay ? addMachine() : jumpTo("team-card-machines") },
     ];
 
     const doneCount = items.filter(item => item.xong).length;
@@ -368,17 +368,17 @@ window.agentTeam = parts => {
 
   const serverSystems = { macos: "macOS", linux: "Linux" };
 
-  async function openServerGuide(he) {
-    serverGuide = { he };
+  async function openServerGuide(he, where = "server") {
+    serverGuide = { he, where };
     draw();
     let next;
     try {
       const response = await request("/api/agent-team/server-guide/" + he);
       if (!response) return;
       if (!response.ok) throw new Error();
-      next = { he, muc: (await response.json()).muc };
-    } catch { next = { he, failed: true }; }
-    if (serverGuide?.he !== he || !data) return;
+      next = { he, where, muc: (await response.json()).muc };
+    } catch { next = { he, where, failed: true }; }
+    if (serverGuide?.he !== he || serverGuide?.where !== where || !data) return;
     serverGuide = next;
     draw();
   }
@@ -386,7 +386,7 @@ window.agentTeam = parts => {
   function serverGuideNode() {
     const panel = element("section", "team-guide"), head = element("div", "delivery-actions team-choices");
     head.append(...Object.entries(serverSystems).map(([he, text]) => {
-      const button = deliveryButton(text, "", () => { void openServerGuide(he); }, "team-server-guide-" + he);
+      const button = deliveryButton(text, "", () => { void openServerGuide(he, serverGuide.where); }, "team-server-guide-" + he);
       button.setAttribute("aria-pressed", String(serverGuide.he === he));
       return button;
     }), deliveryButton("Đóng hướng dẫn", "", () => { serverGuide = null; draw(); }, "team-server-guide-close"));
@@ -440,13 +440,14 @@ window.agentTeam = parts => {
       return [about, deliveryTag(label, tone), sup.chay ? deliveryButton("Chạy lại", "", () => restartConfirm(ma, botNames[ma] || ma), "team-sys-restart-" + ma) : null];
     }) : null;
 
+    const openInSystem = serverGuide?.where === "system";
     const actionsBar = element("div", "delivery-actions team-choices");
     if (sup.chay && entries.length) actionsBar.append(deliveryButton("Chạy lại tất cả", "", () => restartConfirm("tat-ca", "tất cả bot"), "team-sys-restart-all"));
-    const guideBtn = deliveryButton("Hướng dẫn cài máy chủ", "", () => { if (serverGuide) { serverGuide = null; draw(); } else void openServerGuide("macos"); }, "team-server-guide");
-    guideBtn.setAttribute("aria-expanded", String(Boolean(serverGuide)));
+    const guideBtn = deliveryButton("Hướng dẫn cài máy chủ", "", () => { if (openInSystem) { serverGuide = null; draw(); } else void openServerGuide("macos", "system"); }, "team-server-guide");
+    guideBtn.setAttribute("aria-expanded", String(openInSystem));
     actionsBar.append(guideBtn);
 
-    return cardWithId("team-card-system", "Tình trạng hệ thống", ...headParts, listNode, actionsBar, serverGuide && serverGuideNode());
+    return cardWithId("team-card-system", "Tình trạng hệ thống", ...headParts, listNode, actionsBar, openInSystem && serverGuideNode());
   }
 
   // --- telegram & reports -------------------------------------------------------
@@ -1622,7 +1623,11 @@ window.agentTeam = parts => {
     const uninit = () => deliveryCardBlock("Chưa khởi tạo", line("Bộ chạy Agent system chưa chạy lần nào trên máy chủ. Mở mục Tổng quan để xem hướng dẫn cài đặt và tình trạng hệ thống."),
       deliveryButton("Mở Tổng quan", "delivery-primary", () => { location.hash = "#agent-team"; }, "team-go-overview"));
     if (sec === "projects") return [pageHead("Dự án", "Quản lý kho mã, quy tắc sửa tệp và cấu hình triển khai của từng dự án."), data.chua_khoi_tao ? uninit() : projectsNode()];
-    if (sec === "machines") return [pageHead("Máy trạm", "Các máy chạy Agent, trạng thái cổng máy và tài khoản AI trên từng máy."), data.chua_khoi_tao ? uninit() : machinesNode()];
+    if (sec === "machines") return [
+      pageHead("Hạ tầng", "Cài đặt máy chủ điều phối và quản lý các máy trạm chạy Agent, cổng máy và tài khoản AI."),
+      serverSetupNode(),
+      data.chua_khoi_tao ? uninit() : machinesNode(),
+    ];
     if (sec === "telegram") return [pageHead("Telegram & Kênh", "Tài khoản Telegram kết nối, nơi nhận báo cáo và các kênh Listener theo dõi."), ...(data.chua_khoi_tao ? [uninit()] : [telegramNode(), channelsNode()])];
     if (sec === "github") return [pageHead("GitHub", "Tài khoản GitHub dùng để đọc mã nguồn, tạo PR và kiểm tra quyền ghi."), data.chua_khoi_tao ? uninit() : githubNode()];
     if (sec === "costs") return costsNodes();
@@ -1686,7 +1691,7 @@ window.agentTeam = parts => {
     over.append(box, " Thay máy cũ cùng tên (máy đã cài lại)");
     queueMicrotask(() => wrapControl(system));
     let wanted;
-    decide({ id: null, action: "may-them", title: "Thêm máy", ok: "Tạo lệnh cài", show: "team-card-machines", body: [line("Lệnh cài dùng một lần, trong 15 phút, cho một máy. Máy mới chưa nhận việc cho đến khi bạn duyệt."), dialogField("Tên máy", name), dialogField("Hệ điều hành", system), over],
+    decide({ id: null, action: "may-them", title: "Thêm máy trạm", ok: "Tạo lệnh cài", show: "team-card-machines", body: [line("Lệnh cài dùng một lần, trong 15 phút, cho một máy. Máy mới chưa nhận việc cho đến khi bạn duyệt."), dialogField("Tên máy", name), dialogField("Hệ điều hành", system), over],
       payload: () => (wanted = { ten: fieldValue("name").trim(), he: fieldValue("system"), thay: box.checked }),
       done: reply => { install = { ten: wanted.ten, lenh: reply.install.lenh, old: data }; void openGuide(wanted.he, wanted.ten); } });
   }
@@ -1765,11 +1770,32 @@ window.agentTeam = parts => {
     return [about, away ? deliveryTag("Mất kết nối", "danger") : null, live?.nghi ? deliveryTag("Bảo trì", "hold") : null, deliveryTag(item.kiem_lai ? "Chờ kiểm lại" : item.ten_trang_thai, item.kiem_lai ? "hold" : machineTones[item.trang_thai]), ...buttons, list];
   }
 
+  function serverSetupNode() {
+    const sup = data.bo_chay || { chay: false }, openInServer = serverGuide?.where === "server";
+    const statusText = data.chua_khoi_tao
+      ? "Bộ chạy Agent system chưa chạy lần nào trên máy chủ. Bấm Thêm máy chủ để xem hướng dẫn cài đặt."
+      : sup.chay
+        ? "Bộ chạy máy chủ đang hoạt động" + (sup.nhip ? " · nhịp gần nhất lúc " + when(sup.nhip) : "") + "."
+        : "Bộ chạy máy chủ chưa chạy (nhịp đã quá 15 giây hoặc chưa khởi động).";
+    const actions = element("div", "delivery-actions team-choices");
+    const addBtn = deliveryButton("Thêm máy chủ", "", () => { if (openInServer) { serverGuide = null; draw(); } else void openServerGuide("macos", "server"); }, "team-server-add");
+    addBtn.setAttribute("aria-expanded", String(openInServer));
+    actions.append(addBtn);
+    return cardWithId(
+      "team-card-server",
+      "Máy chủ",
+      actions,
+      line(statusText),
+      element("p", "agent-note", "Máy chủ điều phối chỉ chạy bộ điều phối và trang Admin trên macOS hoặc Linux, không cần cài Orca hay công cụ AI."),
+      openInServer && serverGuideNode(),
+    );
+  }
+
   function machinesNode() {
     const tram = data.may_tram || { ds: [], cong: { chay: false } }, live = new Map(data.may.map(machine => [machine.ten, machine])), here = tram.ds.filter(item => item.trang_thai !== "da-go"), known = new Set(tram.ds.map(item => item.ten));
     const actions = element("div", "delivery-actions team-choices"), info = infoButton("Hướng dẫn cài máy mới", () => { if (guide) { guide = null; draw(); } else void openGuide("windows"); }, "team-guide");
     info.setAttribute("aria-expanded", String(Boolean(guide)));
-    actions.append(deliveryButton("Thêm máy", "", addMachine, "team-may-add"), info);
+    actions.append(deliveryButton("Thêm máy trạm", "", addMachine, "team-may-add"), info);
     // Used, cancelled or too late. What was on the page before it was added does not know it yet.
     if (install && install.old !== data && !here.some(item => item.ten === install.ten && item.trang_thai === "cho-cai" && item.lenh_con)) install = null;
     const own = data.may.filter(machine => !known.has(machine.ten)); // started by hand next to the queue
