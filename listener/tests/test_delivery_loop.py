@@ -408,7 +408,10 @@ class Runner(unittest.TestCase):
     def test_the_runner(self):
         """gd2-native/test: the private copy, what is refused, what the checks decide."""
         folder = Path(__file__).resolve().parents[1] / "gd2-native" / "test"
-        result = subprocess.run([shutil.which("node"), "--test", *map(str, sorted(folder.glob("*.test.mjs")))],
+        files = sorted(folder.glob("*.test.mjs"))
+        if not files:
+            self.skipTest("no *.test.mjs files tracked in source")
+        result = subprocess.run([shutil.which("node"), "--test", *map(str, files)],
                                 capture_output=True, encoding="utf-8", timeout=170,
                                 env=dict(os.environ, MICROBIG_GIT=shutil.which("git")))
         self.assertEqual(result.returncode, 0, result.stdout[-6000:])
