@@ -6,6 +6,10 @@ const node = {
   linux: 'curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs git',
   macos: 'brew install node git',
 }
+const homebrew = [
+  { cho: 'Cài Homebrew (nếu máy chưa có brew)', lenh: '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"' },
+  { cho: 'Nạp brew và node vào PATH của zsh (chạy trên cả tài khoản quản trị và agent)', lenh: '[ -x /opt/homebrew/bin/brew ] && B=/opt/homebrew/bin/brew || B=/usr/local/bin/brew; [ -x "$B" ] && eval "$($B shellenv)" && (grep -Fq "$B shellenv" ~/.zprofile 2>/dev/null || printf \'eval "$(%s shellenv)"\\n\' "$B" >> ~/.zprofile)' },
+]
 const home = { windows: '$HOME\\.agent-team', linux: '~/.agent-team', macos: '~/.agent-team' }
 const sleep = {
   windows: ['Mở PowerShell bằng quyền quản trị rồi chạy:', 'powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0'],
@@ -38,15 +42,16 @@ const agents = he => `${he === 'windows' ? '' : 'sudo '}npm install -g @openai/c
 export function guide(he) {
   const [tools, chromium] = browser(he)
   return [
-    { so: 1, ten: 'Chuẩn bị máy', ma: ['dia', 'ngu'], loi: ['Cần trống ít nhất 10 GB. Máy không được tự ngủ khi cắm điện.', sleep[he][0]], lenh: [{ cho: 'Tắt chế độ ngủ', lenh: sleep[he][1] }] },
+    { so: 1, ten: 'Chuẩn bị máy', ma: ['dia', 'ngu'], loi: ['Cần trống ít nhất 10 GB. Máy không được tự ngủ khi cắm điện.', sleep[he][0], ...(he === 'macos' ? ['Máy Mac mới cần cài Homebrew và nạp PATH cho zsh trước khi chạy các lệnh brew, node, npm.'] : [])], lenh: [{ cho: 'Tắt chế độ ngủ', lenh: sleep[he][1] }, ...(he === 'macos' ? homebrew : [])] },
     { so: 2, ten: 'Mạng', ma: ['mang'], loi: ['Máy phải vào cùng mạng Tailscale với máy chủ. Đăng nhập Tailscale bằng tài khoản của bạn.'], lenh: [{ cho: 'Cài Tailscale', lenh: network[he] }] },
     { so: 3, ten: 'Tài khoản cho agent', ma: ['tai-khoan'], loi: ['Agent chạy bằng một tài khoản riêng của máy, không có quyền quản trị và không có dữ liệu cá nhân.', user[he][0]], lenh: user[he][1] ? [{ cho: 'Tạo tài khoản', lenh: user[he][1] }] : [] },
     { so: 4, ten: 'Orca', ma: ['orca'], loi: [orca[he][0], 'Máy nhận việc qua Orca: mỗi ticket một worktree riêng, bạn mở Orca là thấy agent đang làm gì.', 'Muốn xem máy này từ Orca trên máy khác hoặc điện thoại: ở máy này vào Settings, Remote Orca Servers, tạo liên kết ghép máy rồi mở ở máy kia. Liên kết đó như mật khẩu, không gửi qua chat.'], lenh: orca[he][1] },
-    { so: 5, ten: 'Công cụ', ma: ['git', 'trinh-duyet'], loi: ['Cần Node 22.13 trở lên và Git. Cài hai công cụ này bằng tài khoản quản trị.', 'Hai lệnh sau chạy bằng tài khoản agent.'], lenh: [{ cho: 'Cài Node và Git', lenh: node[he] }, { cho: 'Cài Playwright', lenh: tools }, { cho: 'Cài trình duyệt chụp ảnh', lenh: chromium }] },
+    { so: 5, ten: 'Công cụ', ma: ['git', 'trinh-duyet'], loi: ['Cần Node 22.13 trở lên và Git. Cài hai công cụ này bằng tài khoản quản trị.', ...(he === 'macos' ? ['Khi chuyển sang tài khoản agent trên Mac Apple Silicon, chạy lại lệnh nạp PATH ở bước 1 nếu Terminal báo thiếu node hoặc npm.'] : []), 'Hai lệnh sau chạy bằng tài khoản agent.'], lenh: [{ cho: 'Cài Node và Git', lenh: node[he] }, { cho: 'Cài Playwright', lenh: tools }, { cho: 'Cài trình duyệt chụp ảnh', lenh: chromium }] },
     { so: 6, ten: 'Tài khoản AI', ma: ['ai'], loi: ['Đăng nhập trong Orca, ngay trên máy này, bằng tài khoản agent. Không chép tệp đăng nhập từ máy khác.', 'Mỗi hãng thêm được nhiều tài khoản: chạy lại lệnh cho từng tài khoản. Máy chọn tài khoản còn nhiều hạn mức nhất và tự đổi khi một tài khoản hết. Bạn tắt từng tài khoản được ở dòng của máy.', 'Chỉ cần đăng nhập hãng của model bạn chọn cho bước sửa.', ...(he === 'windows' ? [] : ['Lệnh đầu cần quyền quản trị nên chạy bằng tài khoản quản trị của máy. Các lệnh sau chạy bằng tài khoản agent.'])],
       lenh: [{ cho: 'Cài chương trình của Codex và Claude', lenh: agents(he) }, { cho: 'Thêm tài khoản Codex', lenh: `${cli[he]} account add --agent codex` }, { cho: 'Thêm tài khoản Claude', lenh: `${cli[he]} account add --agent claude` }, { cho: 'Xem tài khoản và hạn mức', lenh: `${cli[he]} account list` }] },
     { so: 7, ten: 'Kết nối', ma: [], loi: ['Bấm "Thêm máy" để lấy lệnh cài. Chạy lệnh đó bằng tài khoản agent' + (he === 'windows' ? ', trong PowerShell.' : ', trong Terminal.'), 'Lệnh dùng được một lần, trong 15 phút, cho một máy.'], lenh: [] },
     { so: 8, ten: 'Xử lý lỗi', ma: [], loi: ['Mục nào chưa đạt thì sửa trên máy đó. Trong lúc chờ duyệt, máy tự kiểm lại mỗi phút và kết quả hiện ngay trên trang này.',
+      ...(he === 'macos' ? ['"command not found: brew / node / npm": cài Homebrew và chạy lại lệnh nạp PATH ở bước 1 trên tài khoản đang mở Terminal.'] : []),
       '"Không tới được cổng máy": Tailscale chưa bật, hoặc cổng máy trên máy chủ chưa chạy.', '"Lệnh cài đã dùng, đã hủy hoặc quá 15 phút": tạo lệnh mới.',
       '"Orca đang tắt": mở Orca bằng tài khoản agent. Việc đang làm được giữ và làm tiếp khi Orca chạy lại.',
       'Việc mẫu không đạt: đọc lý do ở dòng của máy, sửa, rồi bấm "Kiểm lại".'], lenh: [{ cho: 'Tự kiểm trên máy', lenh: he === 'windows' ? 'node "$HOME\\.agent-team\\app\\agent-team\\machines\\worker.mjs" kiem' : 'node ~/.agent-team/app/agent-team/machines/worker.mjs kiem' }] },
