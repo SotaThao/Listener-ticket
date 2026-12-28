@@ -6,6 +6,43 @@ Keep configs, credentials, sessions, browser profiles and backups outside Git.
 
 For GĐ2 on `gw-01`, check the [capture records and release checklist](../Docs/04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md) and the [worker deployment and rollback runbook](../Docs/02-engineering/gd2-runtime-noissue_runbook_261216_v1.0.0.md) for the reviewed commit. Verify free space and worker write access beside `[gd2].db_path`. Keep the two private journal files outside the image vault.
 
+## Máy chủ Agent system trên macOS
+
+Dùng tài khoản chuẩn riêng đã đăng nhập vào giao diện macOS, không dùng sudo.
+Hai LaunchAgent chạy từ lúc đăng nhập đến khi đăng xuất. Khi máy ngủ dịch vụ
+sẽ gián đoạn. Kiểm tra `pmset -g custom` và chỉnh trong System Settings nếu cần.
+Bộ cài chỉ cảnh báo. Cần Node 22.13 trở lên có `node:sqlite` (khuyến nghị 24),
+Python 3.11+ có venv, git và gh trên PATH. Mỗi bản cài Telethon và Pillow vào
+venv riêng. Có thể dùng Homebrew trên Apple Silicon hoặc Intel.
+
+```bash
+installer=deploy/agent-team/install-agent-team-macos.sh
+bash "$installer" install --dia-chi 127.0.0.1 --cong-admin 8788 --cong-may 8790
+bash "$installer" enable
+bash "$installer" status
+```
+
+Mặc định Admin chỉ nghe tại `http://127.0.0.1:8788/` và cổng máy trạm tắt.
+Để bật cả hai, khi cài lần đầu thay địa chỉ bằng IPv4 Tailscale đã gán cho máy
+trong `100.64.0.0/10`. Giới hạn quyền truy cập hai cổng bằng ACL của tailnet.
+Nhập mật khẩu hai lần ở terminal. Chỉ bản băm scrypt được lưu tại
+`~/Library/Application Support/AgentTeam/config/secrets/admin-password` (0600).
+Admin chỉ phục vụ Agent system. Hai dịch vụ cùng UID nên đọc được tệp của nhau.
+Không có sandbox bwrap trên macOS. Bộ cài chặn lệnh cần sandbox cục bộ bằng
+`/usr/bin/false`. Cần cấu hình `config/models.json` và môi trường thực thi
+cách ly phù hợp trước khi giao các tác vụ cần model hoặc chạy mã dự án.
+
+* Nâng cấp bằng cách chạy lại `install` từ nguồn mới rồi `enable`. Cấu hình cũ
+  được giữ nguyên, kể cả địa chỉ và cổng. `install` chỉ chuẩn bị `staged`.
+  `enable` dừng dịch vụ, sao lưu SQLite, thử bản mới và đổi `current` khi
+  nhịp bot và HTTP đạt. Nếu lỗi, bộ cài thử khởi động lại bản đang chạy trước đó.
+* `bash "$installer" rollback` bật `previous`. Dữ liệu không tự hạ phiên bản.
+  Giữ tối đa năm bản sao `team.sqlite` trong `data/backups`. Xem lỗi trong
+  `data/*.log` dưới thư mục AgentTeam. Bảo vệ cả bản sao và nhật ký.
+* `bash "$installer" disable` dừng và gỡ hai LaunchAgent khỏi phiên đăng nhập.
+  `enable` bật lại. `bash "$installer" remove` gỡ thêm mã và venv trong
+  `releases`, giữ nguyên `config` và `data`.
+
 ## Build stages from one commit
 
 ~~~sh

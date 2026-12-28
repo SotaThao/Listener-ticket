@@ -1,2 +1,5 @@
 start-console.sh text eol=lf
 listener/assistant/*.md text eol=lf
+deploy/agent-team/*macos* text eol=lf
+deploy/test_agent_team_macos_install.py text eol=lf
+.github/scripts/test_agent_team_macos_install.py text eol=lf

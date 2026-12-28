@@ -14,8 +14,6 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
-from agentfleet_common.ai_transport import redact
-
 from .router_transport import CAPTURE_TEXT_BYTES, CAPTURE_TRUNCATION, bounded_text
 
 LOG = logging.getLogger(__name__)
@@ -35,6 +33,9 @@ def capture_text(text):
     """Redact JSON strings (including escapes) while preserving the original layout."""
     if text is None:
         return None
+    # Standalone Agent Team Admin never captures Listener text. Still require
+    # the real redactor before processing any text, with no plaintext fallback.
+    from agentfleet_common.ai_transport import redact
 
     def clean(match):
         try:

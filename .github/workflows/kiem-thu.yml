@@ -216,3 +216,27 @@ jobs:
 
       - name: Chạy bài cài thật trên máy Linux dùng một lần
         run: sudo -E /usr/bin/python3 -u -B .github/scripts/test_agent_team_linux_install.py
+
+  agent-team-macos-install:
+    name: agent-team · Cài thử macOS (launchd)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Kiểm script và LaunchAgents
+        run: |
+          command -v shellcheck || brew install shellcheck
+          command -v gh || brew install gh
+          bash -n deploy/agent-team/install-agent-team-macos.sh
+          shellcheck -S warning deploy/agent-team/install-agent-team-macos.sh
+          python3 -B -m unittest -v deploy.test_agent_team_macos_install
+      - name: Cài thử và kiểm tra phục hồi bằng launchctl
+        run: python3 -u -B .github/scripts/test_agent_team_macos_install.py
