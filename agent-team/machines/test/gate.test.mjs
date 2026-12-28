@@ -186,6 +186,11 @@ test('guide separates sudo npm from the sign-ins of the unprivileged machine use
       assert.match(ai.loi.join(' '), /Lệnh đầu.*quản trị.*lệnh sau.*agent/)
       for (const item of ai.lenh.slice(1)) assert.doesNotMatch(item.lenh, /sudo/)
     }
+    if (os === 'macos') {
+      assert.ok(steps[0].lenh.some(item => /Homebrew\/install\/HEAD\/install\.sh/.test(item.lenh)), 'macOS guide includes Homebrew install')
+      assert.ok(steps[0].lenh.some(item => /\/opt\/homebrew\/bin\/brew/.test(item.lenh) && /~\/\.zprofile/.test(item.lenh)), 'macOS guide includes zsh PATH setup')
+      assert.match(steps[7].loi.join(' '), /command not found: brew/)
+    }
   }
 })
 
