@@ -13,15 +13,20 @@ umask 022
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
 root=/data/agent-vendors; data=/data/agentfleet/microbig; work=$data/work/vendor-login; tmp=$root/.new/.tmp
 settings=/var/lib/microbig-review/decisions/microbig-models.json; chosen=/etc/tg-triage/secrets; catalog=/run/microbig-models/catalog.json
+py=${VENDOR_PYTHON:-/opt/agentfleet/listener/.venv/bin/python}; [ -x "$py" ] || py=python3
 die() { echo "$*" >&2; exit 10; } # 10 tells vendor_connect.py that the last line is meant for the person
 [ "$(id -u)" = 0 ] || die "Cần chạy bằng sudo"
 # The key the bot itself calls DeepSeek with. Its scope says whose key it is: the bot may use another provider.
-bot_key() { jq -er 'select(.scope | startswith("deepseek|https://api.deepseek.com")) | .key | select(test("^[!-~]+$"))' "$chosen/model-key.json" 2>/dev/null; }
+bot_key() { jq -er 'select((.scope | type == "string") and (.scope | test("^deepseek\\|https://api\\.deepseek\\.com(?:/|$)"))) | .key | select(test("^[!-~]+$"))' "$chosen/model-key.json" 2>/dev/null; }
 if [ "$1" = bot-key ]; then
   exec {lock}< "$here/add-vendor.sh"; flock $lock # after a connection that is being made, which may use the old key
   login=$root/deepseek/login
   [ -e "$login/bot" ] || exit 0 # not connected, or with a key of its own
-  key=$(bot_key) || die "Bot không còn khóa DeepSeek, DeepSeek giữ khóa cũ"
+  if ! key=$(bot_key); then
+    runuser -u tglistener -- rm -f "$login/bot"
+    echo "Bot không còn khóa DeepSeek; đã tắt đồng bộ tự động và giữ khóa cũ của DeepSeek."
+    exit 0
+  fi
   # A run that starts now reads the old file or the new one, never half of it.
   printf 'DEEPSEEK_API_KEY=%s\n' "$key" | runuser -u tglistener -- bash -c 'umask 077; cd "$0" && cat > env.new && mv env.new env' "$login"
   echo "Đã chuyển khóa mới của bot cho DeepSeek."
@@ -34,7 +39,7 @@ live=$root/$name; new=$root/.new/$name; login=$new/login
 said=$(jq -r '.label // empty' "$live/vendor.json" 2>/dev/null) || true; label=${said:-$label}
 file=$(realpath -m -- "${2:-$here/vendors/$name.json}"); folder=${3:+$(realpath -e -- "$3")}
 cd /
-exec {lock}< "$here/add-vendor.sh"; flock -n $lock || die "Đang kết nối một vendor khác, hãy đợi xong rồi thử lại"
+exec {lock}< "$here/add-vendor.sh"; flock -w 12 $lock || die "Đang kết nối hoặc kiểm tra hạn mức một vendor khác, hãy đợi xong rồi thử lại"
 idle() { # tg-vendor-quota.service runs a CLI for some seconds
   local try
   for try in {1..10}; do pgrep -f "$live/program" >/dev/null || return 0; sleep 1; done
@@ -54,7 +59,9 @@ if [ $action = remove ]; then
   ! grep -qE "(^|\| )$name:" "$chosen/codex-model" 2>/dev/null \
     || die "Code Repro đang dùng model của $label, hãy chọn model khác trước"
   rm -rf "$live" "$new"
-  systemctl start microbig-models.service || true
+  systemctl start microbig-models.service || die "Đã gỡ $label nhưng Admin chưa cập nhật được danh sách model"
+  [ ! -e "$catalog" ] || ! jq -e --arg v "$name:" '.options | keys | any(startswith($v))' "$catalog" >/dev/null 2>&1 \
+    || die "Đã gỡ $label nhưng danh sách model của Admin vẫn còn $label"
   echo "Đã gỡ $label."
   exit
 fi
@@ -91,6 +98,100 @@ as_service() { # the restrictions of microbig-gd2.service and microbig-gd3.servi
     -p Environment="MICROBIG_DATA=$data" -p Environment="MICROBIG_VENDORS=$root/.new" "$here/microbig-sandbox.sh" "$@" {lock}<&- # a CLI may leave something running
 }
 
+unpack_tgz() {
+  "$py" -I -B - "$1" "$2" <<'PY'
+import os
+from pathlib import Path
+import sys
+import tarfile
+
+MAX_ENTRIES = 5000
+MAX_BYTES = 1024 * 1024 * 1024
+CHUNK = 1024 * 1024
+
+archive, dest_arg = sys.argv[1], sys.argv[2]
+dest = Path(dest_arg).resolve(strict=True)
+if not dest.is_dir():
+    raise SystemExit("destination is not a directory")
+
+
+def safe_rel(raw):
+    if not raw or "\x00" in raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise SystemExit("invalid archive path")
+    if raw.startswith("/") or "\\" in raw:
+        raise SystemExit("unsafe archive path")
+    parts = [p for p in raw.split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        raise SystemExit("path traversal in archive")
+    return parts
+
+
+def ensure_dir(parts):
+    cur = dest
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise SystemExit("symlink in destination path")
+        if cur.exists():
+            if not cur.is_dir():
+                raise SystemExit("non-directory blocks directory")
+        else:
+            cur.mkdir(mode=0o755)
+        os.chmod(cur, 0o755)
+    if not cur.resolve(strict=True).is_relative_to(dest):
+        raise SystemExit("destination escape")
+    return cur
+
+
+entries = 0
+total = 0
+files = 0
+with tarfile.open(archive, "r:gz") as tf:
+    for member in tf:
+        entries += 1
+        if entries > MAX_ENTRIES:
+            raise SystemExit("too many archive entries")
+        if member.isdir():
+            parts = safe_rel(member.name)
+            if parts:
+                ensure_dir(parts)
+            continue
+        if not member.isreg():
+            raise SystemExit("unsupported archive entry type")
+        parts = safe_rel(member.name)
+        if not parts:
+            raise SystemExit("invalid file path")
+        parent = ensure_dir(parts[:-1])
+        target = parent / parts[-1]
+        if target.is_symlink() or target.exists():
+            raise SystemExit("duplicate or conflicting archive entry")
+        mode = 0o755 if (member.mode & 0o111) else 0o644
+        src = tf.extractfile(member)
+        if src is None:
+            raise SystemExit("unreadable archive entry")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        with src:
+            fd = os.open(target, flags, mode)
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    while True:
+                        block = src.read(CHUNK)
+                        if not block:
+                            break
+                        total += len(block)
+                        if total > MAX_BYTES:
+                            raise SystemExit("archive exceeds size limit")
+                        out.write(block)
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+        os.chmod(target, mode)
+        files += 1
+if files < 1:
+    raise SystemExit("archive contains no regular files")
+PY
+}
+
 echo "1/2 Chương trình"
 release() { jq -c '[.download, .checksum, .npm]' "$1/vendor.json" 2>/dev/null; }
 wanted=$(jq -c '[.download, .checksum, .npm]' "$file")
@@ -117,8 +218,8 @@ else
   curl -fL --progress-bar --max-time 900 "$url" -o "$got" || die "Máy chủ chưa tải được chương trình của $label. Hãy thử lại sau."
   echo "${sum#*:}  $got" | "${sum%%:*}sum" --check --quiet || die "Chương trình tải về của $label không đúng mã kiểm nên không dùng."
   case $url in
-  *.tar.gz | *.tgz) tar xzf "$got" --no-same-owner -C "$new/program" ;;
-  *.zip) unzip -q "$got" -d "$new/program" ;;
+  *.tar.gz | *.tgz) unpack_tgz "$got" "$new/program" || die "Máy chủ chưa giải nén được chương trình của $label. Hãy thử lại sau." ;;
+  *.zip) unzip -q "$got" -d "$new/program" || die "Máy chủ chưa giải nén được chương trình của $label. Hãy thử lại sau." ;;
   *) install -m 0755 "$got" "$new/program/$name" ;;
   esac
 fi
@@ -179,6 +280,15 @@ if [ -n "$keys$by_link" ]; then
     if jq -e --arg v "$variable" '(.login.token // {}) | has($v)' "$file" >/dev/null; then auth=login; fi
     printf '%s=%s\n' "$variable" "$answer" | in_login 'umask 077; cat > env'
   fi
+  if [ -n "$signing" ] && [ "$auth" = key ]; then
+    rc=0
+    runuser -u tglistener -- env HOME=/tmp "$py" -I -B -m tg_triage.vendor_quota --verify "$name" "$login/env" >/dev/null 2>&1 || rc=$?
+    case $rc in
+    0) ;;
+    2) die "$label không chấp nhận khóa này. Hãy kiểm tra lại khóa." ;;
+    *) die "Chưa kiểm tra được khóa với $label. Đã giữ nguyên cấu hình cũ, hãy thử lại sau." ;;
+    esac
+  fi
   unset answer shared
 fi
 
@@ -206,6 +316,8 @@ trap '' INT TERM HUP # from here on it is connected: too late to stop halfway
 rm -rf "$root/.old"; mkdir "$root/.old"
 [ ! -e "$live" ] || mv "$live" "$root/.old/$name"
 mv "$new" "$live"; signing=; rm -rf "$root/.old"
-systemctl start microbig-models.service || true
-jq -e --arg v "$name:" '.options | keys | any(startswith($v))' "$catalog" >/dev/null || die "Đã kết nối $label nhưng Admin chưa nhận danh sách model"
+systemctl start microbig-models.service || die "Đã kết nối $label nhưng Admin chưa cập nhật được danh sách model"
+now=$(date +%s)
+jq -e --arg v "$name:" --argjson now "$now" '(($now - (.at // 0)) | . >= -60 and . <= 60) and (.options | keys | any(startswith($v)))' "$catalog" >/dev/null \
+  || die "Đã kết nối $label nhưng Admin chưa nhận danh sách model mới"
 echo "Đã kết nối $label. Chọn model ở trang AI & Provider trên Admin, chạy thử rồi lưu."

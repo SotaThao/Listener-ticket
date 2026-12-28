@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.111 · **Updated**: 2026-12-28 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.112 · **Updated**: 2026-12-28 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -5343,8 +5343,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/trace.py": "3b4c55d7664a8024359c3a35113841c7af76e7770a1823dfe3843d3ea01d2ba0",
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
     "listener/src/tg_triage/vendor_chat.py": "0fb414d13d8c4b9826028ff9981945b6eb1d3e4f3d6f08df28dbc9ce16b1e7bf",
-    "listener/src/tg_triage/vendor_connect.py": "d2ed69275264f36eef5f545f0892ac2e030e918465d07f6139407172af3866e3",
-    "listener/src/tg_triage/vendor_quota.py": "960698fa56ecd48511118a42f4b3a009ca6ee5db05a87545ac0412b18c89f101",
+    "listener/src/tg_triage/vendor_connect.py": "40bbcc8a3f55f1b12965125c1cabc81f73abcf94a80b374c45c69d3486411eb0",
+    "listener/src/tg_triage/vendor_quota.py": "e407bd51792946f891186cf108899df14370599cb73f7ad6ceaed62219dedf56",
     "listener/src/tg_triage/workflow_model_smoke.py": "ee90463e16a0017ae60d3e8c9ce617a9e2cbc649f84720121ecc57d3e08de57b",
     "listener/src/tg_triage/workflow_models.py": "484e9a8cd1c76764cb988e308bf336c25c66122100117c34290a708aa0b65eb3",
     "listener/templates/delivery/replies.md": "266a6c333e51f1f27aca32eec17f878bd4f3235777e959ed949ccddf08fd0925",
@@ -5450,7 +5450,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "9af26da391df58f4816f4383bdbcbdc9dc12e17cb9bd3f8fe3e48b2249a95ea2"
+  "runtime_fingerprint": "123e29383195da6305161120b3a3fc2b40061a212c29578137316418ab14fcfb"
 }
 ```
 
@@ -5494,6 +5494,7 @@ flowchart TD
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
 | v1.18.111 | 2026-12-28 10:20 | Codex / Gemini / AlexChu | Cho phép **Chủ** (Owner) tạo ticket trực tiếp từ **Báo cáo Agent** cho dự án Microbig đang bật GĐ2 qua 5 lối mở (**+ Tạo ticket**, nút **+** đầu hai cột, thẻ **+ Add new** cuối **Cần bạn** và **Đã xác nhận**). Bổ sung trạng thái thu gọn **Cần bạn** / **Đã xác nhận**, chuyển tiếp **Xác nhận phân tích** giữ nguyên mã ticket, bỏ qua phân loại GĐ1 nhưng giữ đủ bước duyệt GĐ2/GĐ3. Bổ sung nguồn Admin xác thực riêng (`admin_tickets`, IPC riêng `manual-capability` / `create-ticket` / `confirm-analysis`, chống tạo trùng và đối chiếu GitHub theo `creator` thật), nâng cấp schema GĐ3 v2 và cô lập hoàn toàn phản hồi/cảnh báo Telegram cho ticket tạo từ Admin. |
+| v1.18.112 | 2026-12-28 16:00 | Gemini / Codex / AlexChu | Sửa lỗi kết nối hãng AI dùng OpenCode (`deepseek` và các nhà cung cấp trong `providers.json`) dưới `RestrictSUIDSGID=yes` trên Ubuntu 26.04/systemd 259: thay `tar xzf` bằng bộ giải nén Python `tarfile` có allowlist tệp thường/thư mục, chặn symlink/hardlink/path traversal, giới hạn số mục & dung lượng và bỏ bit SUID/SGID; kiểm tra API key trước khi thay thế kết nối đang chạy (giữ nguyên đăng nhập cũ khi lỗi, chấp nhận `balance_infos: []` cho tài khoản DeepSeek mới); bắt buộc `microbig-models.service` làm mới và kiểm độ tươi `catalog.json`; gỡ cờ `login/bot` sạch sẽ khi bot rời DeepSeek; siết ranh giới host `scope` của khóa bot, xóa bí mật đa lượt trong log `vendor_connect.py` và giữ `LOCK_SH` xuyên suốt lượt đọc qua `_settled(keep=True)` trong `vendor_quota.py` (tương thích ngược với `_settled()`). |
 | v1.18.110 | 2026-12-27 14:45 | Gemini / AlexChu | Đồng bộ trạng thái issue Microbig đã đóng sau bước đề xuất (tối đa 5 phút một lần bằng một lượt liệt kê), lưu thông tin đóng cùng các PR đã merge của tài khoản tin cậy, bỏ qua chạy GĐ2 cho issue đã đóng. Trang **Báo cáo Agent** đưa ticket đã đóng vào cột **Xong** với nhãn, dòng tóm tắt đầu trang và tiến trình theo bằng chứng có thật; sửa tràn khung trong **Chi tiết kỹ thuật**, rút gọn dòng xem trước, ẩn bộ lọc 0 mục, bỏ tên dự án lặp ở đầu danh sách và đổi nút **Làm mới** thành nút icon cùng hàng tiêu đề. |
 | v1.18.109 | 2026-12-27 12:05 | Codex / AlexChu | Chủ xem xu hướng chi phí theo giai đoạn và mở ticket tốn nhất trong từng cột. **Chi phí** và **Tổng quan** hiển thị mức thay đổi trên một dòng, chọn để xem giải thích. Bảng ticket nhóm thông tin theo từng ticket, ghi số lượt chưa có giá dưới số tiền tạm tính và cho chọn **Tốn nhất** hoặc **Mới nhất**. |
 | v1.18.108 | 2026-12-27 09:25 | Claude Code / AlexChu | Chủ duyệt, sửa hoặc bỏ qua giá đã tra được ngay trên **Chi phí**; model đã có đề xuất không còn hiện ở mục chưa có giá. Chủ đăng nhập được bằng tên `owner`. Tìm trong **Tin nhắn** không còn chậm dần theo bình phương số lượt. |

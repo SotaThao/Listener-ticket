@@ -62,6 +62,7 @@ Tài liệu Worker Agent Fleet không còn trong repo này (repo chỉ chứa t�
 - **Đổi quy tắc quyết định** (`rules/`): theo [`rules/README.md`](rules/README.md) §8 — tăng `version` trong header, thêm/sửa ví dụ trong `examples.md` cho mọi luật bị đổi, chạy `python -m unittest tests.test_rules_markdown` (trong `listener/`, `PYTHONPATH=src`) + toàn bộ test, cập nhật Business DOCS; chỉ chuyển `DRAFT → ACTIVE` khi Owner duyệt. Không đưa quyết định vào prompt hay code nếu nó thuộc về `rules/`; model chỉ nhận phần §5 của `rules/README.md`.
 - Không replay tin cũ, không tạo issue/notice thật để kiểm thử: dùng dry-run, fake tools và smoke script trong README (TG-32).
 - Offline PASS không chứng minh installed/live PASS; deploy THINKPAD cần evidence release, installed tests và service readback riêng.
+- **Không commit tệp `*test`:** mặc định không stage/commit tệp kiểm thử (`*.test`, `*.test.*`, `*_test.*`, `*-test.*`, `test_*.*`) mới hoặc chỉnh sửa tệp test có sẵn vào PR khi Owner không yêu cầu rõ; đặt script/test kiểm chứng ở thư mục scratch ngoài repo (chỉ chạy các tệp test đã theo dõi sẵn để kiểm chứng hồi quy).
 
 ## Giới hạn quyền
 

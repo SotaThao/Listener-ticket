@@ -100,9 +100,12 @@ def _row(name, about, loaded=None):
                 ways=[way for way, there in (("link", login.get("command")), ("key", keys)) if there] or ["none"])
 
 
+_BOT_DEEPSEEK_SCOPE = re.compile(r"^deepseek\|https://api\.deepseek\.com(?:/|$)")
+
+
 def _bot_has_key():
     """The bot may already call DeepSeek with a key of its own. add-vendor.sh reads it, this helper only looks whose it is."""
-    return str((_read(BOT_KEY) or {}).get("scope", "")).startswith("deepseek|https://api.deepseek.com")
+    return bool(_BOT_DEEPSEEK_SCOPE.match(str((_read(BOT_KEY) or {}).get("scope", ""))))
 
 
 def listing():
@@ -136,6 +139,7 @@ class Job:
         login = _login(self.vendor)
         self.host, self.terminal, self.opens = login.get("host"), login.get("terminal") is True, first == "m"
         self.raw, self.link, self.account, self.turn, self.stopped, self.result = "", None, None, 0, None, None
+        self.secrets = []
         self.changed = self.since = time.monotonic()
         self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         self.process = subprocess.Popen(
@@ -149,11 +153,17 @@ class Job:
             pass  # the loader has already ended, and its output says why
 
     def _write(self, text, end):
-        self.typed = text if len(text) > 5 else "\0"  # not for the log
+        if len(text) > 5 and text not in self.secrets:
+            self.secrets.append(text)
         try:
             os.write(self.process.stdin.fileno(), (text + end).encode())
         except OSError:
             raise RemoteError("job_expired") from None
+
+    def _scrub(self, text):
+        for secret in sorted(self.secrets, key=len, reverse=True):
+            text = text.replace(secret, "…")
+        return text
 
     def read(self):
         data = os.read(self.output, 65536)
@@ -244,7 +254,8 @@ class Job:
             self.result = dict(phase="cancelled")
         else:  # 10: the loader wrote its last line for the person
             self.result = dict(phase="failed", message=self.stopped or (last if code == 10 else f"Máy chủ chưa kết nối được {self.label}. Hãy thử lại sau."))
-        said = _ERROR.search(text.replace(self.typed, "…"))
+        said = _ERROR.search(self._scrub(text))
+        self.secrets.clear()
         print(f"vendor {self.vendor} {self.result['phase']} step={self.step} code={code}", _public(said[0]) if said and code else "",
               file=sys.stderr, flush=True)
         self.raw = ""
