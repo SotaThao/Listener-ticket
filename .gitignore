@@ -27,3 +27,10 @@ logs/
 
 # Portable source archives
 dist/
+
+# Không đưa các tệp kiểm thử (*test / *.test.*) mới lên source (tệp đã theo dõi trong git không bị ảnh hưởng)
+*.test
+*.test.*
+*_test.*
+*-test.*
+test_*.*

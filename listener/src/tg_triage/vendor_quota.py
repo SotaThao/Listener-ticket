@@ -243,34 +243,73 @@ def read_again(now=time.time):
     return ASKED.stat().st_mtime
 
 
-def _settled():
+def verify_key(name, env_path):
+    """Verify an API key before replacing a working connection. Returns ok, login or failed."""
+    if name not in ADDRESSES:
+        return "ok"
+    try:
+        variable, url, answer = ADDRESSES[name]
+        lines = Path(env_path).read_text(encoding="utf-8").splitlines()
+        key = next(line.partition("=")[2] for line in lines if line.startswith(variable + "="))
+        data = json.loads(_get(url, key))
+        if name == "deepseek" and isinstance(data, dict) and data.get("balance_infos") == []:
+            return "ok"
+        answer(data)
+        return "ok"
+    except Refused:
+        return "login"
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, StopIteration, InvalidOperation):
+        return "failed"
+
+
+def _settled(*, keep=False):
     """add-vendor.sh holds this lock while it connects or removes a provider. A CLI that runs then would look like a ticket."""
     import fcntl
     deadline = time.monotonic() + CONNECTING_S
-    with LOADER.open("rb") as stream:
+    stream = LOADER.open("rb")
+    try:
         while True:
             try:
                 fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if keep:
+                    return stream
+                fcntl.flock(stream, fcntl.LOCK_UN)
+                stream.close()
                 return True
             except BlockingIOError:
                 if time.monotonic() > deadline:
+                    stream.close()
                     return False
                 time.sleep(0.5)
+    except BaseException:
+        stream.close()
+        raise
 
 
 def main():
-    if not _settled():
+    held = _settled(keep=True)
+    if not held:
         print("vendor quota: a provider is being connected")
         return 0
     try:
-        before = _read(QUOTA, limit=_LIMIT)["providers"]
-    except (OSError, ValueError, KeyError):
-        before = {}
-    result = collect(before)
-    _publish(QUOTA, dict(v=1, providers=result))
+        try:
+            before = _read(QUOTA, limit=_LIMIT)["providers"]
+        except (OSError, ValueError, KeyError):
+            before = {}
+        result = collect(before)
+        _publish(QUOTA, dict(v=1, providers=result))
+    finally:
+        if hasattr(held, "close"):
+            try:
+                import fcntl
+                fcntl.flock(held, fcntl.LOCK_UN)
+            finally:
+                held.close()
     print("vendor quota", *(f"{name}={item['state']}" for name, item in result.items()))
     return 0
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--verify":
+        sys.exit({"ok": 0, "login": 2, "failed": 3}[verify_key(sys.argv[2], sys.argv[3])])
     sys.exit(main())
