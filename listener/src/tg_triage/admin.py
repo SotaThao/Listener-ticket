@@ -29,12 +29,13 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import admin_people as people, admin_sources, microbig_models
+from . import admin_people as people, admin_sources, manual_tickets, microbig_models, project_ipc
 from . import classification_log, codex_accounts, codex_quota, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
 from . import model_prices, price_admin, price_settings, vendor_quota
 from .admin_sources import MAIN, RUN_BASE
 from .delivery_flow import file_summary
 from .delivery_profiles import MICROBIG, NEXORA, TARGETS, profile
+from .projects import ProjectError
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, is_model, is_vendor, parse_route
@@ -1274,6 +1275,12 @@ def _ticket_titles(source, numbers):
                 urls = {f"https://github.com/{r}/issues/{number}".casefold() for r in (source.repo, source.ledger) if r}
                 if (row["issue_url"] or "").casefold() in urls and row["title"]:
                     titles.setdefault(number, _bounded(row["title"], 180))
+            if (len(titles) < len(set(numbers)) and source.project == _REPORT_REPO_ID
+                    and source.repo == _REPORT_REPO):
+                wanted = set(numbers)
+                for row in manual_tickets.rows(db, confirmed_only=False):
+                    if row["number"] in wanted and row["generation"] == _REPORT_GENERATION:
+                        titles.setdefault(row["number"], _bounded(row["title"], 180))
     return titles
 
 
@@ -1308,6 +1315,12 @@ def _ticket_request(source, number):
             WHERE decision='issue' AND issue_number=? AND issue_url=? COLLATE NOCASE
             ORDER BY received_at,message_id LIMIT 1""", (number, url)).fetchone()
         if not row:
+            if source.project == _REPORT_REPO_ID and source.repo == _REPORT_REPO:
+                found = manual_tickets.rows(db, confirmed_only=False, number=number)
+                if len(found) == 1 and found[0]["generation"] == _REPORT_GENERATION:
+                    item = found[0]
+                    return dict(kind="admin", text=_bounded(item["details"], 4096),
+                                received_at=item["created_at"], has_image=False, images=[])
             return None
         request = dict(chat_id=row["chat_id"], message_id=row["message_id"], text=_bounded(row["text"], 4096),
                        has_image=bool(row["has_image"]), images=[])
@@ -2165,13 +2178,18 @@ def _overview_fields(row, *fields):
     return {k: row[k] for k in fields if k in row}
 
 
-def _overview_reports(source):
+def _overview_reports(source, *, db_path=None):
     nx = profile(NEXORA) if source.project is None else None
-    reports = _agent_reports(source.agents, "/api/agent-reports", nx=nx)
+    source_db = None
+    if (not nx and source.project == _REPORT_REPO_ID and source.repo == _REPORT_REPO and db_path
+            and Path(source.db_path) == Path(db_path).parent / "projects" / _REPORT_GENERATION / "triage.sqlite3"):
+        source_db = source.db_path
+    reports = _agent_reports(source.agents, "/api/agent-reports", nx=nx, source_db=source_db, owner=False)
     rows = []
     for item in reports["items"]:
         row = _overview_fields(item, "number", "state", "headline", "title", "updated_at", "actions",
-                               "answerable", "gd2_state", "idle", "native", "closure")
+                               "answerable", "gd2_state", "idle", "native", "closure",
+                               "manual_source", "manual_status")
         if item.get("approved_revision"):
             row["approved_revision"] = True
         if item.get("line"):
@@ -2663,7 +2681,7 @@ def _public_workflow_models(value):
 # A cancel follows the ticket. Every other Owner decision follows one exact report revision.
 LOG = logging.getLogger(__name__)
 _REPORTS = profile(MICROBIG).reports
-_REPORT_REPO = "PersonalProjectJob/microbig"
+_REPORT_REPO = manual_tickets.REPO
 _REPORT_REPO_ID = int(MICROBIG)
 DECISIONS = ("approve", "reject", "refresh", "answer", "cancel")
 MODEL_ACTIONS = ("check", "save", "restore")
@@ -2672,7 +2690,7 @@ _REPORT_STATES = frozenset(("waiting-model", "model-blocked", "waiting-gd2", "gd
                             "cancelling", "cancelled"))
 
 
-_REPORT_GENERATION = "ac9e9f70348e4c04bd11cca287804e3b"
+_REPORT_GENERATION = manual_tickets.GEN
 _REPORT_ID = re.compile(r"[a-f0-9]{64}")
 _PATCH_LIMIT = 65536
 _PROGRESS_LIMIT = 4 << 20
@@ -3248,7 +3266,88 @@ def _agent_work(directory, number, data, nx=None):
     return view
 
 
-def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=None):
+def _manual_rows(source_db, floor):
+    if not source_db or not Path(source_db).is_file():
+        return {}
+    with suppress(sqlite3.Error, OSError), _read_database(source_db) as db:
+        return {row["number"]: row for row in manual_tickets.rows(db, confirmed_only=False)
+                if row["number"] > floor and row["generation"] == _REPORT_GENERATION
+                and row["project_id"] == MICROBIG}
+    return {}
+
+
+def _gd2_progress_info(directory, number):
+    with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
+        data = _progress_record(directory, number, "gd2", None)
+        status = data.get("status")
+        return (status if isinstance(status, str) else None), _count(data.get("updated_at"))
+    return None, 0
+
+
+def _manual_waiting_gd2(directory, number, item=None):
+    prog, _ = _gd2_progress_info(directory, number)
+    if prog in ("running", "publishing", "published", "done", "failed"):
+        return False
+    if item is not None:
+        if (item.get("state") != "waiting-gd2"
+                or item.get("gd2_state") in ("running", "publishing", "failed")
+                or (item.get("line") or {}).get("running")):
+            return False
+    return True
+
+
+def _manual_item(directory, row, full, owner=False):
+    seen = int(_timestamp(row["created_at"]) or 0)
+    title = _bounded(row["title"], 240)
+    if row["status"] == "mine":
+        view = dict(number=row["number"], state="manual-pending", title=title, seen=seen,
+                    started=0, completed=0, updated_at=seen, gd2_state="",
+                    manual_source=True, manual_status="mine")
+        if owner:
+            view["revision"] = row["revision"]
+    else:
+        prog, prog_at = _gd2_progress_info(directory, row["number"])
+        if prog in ("running", "publishing", "published", "done", "failed"):
+            view = dict(number=row["number"], state="waiting-gd2", title=title, seen=seen,
+                        started=0, completed=0, updated_at=max(seen, prog_at), gd2_state=prog,
+                        manual_source=True, progress=["gd2"], native=True)
+            if not full and prog in ("running", "publishing"):
+                view["line"] = dict(stage="gd2", running=True)
+        else:
+            view = dict(number=row["number"], state="waiting-gd2", title=title, seen=seen,
+                        started=0, completed=0, updated_at=seen, gd2_state="pending",
+                        manual_source=True, manual_status="confirm")
+            if owner:
+                view["revision"] = row["revision"]
+    _add_headline(view)
+    if full:
+        view.update(issue_url=row["url"], manual_details=_bounded(row["details"], 4096), tools=[],
+                    attempts=0, next=0, main="", gd2_sha="", model="", effort="",
+                    reason="", analysis_calls=0)
+    return view
+
+
+def _decorate_manual(directory, item, row, full, owner=False):
+    item["manual_source"] = True
+    if full:
+        item["manual_details"] = _bounded(row["details"], 4096)
+    if row["status"] == "confirm" and item["state"] == "waiting-gd2":
+        if _manual_waiting_gd2(directory, row["number"], item):
+            item["manual_status"] = "confirm"
+            if owner:
+                item["revision"] = row["revision"]
+        else:
+            prog, prog_at = _gd2_progress_info(directory, row["number"])
+            if (prog in ("running", "publishing", "failed")
+                    and item.get("gd2_state") not in ("running", "publishing", "failed")):
+                item["gd2_state"] = prog
+            if not full and prog in ("running", "publishing"):
+                item["line"] = dict(stage="gd2", running=True)
+            item["updated_at"] = max(item.get("updated_at", 0), prog_at)
+    return item
+
+
+def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=None, source_db=None, owner=False):
     match = re.fullmatch(r"/api/agent-reports(?:/([1-9][0-9]{0,9})(/preview\.png|/changes\.patch|/progress|/(?:before|after|live)\.png)?)?", path)
     if not match:
         return None
@@ -3257,23 +3356,44 @@ def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=No
     start = _review_start(directory, nx)
     enabled = _decision_enabled(directory, start, nx)
     groups = start.get("groups", ())
+    manual_rows = {} if nx else _manual_rows(source_db, start["floor"])
     if not match[1]:
-        numbers = sorted((int(m[1]) for p in directory.glob("issue-*.json")
-                          if (m := re.fullmatch(r"issue-([1-9][0-9]{0,9})\.json", p.name))
-                          and int(m[1]) > start["floor"]), reverse=True)
+        file_numbers = {int(m[1]) for p in directory.glob("issue-*.json")
+                        if (m := re.fullmatch(r"issue-([1-9][0-9]{0,9})\.json", p.name))
+                        and int(m[1]) > start["floor"]}
+        numbers = sorted(file_numbers | set(manual_rows), reverse=True)
         items = []
         for number in numbers[:100]:
-            try:
-                items.append(_report(directory, number, False, enabled, nx, groups))
-            except (OSError, ValueError, KeyError, TypeError, RecursionError):
-                items.append(dict(number=number, state="invalid", title=""))
+            if number in file_numbers:
+                try:
+                    item = _report(directory, number, False, enabled, nx, groups)
+                except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                    items.append(dict(number=number, state="invalid", title=""))
+                else:
+                    if number in manual_rows:
+                        _decorate_manual(directory, item, manual_rows[number], False, owner)
+                    items.append(item)
+            else:
+                items.append(_manual_item(directory, manual_rows[number], False, owner))
         return {"configured": True, **({} if nx else {"chat_id": start["group"]}), "items": items, "total": len(numbers),
                 **({"order": _queue_order(directory)} if enabled else {}),
                 **({"off": off} if enabled and (off := _stages_off(directory, nx)) else {})}
     number = int(match[1])
     if number <= start["floor"]:
         return None
-    item = _report(directory, number, not summary, enabled, nx, groups)
+    report_path = directory / f"issue-{number}.json"
+    if report_path.exists() or report_path.is_symlink() or number not in manual_rows:
+        item = _report(directory, number, not summary, enabled, nx, groups)
+        if number in manual_rows:
+            _decorate_manual(directory, item, manual_rows[number], not summary, owner)
+    elif match[2] is None:
+        return _manual_item(directory, manual_rows[number], not summary, owner)
+    elif match[2] == "/progress":
+        item = _manual_item(directory, manual_rows[number], False, owner)
+        return dict(number=number, state=item["state"],
+                    **{stage: _agent_progress(directory, number, stage, nx) for stage in ("gd2", "gd3")})
+    else:
+        return None
     if not match[2]:
         return item
     if match[2] == "/progress":
@@ -3447,6 +3567,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._personal_post(path)
         elif match := re.fullmatch(r"/api/agent-reports/([1-9][0-9]{0,9})/decision", self.path):
             self._agent_decision(int(match[1]))
+        elif self.path == "/api/agent-reports/create":
+            self._manual_ticket(None)
+        elif match := re.fullmatch(r"/api/agent-reports/([1-9][0-9]{0,9})/confirm-analysis", self.path):
+            self._manual_ticket(int(match[1]))
         elif self.path == "/api/agent-reports/order":
             self._agent_order()
         elif self.path == "/api/agent-reports/models":
@@ -3606,6 +3730,95 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(password, str) or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES:
             raise ValueError()
         return self.server.sessions.reauthenticate(password.encode(), self.client_address[0], sid=sid)
+
+    def _manual_db(self):
+        expected = Path(self.server.db_path).parent / "projects" / _REPORT_GENERATION / "triage.sqlite3"
+        found, _ = self._sources()
+        source = next((s for s in found if s.project == _REPORT_REPO_ID and s.repo == _REPORT_REPO
+                       and Path(s.db_path) == expected), None)
+        return source.db_path if source else None
+
+    def _manual_capability(self):
+        if not project_ipc.socket_path(self.server.db_path).is_socket():
+            return None
+        try:
+            reply = project_ipc.request(self.server.db_path, "manual-capability", {})
+        except (OSError, ValueError, TypeError, secret_ipc.RemoteError):
+            return None
+        if isinstance(reply, dict) and reply.get("generation") == _REPORT_GENERATION and "error" not in reply:
+            return {"generation": _REPORT_GENERATION}
+        return None
+
+    def _manual_ticket(self, number):
+        self.close_connection = True
+        sid, actor = self._change_allowed()
+        if sid is None:
+            return
+        if actor != people.OWNER:
+            self._json(403, {"error": "forbidden"})
+            return
+        if not self.server.project_posts.acquire(blocking=False):
+            self._json(429, {"error": "busy"}, retry_after=1)
+            return
+        try:
+            try:
+                args = self._read_secret_body(project_ipc.REQUEST_LIMIT - 128)
+                if args is None:
+                    return
+                confirm = number is not None
+                clean = manual_tickets.validate(args, confirm=confirm)
+            except (ProjectError, secret_ipc.RemoteError, ValueError, TypeError):
+                self._json(400, {"error": "invalid"})
+                return
+            if not self.server.sessions.valid(sid):
+                self._json(401, {"error": "unauthorized"})
+                return
+            try:
+                ready = _models_enabled(_REPORTS) and "gd2" not in _stages_off(_REPORTS)
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                ready = False
+            if not ready:
+                self._json(409, {"error": "unavailable"})
+                return
+            if not project_ipc.socket_path(self.server.db_path).is_socket():
+                self._json(503, {"error": "unavailable"})
+                return
+            op = "confirm-analysis" if confirm else "create-ticket"
+            payload = dict(clean, number=number) if confirm else clean
+            try:
+                reply = project_ipc.request(self.server.db_path, op, payload)
+            except (FileNotFoundError, ConnectionRefusedError):
+                self._json(503, {"error": "unavailable"})
+                return
+            except (OSError, ValueError, TypeError, secret_ipc.RemoteError):
+                self._json(503, {"error": "ambiguous"})
+                return
+            if not isinstance(reply, dict):
+                self._json(502, {"error": "ambiguous"})
+                return
+            if "error" in reply:
+                code = reply["error"]
+                status_map = {"invalid": 400, "bad_request": 400, "forbidden": 403,
+                              "conflict": 409, "unavailable": 409, "busy": 429,
+                              "github": 502, "ambiguous": 502}
+                if code in status_map:
+                    if code == "busy":
+                        self._json(429, {"error": "busy"}, retry_after=1)
+                    else:
+                        self._json(status_map[code], {"error": code})
+                else:
+                    self._json(502, {"error": "ambiguous"})
+                return
+            expected_status = "confirm" if confirm else clean["status"]
+            reply_num = reply.get("number")
+            if (reply.get("project_id") != MICROBIG or type(reply_num) is not int
+                    or not 0 < reply_num < 10**10 or (confirm and reply_num != number)
+                    or reply.get("status") != expected_status):
+                self._json(502, {"error": "ambiguous"})
+                return
+            self._json(200, {"project_id": MICROBIG, "number": reply_num, "status": reply["status"]})
+        finally:
+            self.server.project_posts.release()
 
     def _agent_order(self):
         """Moving a waiting ticket up or down starts, approves and sends nothing, and can be undone: the session is enough."""
@@ -4370,7 +4583,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "bad_request"})
                 return
             try:
-                result = _agent_reports(directory, path, nx=nx, **filters)
+                result = _agent_reports(directory, path, nx=nx,
+                                        source_db=None if nx else self._manual_db(),
+                                        owner=self.person["actor"] == people.OWNER, **filters)
             except FileNotFoundError:
                 result = None
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -4405,6 +4620,11 @@ class _Handler(BaseHTTPRequestHandler):
                         self._json(401, {"error": "unauthorized"})
                         return
                     result["csrf_token"] = context[0]
+                if (path == "/api/agent-reports" and not nx and result.get("configured")
+                        and self.person["actor"] == people.OWNER and "order" in result
+                        and "gd2" not in result.get("off", ())):
+                    if cap := self._manual_capability():
+                        result["manual_create"] = cap
                 self._json(200, result)
             return
         if path == "/api/me":
@@ -4583,7 +4803,7 @@ class _Handler(BaseHTTPRequestHandler):
             key = row["project_id"]
             row["progress"] = read("progress:" + key, lambda: _overview_progress(source))
             if source.agents:
-                row["reports"] = read("reports:" + key, lambda: _overview_reports(source))
+                row["reports"] = read("reports:" + key, lambda: _overview_reports(source, db_path=self.server.db_path))
                 row["delivery"] = read("delivery:" + key, lambda: _overview_delivery(self.server, source))
             people.present(row, self.person, {})
             projects.append(row)

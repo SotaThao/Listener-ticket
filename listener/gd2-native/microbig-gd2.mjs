@@ -1,5 +1,6 @@
 // GĐ2 for Microbig: the GĐ2 runner with Microbig's own role, source, token and account choice.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +18,7 @@ const asSent = text => text.replace(/\r/g, '').replace(/\u200b/g, '').replace(/\
   .replace(/&(lt|gt|amp);/g, (_, name) => ({ lt: '<', gt: '>', amp: '&' })[name])
 
 /** What the reporter wrote, word for word: GĐ1 keeps it in the ticket and hands over only a summary. */
-export async function originalMessages({ number, token, api = 'https://api.github.com', signal }) {
+export async function originalMessages({ number, token, api = 'https://api.github.com', signal, verifyAdmin }) {
   const get = async path => {
     let response
     try {
@@ -29,6 +30,11 @@ export async function originalMessages({ number, token, api = 'https://api.githu
   }
   const issue = await get('')
   if (issue?.state === 'closed') throw Object.assign(new Refused('closed', 'issue is closed'), { skipped: true })
+  if (verifyAdmin) {
+    verifyAdmin(issue)
+    return '' // All Admin input comes from the verified private request, never Telegram comments.
+  }
+  if (issue.body?.startsWith('<!-- admin:')) throw new Refused('admin-source')
   const first = /<summary>[^<]*Tin gốc[^<]*<\/summary>([\s\S]*?)<\/details>/.exec(issue.body || '')?.[1] || ''
   // Only what GĐ1 itself added, not what people discuss on the ticket.
   const later = (await get('/comments?per_page=100')).filter(c => c.user?.id === issue.user?.id
@@ -100,10 +106,23 @@ export function options(env = process.env) {
     },
     async beforeTicket({ ticketDir, task }, signal) {
       if (task.repo !== REPO) throw new Refused('repo')
-      const messages = await originalMessages({ number: task.issueNumber, token: token(), api: env.GD2_GITHUB_API_BASE || undefined, signal })
+      if (readFileSync(join(ticketDir, 'TASK.md'), 'utf8').includes('<!-- admin:')) {
+        // The isolated Listener module checks the live route, confirmed source, issue and exact folder.
+        // This host-side check runs again on the publisher's fresh GET before any external write.
+        task.verifyAdmin = issue => {
+          if (issue?.number !== task.issueNumber) throw new Refused('admin-source')
+          const check = spawnSync('/opt/agentfleet/listener/.venv/bin/python',
+            ['-I', '-B', '-m', 'tg_triage.manual_handoff', ticketDir],
+            { input: JSON.stringify(issue), timeout: 5000, stdio: ['pipe', 'ignore', 'ignore'] })
+          if (check.status !== 0) throw new Refused('admin-source')
+        }
+      }
+      const messages = await originalMessages({ number: task.issueNumber, token: token(), api: env.GD2_GITHUB_API_BASE || undefined,
+        signal, verifyAdmin: task.verifyAdmin })
       signal?.throwIfAborted()
       // Results of an earlier attempt must not pass for this one.
       for (const name of ['PLAN.json', 'RESULT.md']) rmSync(join(ticketDir, name), { force: true })
+      if (task.verifyAdmin) rmSync(join(ticketDir, 'context', 'messages.md'), { force: true })
       if (messages) writeFileSync(join(ticketDir, 'context', 'messages.md'), messages + '\n', { mode: 0o600 })
       const owner = join(ticketDir, 'context', 'owner.md')
       rmSync(owner, { force: true })

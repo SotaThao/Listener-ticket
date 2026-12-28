@@ -6,7 +6,20 @@ import os
 import secrets
 import sqlite3
 
-VERSION = 1
+VERSION = 2
+_TICKETS = """
+CREATE TABLE tickets(number INTEGER PRIMARY KEY,
+  activation_id INTEGER NOT NULL REFERENCES activations(id), issue_id INTEGER NOT NULL UNIQUE,
+  chat_id INTEGER, message_id INTEGER, topic_id INTEGER, source_sha TEXT, source_code TEXT,
+  verify_id TEXT, state TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, reason TEXT,
+  ticket_digest TEXT NOT NULL, report TEXT NOT NULL, report_revision TEXT, patch_sha TEXT,
+  content_changed INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
+  auto_merge_grant TEXT, auto_send_grant TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, admin_request_id TEXT UNIQUE,
+  UNIQUE(chat_id,message_id),
+  CHECK ((admin_request_id IS NULL AND chat_id IS NOT NULL AND message_id IS NOT NULL)
+      OR (admin_request_id IS NOT NULL AND chat_id IS NULL AND message_id IS NULL AND auto_send_grant IS NULL)));
+"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS policy(id INTEGER PRIMARY KEY CHECK(id=1), store_id TEXT NOT NULL, ledger_id TEXT,
   generation TEXT, enabled INTEGER NOT NULL DEFAULT 0, enabled_disable INTEGER NOT NULL DEFAULT 0,
@@ -19,14 +32,7 @@ CREATE TABLE IF NOT EXISTS policy(id INTEGER PRIMARY KEY CHECK(id=1), store_id T
   CHECK(enabled=1 OR (auto_merge=0 AND auto_send=0 AND ops_alert=0)));
 CREATE TABLE IF NOT EXISTS activations(id INTEGER PRIMARY KEY, generation TEXT NOT NULL, floor INTEGER NOT NULL,
   enabled_at TEXT NOT NULL, disabled_at TEXT);
-CREATE TABLE IF NOT EXISTS tickets(number INTEGER PRIMARY KEY,
-  activation_id INTEGER NOT NULL REFERENCES activations(id), issue_id INTEGER NOT NULL UNIQUE,
-  chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, topic_id INTEGER, source_sha TEXT, source_code TEXT,
-  verify_id TEXT, state TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, reason TEXT,
-  ticket_digest TEXT NOT NULL, report TEXT NOT NULL, report_revision TEXT, patch_sha TEXT,
-  content_changed INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
-  auto_merge_grant TEXT, auto_send_grant TEXT,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(chat_id,message_id));
+""" + _TICKETS + """
 CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(number),
   kind TEXT NOT NULL CHECK(kind IN('execute','patch','merge','reply')), pr INTEGER, head_sha TEXT, base_sha TEXT,
   draft_revision INTEGER, binding_sha TEXT NOT NULL, vector TEXT NOT NULL, command_id TEXT NOT NULL,
@@ -91,14 +97,37 @@ class Store:
         for pragma in ("journal_mode=WAL", "synchronous=FULL", "foreign_keys=ON", "busy_timeout=2000"):
             self.db.execute("PRAGMA " + pragma)
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, VERSION):
+        target = VERSION if schema is SCHEMA else 1  # Nexora owns its separate v1 schema.
+        if version not in range(target + 1):
             self.db.close()
             raise RuntimeError("delivery database version not supported")
         if version == 0:
-            self.db.executescript("BEGIN;" + schema + "PRAGMA user_version=1;COMMIT;")
+            self.db.executescript("BEGIN;" + schema + f"PRAGMA user_version={target};COMMIT;")
+        elif version == 1 and target == 2:
+            try:
+                self._upgrade_sources()
+            except BaseException:
+                self.db.close()
+                raise
         if fresh and os.name == "posix":
             os.chmod(path, 0o600)
         self.db.execute("INSERT OR IGNORE INTO policy(id,store_id) VALUES(1,?)", (secrets.token_hex(16),))
+
+    def _upgrade_sources(self):
+        """Rebuild only Microbig tickets to allow a source without Telegram identifiers."""
+        self.run("PRAGMA foreign_keys=OFF")
+        with self.tx():
+            self.run(_TICKETS.replace("CREATE TABLE tickets(", "CREATE TABLE tickets_v2("))
+            columns = [row["name"] for row in self.all("PRAGMA table_info(tickets_v2)")][:-1]
+            if columns != [row["name"] for row in self.all("PRAGMA table_info(tickets)")]:
+                raise RuntimeError("unexpected delivery tickets schema")
+            self.run("INSERT INTO tickets_v2 SELECT *, NULL FROM tickets")
+            self.run("DROP TABLE tickets")
+            self.run("ALTER TABLE tickets_v2 RENAME TO tickets")
+            if self.one("PRAGMA foreign_key_check"):
+                raise RuntimeError("delivery foreign key mismatch")
+            self.run("PRAGMA user_version=2")
+        self.run("PRAGMA foreign_keys=ON")
 
     def close(self):
         self.db.close()

@@ -48,9 +48,11 @@ class Matrix(unittest.TestCase):
         known = {"/api/" + suffix for suffix in (
             "login logout invitation password people me stream projects overview costs quota messages secrets secrets/ "
             "delivery delivery/ delivery/history delivery/commands agent-reports agent-reports/ agent-reports/order "
-            "agent-reports/models agent-reports/stages agent-reports/vendors "
+            "agent-reports/create agent-reports/models agent-reports/stages agent-reports/vendors "
             "prices prices/preview prices/check gd2/progress gd2/progress/ gd2/progress?board=1").split()}
-        known.update({r"/api/agent-reports/([1-9][0-9]{0,9})/decision", r"/api/delivery/tickets/([1-9][0-9]{0,9})",
+        known.update({r"/api/agent-reports/([1-9][0-9]{0,9})/decision",
+                      r"/api/agent-reports/([1-9][0-9]{0,9})/confirm-analysis",
+                      r"/api/delivery/tickets/([1-9][0-9]{0,9})",
                       r"/api/agent-reports(?:/([1-9][0-9]{0,9})(/preview\.png|/changes\.patch|/progress|/(?:before|after|live)\.png)?)?"})
         known.add("/api/")
         self.assertEqual(routes, known)
@@ -95,7 +97,9 @@ class Matrix(unittest.TestCase):
                 "self": ["password"],
                 "public": ["login", "logout", "invitation"],
                 "review": ["agent-reports/7/decision", "delivery/commands"],
-                "owner": settings + ["prices", "prices/preview", "prices/check", "quota", "agent-reports/order", "secrets/codex-auth/profile",
+                "owner": settings + ["prices", "prices/preview", "prices/check", "quota", "agent-reports/order",
+                                     "agent-reports/create", "agent-reports/7/confirm-analysis",
+                                     "secrets/codex-auth/profile",
                                      "secrets/codex-auth/cancel", "secrets/projects/main-save"]
                          + ["secrets/projects/" + op for op in project_ipc.OPERATIONS]
                          + ["secrets/" + key + tail for key in secret_ipc.WRITE_NAMES for tail in ("", "/rollback")]
@@ -189,7 +193,8 @@ class Accounts(unittest.TestCase):
         for path in ("secrets", "costs", "messages?limit=1", "batches/k", "runs/1", "rounds/1", "stream", "people", "secrets/history",
                      "agent-reports/stages", "agent-reports/vendors", "agent-reports/models", "future"):
             self.get("/api/" + path, cookie, 403)
-        for path in ("agent-reports/12/decision", "agent-reports/order", "delivery/commands", "people", "quota"):
+        for path in ("agent-reports/12/decision", "agent-reports/order", "agent-reports/create",
+                     "agent-reports/12/confirm-analysis", "delivery/commands", "people", "quota"):
             self.post("/api/" + path, cookie, 403, action="approve")
         for path in ("agent-reports", "agent-reports/12", "agent-reports/12/live.png", "agent-reports/12/before.png",
                      "agent-reports/12/preview.png", "agent-reports/12/progress", "agent-reports/12/changes.patch",
@@ -204,6 +209,11 @@ class Accounts(unittest.TestCase):
         self.post("/api/agent-reports/12/decision", cookie, 404, project=NEXORA, action="approve")
         self.post("/api/delivery/commands", cookie, 404, project=NEXORA, action="merge")
         self.post("/api/agent-reports/order", cookie, 403, order=[12])
+        self.post("/api/agent-reports/create", cookie, 403, project_id=MICROBIG)
+        self.post("/api/agent-reports/12/confirm-analysis", cookie, 403, project_id=MICROBIG)
+        sample = {"manual_create": {"generation": "x"}}
+        people.present(sample, dict(actor="admin-ui.abcdef012345", role="reviewer"), {})
+        self.assertNotIn("manual_create", sample)
         for action in people.ACTIONS["owner"] | {"merge", "future"}:
             self.post("/api/delivery/commands", cookie, 403, action=action, ticket=12, payload={"tickets":[12,13]})
         row = change(self.store, "edit", row, **fields(projects=[NEXORA], merge=[NEXORA]))

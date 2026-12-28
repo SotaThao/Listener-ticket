@@ -13,10 +13,9 @@ import sys
 import time
 import urllib.request
 
-from tg_triage import microbig_models
+from tg_triage import manual_tickets, microbig_models
+from tg_triage.manual_tickets import ACTOR, GEN, GROUP, REPO, RID
 
-RID, REPO, GROUP, ACTOR = 1498903305, 'PersonalProjectJob/microbig', -1005964032909, 265256106
-GEN = 'ac9e9f70348e4c04bd11cca287804e3b'
 ROOT = Path('/var/lib/agentfleet/tg')
 SOURCE = ROOT / 'projects' / GEN / 'triage.sqlite3'
 STATE = Path('/var/lib/microbig-review')
@@ -80,6 +79,8 @@ def token():
         return route(data)
 
 def primary(issue):
+    if issue['body'].startswith('<!-- admin:'):
+        return issue['title'], manual_tickets.primary(issue['body'])
     from tg_triage.gd2_section import split_section
     return issue['title'], split_section(issue['body'])[0].replace('\r\n','\n').rstrip()
 
@@ -88,7 +89,14 @@ def candidates(floor):
     db = sqlite3.connect(uri, uri=True, timeout=.4)
     try:
         db.execute('PRAGMA query_only=ON')
-        return db.execute(SQL, (GROUP, floor, WEB)).fetchall()
+        telegram = db.execute(SQL, (GROUP, floor, WEB)).fetchall()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_tickets'").fetchone():
+            blocked = {n for (n,) in db.execute("SELECT number FROM admin_tickets WHERE number>?", (floor,)) if n is not None}
+            telegram = [row for row in telegram if row[0] not in blocked]
+        manual = [(r['number'], r['request_id'], r) for r in manual_tickets.rows(db, confirmed_only=False)
+                  if r['number'] > floor and r['generation'] == GEN and r['project_id'] == str(RID)]
+        # Neither source may authorize an issue number that collides between Telegram and Admin.
+        return sorted(telegram + manual, key=lambda r: r[0])
     finally:
         db.close()
 
@@ -119,6 +127,10 @@ def identity():
 
 def check_issue(root, issue, *, closing=False):
     number, message, kind = root
+    if isinstance(kind, dict):
+        need(kind['number'] == number and kind['request_id'] == message
+             and manual_tickets.check_issue(kind, issue, allow_closed=True))
+        return issue['state']
     labels = {v['name'] for v in issue['labels']}
     need(kind in TYPES and type(issue['number']) is int and issue['number'] == number
          and type(issue['id']) is int and issue['id'] > 0
@@ -240,14 +252,25 @@ def record_closed(root, doc, dest, issue):
     return 'closed'
 
 
+def valid_root(root, floor):
+    n, message, source = root
+    if type(n) is not int or n <= floor:
+        return False
+    if isinstance(source, dict):
+        return (source['number'] == n and source['request_id'] == message and source['status'] in ('confirm', 'mine')
+                and source['generation'] == GEN and source['project_id'] == str(RID))
+    return type(message) is int and message > 0
+
+
 def sync_closed(rows, floor):
     """The followed tickets that are not among GitHub's open issues, newest first. Each is still read before it is closed here.
 
     Nothing is remembered but the time: a ticket missed in one pass, for any reason, is found again in the next.
     """
     wanted = []
-    for n, message, _ in rows:
-        if type(n) is not int or n <= floor or type(message) is not int or message <= 0 or cancelling(n):
+    for root in rows:
+        n = root[0]
+        if not valid_root(root, floor) or cancelling(n):
             continue
         dest = STATE / f'issue-{n}.json'
         try:
@@ -469,7 +492,8 @@ def rework_for(root, doc, dest):
 
 def verify_ticket(root, floor, doc):
     token()
-    if root not in candidates(floor) or root[:2] != (doc['number'], doc['message']):
+    if (root not in candidates(floor) or root[:2] != (doc['number'], doc['message'])
+            or isinstance(root[2], dict) and root[2]['status'] != 'confirm'):
         raise Stale()
     issue = get('/issues/' + str(root[0]))
     if (check_issue(root, issue) != 'open' or issue['id'] != doc['issue_id']
@@ -556,7 +580,7 @@ def reply_text(value):
 MINUTES = dict(fix=100, repair=80, live=30, probe=8)
 
 
-def gd2_result(number):
+def gd2_result(number, source=None):
     """(version, state, plan) of the newest GĐ2 folder of this ticket. No plan while GĐ2 is not done."""
     found = []
     for kind in ('bug', 'task', 'feedback'):
@@ -569,6 +593,10 @@ def gd2_result(number):
     if not found:
         return 0, 'pending', None
     version, folder = max(found)
+    if isinstance(source, dict):
+        from tg_triage.manual_handoff import verify_folder
+        need(len(found) == 1 and folder.parent.name == source['kind'])
+        verify_folder(folder, source)
     try:
         progress = load(folder / 'logs' / 'progress.json')
         need(progress['issue_number'] == number)
@@ -588,7 +616,7 @@ def gd2_result(number):
 def propose(root, doc, dest):
     """Put GĐ2's report in front of the Owner. There is no second analysis."""
     n = root[0]
-    version, state, given = gd2_result(n)
+    version, state, given = gd2_result(n, root[2])
     if given is None:
         if (doc['state'], doc.get('gd2_state')) != ('waiting-gd2', state):
             doc.update(state='waiting-gd2', gd2_state=state)
@@ -934,7 +962,7 @@ def handle_decision(root, floor, doc, dest):
     broken = doc['state'] == 'waiting-gd2' and doc.get('gd2_state') == 'failed'
     if not broken and doc['state'] not in ('awaiting-approval','execution-failed','stale','model-blocked','gd2-unclear'):
         return None
-    if 'gd2_version' in doc and gd2_result(root[0])[0] > doc['gd2_version']:
+    if 'gd2_version' in doc and gd2_result(root[0], root[2])[0] > doc['gd2_version']:
         # The reporter added something and GĐ2 is looking again. What it said before no longer counts.
         save(dest, dict(number=root[0], message=root[1], issue_id=doc['issue_id'], state='new',
                         seen=int(time.time()), attempts=0))
@@ -1006,12 +1034,23 @@ def tick():
 
 
 def process(root, floor, unlisted=()):
-    n, message, _ = root
-    need(type(n) is int and n > floor and type(message) is int and message > 0)
+    n, message, source = root
+    need(valid_root(root, floor))
     dest = STATE / f'issue-{n}.json'
     doc = load(dest) if dest.exists() else dict(number=n, message=message, attempts=0, state='new',
                                                seen=int(time.time()))
     need(doc['number'] == n and doc['message'] == message)
+    if isinstance(source, dict):
+        need(doc.get('issue_id', source['issue_id']) == source['issue_id'])
+        if source['status'] == 'mine':
+            # The Admin board owns the pending card. Only closure may supersede it.
+            if n in unlisted:
+                issue = get('/issues/' + str(n))
+                if issue['state'] == 'closed':
+                    return record_closed(root, doc, dest, issue)
+            return None
+        doc.setdefault('issue_id', source['issue_id'])
+        doc.setdefault('title', clean(source['title']))
     result = handle_decision(root, floor, doc, dest)
     if (not result and n in unlisted and not cancelling(n)
             and (doc['state'] in CLOSABLE_STATES or doc['state'] == 'closed' and 'closure' not in doc)):

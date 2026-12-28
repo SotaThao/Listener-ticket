@@ -20,6 +20,7 @@ from . import delivery_files as files
 from . import delivery_flow as flow
 from . import delivery_gate as gate
 from . import delivery_people
+from . import manual_tickets
 from .code_redact import contains_secret, is_denied, redact_text
 from .delivery_github import GitHubError
 from .delivery_store import Store
@@ -132,7 +133,9 @@ def read_gates(path=GATES_PATH):
 
 def issue_digest(issue):
     """Same bytes as review.ticket_digest; a test compares both."""
-    body = split_section(issue.get("body") or "")[0].replace("\r\n", "\n").rstrip()
+    raw = issue.get("body") or ""
+    body = (manual_tickets.primary(raw) if raw.startswith("<!-- admin:")
+            else split_section(raw)[0].replace("\r\n", "\n").rstrip())
     content = json.dumps([issue["title"], body], ensure_ascii=False, separators=(",", ":")).encode()
     return files.digest(content)
 
@@ -291,8 +294,25 @@ class Worker:
             return None
         report, source = value["report"], value["source"]
         if (value["number"] != number or not isinstance(report, dict) or set(report) != set(_REPORT_KEYS)
-                or not isinstance(source, dict) or source.get("chat_id") != flow.GROUP
-                or type(source.get("message_id")) is not int or type(value["followups_open"]) is not int):
+                or not isinstance(source, dict) or type(value["followups_open"]) is not int):
+            return None
+        if "admin" in source:
+            facts = source["admin"]
+            if (set(source) != {"admin", "received_at"} or not isinstance(facts, dict)
+                    or facts.get("number") != number or facts.get("issue_id") != value["issue_id"]
+                    or not isinstance(facts.get("request_id"), str)
+                    or not manual_tickets.UUID.fullmatch(facts["request_id"])
+                    or facts.get("marker") != manual_tickets.marker(facts["request_id"])
+                    or not _SHA256(facts.get("body_sha"))
+                    or value["followups_open"] != 0):
+                return None
+        elif (source.get("chat_id") != flow.GROUP or type(source.get("message_id")) is not int
+              or source["message_id"] <= 0):
+            return None
+        ticket = self.store.ticket(number)
+        if ticket and (ticket["issue_id"] != value["issue_id"]
+                       or ticket["admin_request_id"] != source.get("admin", {}).get("request_id")
+                       or ticket["message_id"] != source.get("message_id")):
             return None
         return value
 
@@ -396,6 +416,10 @@ class Worker:
             return "issue_closed"
         if "needs-human" in labels:
             return "issue_needs_human"
+        if ticket["admin_request_id"]:
+            entry = self._inbox(number)
+            if not entry or not manual_tickets.check_issue(entry["source"]["admin"], issue):
+                return "ticket_changed"
         if (issue.get("id") != ticket["issue_id"] or "pull_request" in issue
                 or (issue.get("user") or {}).get("id") != flow.ACTOR
                 or unchanged and issue_digest(issue) != ticket["ticket_digest"]):
@@ -464,6 +488,8 @@ class Worker:
             ticket = self.store.ticket(number)
             if ticket is None:
                 raise Refused("not_found")
+            if ticket["admin_request_id"] and action in flow.REPLY_ACTIONS:
+                raise Refused("not_allowed")
             if action != "stop_ticket" and (ticket["state"] in flow.CANCEL_STATES or gate.cancelled(self.paths, number)):
                 raise Refused("revoked")
             current = ticket["revision"]
@@ -667,6 +693,10 @@ class Worker:
         """Let the Agent work up to the pull request. The project controls automatic replies."""
         number = command["ticket"]
         ticket = self._need_state(number, "tracking")
+        if ticket["admin_request_id"]:
+            self._require_sources([number])
+            if self._issue_problem(number, unchanged=True):
+                raise Refused("ticket_changed")
         entry = self._inbox(number)
         report = entry["report"] if entry else {}
         # The Agent may have started, or finished, before this pass.
@@ -695,10 +725,13 @@ class Worker:
     def _accept_patch(self, number, entry, vector, command):
         """`command` names who decided: a click on this patch, or the permission it was made under."""
         ticket, report = self.store.ticket(number), entry["report"]
+        if ticket["admin_request_id"]:
+            self._require_sources([number])
         issue = self.github.get(f"/issues/{number}")
         labels = {label.get("name") for label in issue.get("labels") or []}
         if (issue.get("state") != "open" or "needs-human" in labels or "pull_request" in issue
                 or issue.get("id") != ticket["issue_id"] or issue_digest(issue) != entry["ticket_digest"]
+                or ticket["admin_request_id"] and not manual_tickets.check_issue(entry["source"]["admin"], issue)
                 or (issue.get("user") or {}).get("id") != flow.ACTOR):
             raise Refused("ticket_changed")
         with self.store.tx():
@@ -709,6 +742,8 @@ class Worker:
             self.store.update_ticket(number, ticket_digest=entry["ticket_digest"], report=json.dumps(report),
                                      report_revision=report["revision"], patch_sha=report["patch_sha"])
             self.store.move(number, "pr_pending", actor=command["actor"], action="approve_patch")
+            if ticket["admin_request_id"]:
+                return
             draft, text = self.store.draft(number), self._agent_reply(report)
             if draft is None or (text and draft["origin"] != "owner" and draft["text"] != text):
                 self._new_draft(number, text or self.frames["completion"], "agent" if text else "template",
@@ -1617,8 +1652,12 @@ class Worker:
             if moment is None or not start <= moment <= end:
                 return
         report, source = entry["report"], entry["source"]
-        if self.store.one("SELECT 1 FROM tickets WHERE issue_id=? OR (chat_id=? AND message_id=?)",
-                          entry["issue_id"], source["chat_id"], source["message_id"]):
+        admin = source.get("admin")
+        request = admin["request_id"] if admin else None
+        if self.store.one("SELECT 1 FROM tickets WHERE issue_id=? OR (chat_id=? AND message_id=?) OR admin_request_id=?",
+                          entry["issue_id"], source.get("chat_id"), source.get("message_id"), request):
+            return
+        if admin and (self.github is None or not manual_tickets.check_issue(admin, self.github.get(f"/issues/{number}"))):
             return
         ledger, state, policy = gate.read_ledger(self.paths), gate.read_state(self.paths), self.store.policy()
         now = gate.effective(state, ledger)
@@ -1626,13 +1665,13 @@ class Worker:
         if now["auto_merge"]:
             grants["auto_merge_grant"] = json.dumps(
                 gate.vector(ledger, [number], auto_merge_off=policy["auto_merge_off"]))
-        if now["auto_send"]:
+        if now["auto_send"] and not admin:
             grants["auto_send_grant"] = json.dumps(
                 gate.vector(ledger, [number], auto_send_off=policy["auto_send_off"]))
         stamp = self.store.now()
         with self.store.tx():
             self.store.insert("tickets", number=number, activation_id=activation["id"], issue_id=entry["issue_id"],
-                              chat_id=source["chat_id"], message_id=source["message_id"],
+                              chat_id=source.get("chat_id"), message_id=source.get("message_id"), admin_request_id=request,
                               state="patch_pending" if report["state"] == "review-ready" else "tracking",
                               ticket_digest=entry["ticket_digest"] or "", report=json.dumps(report),
                               report_revision=report["revision"], patch_sha=report["patch_sha"],
@@ -2114,6 +2153,9 @@ class Worker:
             return
         if ticket["state"] == "deploy_unverified":
             self.store.clear_alerts(number, "deploy_unverified")
+        if ticket["admin_request_id"]:
+            self.store.move(number, "skipped", reason="admin_source")
+            return
         open_jobs = self._followups_open(number)
         if open_jobs is None:
             return
@@ -2275,6 +2317,8 @@ class Worker:
 
     def _publish(self, kind, ticket, *, vector=None, **values):
         """Write one permit. Returns its id, or None when the gate refuses it."""
+        if self.store.ticket(ticket)["admin_request_id"]:
+            return None
         try:
             if kind == "ops":
                 problem = self._route_problem()
@@ -2396,8 +2440,9 @@ class Worker:
         if not self._effective()["ops_alert"] or not self.route["ops_group"]:
             return
         ledger, policy = gate.read_ledger(self.paths), self.store.policy()
-        for row in self.store.all("SELECT * FROM alerts WHERE outbox_id IS NULL AND cleared_at IS NULL "
-                                  "AND ticket IS NOT NULL ORDER BY first_at LIMIT 3"):
+        for row in self.store.all("SELECT a.* FROM alerts a JOIN tickets t ON t.number=a.ticket "
+                                  "WHERE a.outbox_id IS NULL AND a.cleared_at IS NULL "
+                                  "AND t.admin_request_id IS NULL ORDER BY first_at LIMIT 3"):
             if gate.cancelled(self.paths, row["ticket"]):
                 self.store.clear_alerts(row["ticket"], row["kind"])
                 continue
@@ -2527,6 +2572,8 @@ class Worker:
                                paused=bool(ticket["paused"]),
                                needs_description=draft is None or flow.needs_description(frame, draft["text"])
                                or ticket["source_sha"] is None)
+        if ticket["admin_request_id"]:
+            actions = [a for a in actions if a not in flow.REPLY_ACTIONS]
         if self._rework_pending(ticket):
             actions = [a for a in actions if a not in ("approve_patch", "rework")]
             blocked.append("rework_pending")
@@ -2569,7 +2616,8 @@ class Worker:
             content_changed=bool(ticket["content_changed"]), pr=pulls,
             linked_tickets=sorted({t["number"] for p in pulls for t in p["tickets"]}),
             proofs=proofs, release=release,
-            source=dict(chat_id=ticket["chat_id"], message_id=ticket["message_id"], topic_id=ticket["topic_id"],
+            source=dict(kind="admin") if ticket["admin_request_id"] else dict(
+                        chat_id=ticket["chat_id"], message_id=ticket["message_id"], topic_id=ticket["topic_id"],
                         source_sha=ticket["source_sha"], code=ticket["source_code"],
                         text=entry["source"].get("text", "") if entry else ""),
             draft=None if draft is None else dict(

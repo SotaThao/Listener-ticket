@@ -7,9 +7,6 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-from tg_triage import admin
-
-
 STATIC_DIR = Path(__file__).resolve().parents[1] / "src" / "tg_triage" / "admin_static"
 
 
@@ -1678,6 +1675,175 @@ TICKET_FLOW = r"""
 class AdminStaticTests(unittest.TestCase):
     def read(self, name):
         return (STATIC_DIR / name).read_text(encoding="utf-8")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_manual_ticket_owner_create_retry_and_confirm_in_browser(self):
+        mock = TICKET_HTTP + r"""
+const manualFetch = window.fetch, commands = [];
+let current = null, enabled = true;
+window.fetch = async (path, options = {}) => {
+  const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/me") return json({ role:"owner", csrf_token:rev, authenticated:true });
+  if (path === "/api/agent-reports") {
+    const data = await (await manualFetch(path, options)).json();
+    if (enabled) data.manual_create = {generation:"g1"};
+    if (current) data.items.push(current);
+    return json(data);
+  }
+  if (path === "/api/agent-reports/111") return json({...current, manual_details:"<a> Test"});
+  if (options.method !== "POST") return manualFetch(path, options);
+  const body = JSON.parse(options.body);
+  commands.push({path, body, headers:options.headers});
+  if (commands.length === 1) throw Error("lost response");
+  if (path === "/api/agent-reports/create") {
+    current = {...shop, ...gd1(111, body.title, "manual-pending", 0), manual_status:body.status};
+  } else if (path === "/api/agent-reports/111/confirm-analysis") {
+    current = {...current, state:"waiting-gd2", manual_status:"confirm"};
+  } else return json({}, 400);
+  return json({project_id:shop.project_id, number:111, status:current.manual_status});
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => find(".manual-toolbar"), "create");
+    const toggle = () => find('[data-key="board-select"]');
+    const count = () => document.querySelectorAll(".manual-create, .manual-add, .manual-toolbar").length;
+    expect(count() === 5 && find("#board-confirm .board-stack").lastElementChild.matches(".manual-add"), "entry points");
+    toggle().click();
+    expect(!count(), "create during selection");
+    toggle().click();
+    find(".manual-toolbar").click();
+    expect($("state-confirm").checked && !$("manual-project").value, "default status and project");
+    expect(find('#manual-project option[value="legacy"]').disabled, "read only");
+    $("manual-dismiss").click();
+    await until(() => document.activeElement.matches(".manual-toolbar"), "focus restored");
+    pick("legacy");
+    await until(() => !count(), "read-only scope");
+    pick(shop.project_id);
+    await until(() => count() === 5, "project");
+    find("#board-mine .manual-add").click();
+    expect($("state-mine").checked && $("manual-project").value === shop.project_id, "column defaults");
+    $("manual-kind").value = "feedback";
+    const submit = $("manual-submit"), title = $("manual-title");
+    title.value = "    "; $("manual-details").value = "  <a> Test  ";
+    submit.click();
+    expect(!title.checkValidity() && !commands.length, "whitespace accepted");
+    title.value = "  <b> Hello "; title.dispatchEvent(new Event("input"));
+    submit.click(); submit.click();
+    await until(() => visible($("manual-error")), "lost response");
+    expect(commands.length === 1 && title.value.trim() === "<b> Hello", "double submission or lost text");
+    submit.click();
+    await until(() => visible($("manual-done")), "receipt " + $("manual-error").textContent);
+    const {body, headers} = commands[1];
+    expect(headers["X-CSRF-Token"] === rev && headers["Content-Type"] === "application/json", "headers");
+    expect(body.request_id === commands[0].body.request_id && /^[a-f0-9-]{36}$/.test(body.request_id), "retry id");
+    expect(body.kind === "feedback" && body.details === "<a> Test" && body.title === "<b> Hello"
+      && body.project_id === shop.project_id && body.generation === "g1" && body.status === "mine", "payload");
+    expect(!$("manual-result").querySelector("b"), "title injected");
+    $("manual-done").click();
+    const row = () => card("1498903305-111");
+    await until(() => row() && document.activeElement === row(), "card focus");
+    expect(row().closest("#board-mine") && !row().closest("[data-drag]"), "manual card");
+    row().click();
+    await until(() => visible($("manual-confirm")), "confirmation");
+    expect(!$("hold-details").querySelector("a") && $("hold-details").textContent === "<a> Test", "text");
+    $("manual-confirm").click(); $("manual-confirm").click();
+    await until(() => row()?.closest("#board-confirm"), "moved");
+    expect(commands.length === 3 && commands[2].body.revision === rev && commands[2].body.project_id === shop.project_id
+      && commands[2].body.generation === "g1" && commands[2].headers["X-CSRF-Token"] === rev, "confirm once");
+    expect(row().textContent.includes("Chờ phân tích"), "no early execution");
+    enabled = false; refresh();
+    await until(() => !count(), "capability removed");
+    row().click();
+    await until(() => $("hold-sub").textContent.includes("Đã xác nhận"), "read confirmed");
+    expect(!visible($("manual-confirm")), "duplicate confirmation");
+""")
+        for width in (375, 1440):
+            with self.subTest(width=width):
+                self.assertEqual(self.headless_title(width, mock, flow, "agent-reports", frames=True), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_manual_ticket_empty_board_and_generation_change(self):
+        mock = TICKET_HTTP + r"""
+const manualFetch = window.fetch, commands = [];
+let generation = "first", created = null;
+Object.defineProperty(crypto, "randomUUID", {value:undefined});
+window.fetch = async (path, options = {}) => {
+  const json = data => new Response(JSON.stringify(data));
+  if (path === "/api/me") return json({ role:"owner", csrf_token:rev, authenticated:true });
+  if (path === "/api/agent-reports") return json({...shop, configured:true, manual_create:{generation},
+    items:created ? [created] : [], total:created ? 1 : 0});
+  if (path === "/api/delivery") return json({configured:false});
+  if (path === "/api/gd2/progress?board=1") return json({projects:[shop], items:[], complete:true, total:0});
+  if (path === "/api/agent-reports/create") {
+    const body = JSON.parse(options.body);
+    commands.push(body);
+    created = {...shop, ...gd1(119, body.title, "waiting-gd2", 0), manual_status:body.status};
+    return json({project_id:shop.project_id, number:119, status:body.status});
+  }
+  return manualFetch(path, options);
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => find(".manual-toolbar"), "empty board");
+    expect(!find(".board-item") && document.querySelectorAll(".manual-add").length === 2, "empty columns");
+    find("#board-mine .manual-create").click();
+    const open = () => {
+      $("manual-project").value = shop.project_id;
+      $("manual-title").value = "Cập nhật ảnh";
+      $("manual-details").value = "Đổi ảnh nền";
+      $("state-confirm").click();
+    };
+    open();
+    generation = "second";
+    const before = find(".manual-toolbar");
+    refresh();
+    await until(() => !before.isConnected, "fresh generation");
+    $("manual-submit").click();
+    expect(visible($("manual-error")) && !commands.length && $("manual-details").value === "Đổi ảnh nền", "stale request");
+    $("manual-dismiss").click();
+    await until(() => document.activeElement.matches("#board-mine .manual-create"), "focus after refresh");
+    find("#board-mine .manual-create").click();
+    open(); $("manual-submit").click();
+    await until(() => visible($("manual-done")), "confirmed receipt");
+    expect(commands.length === 1 && commands[0].status === "confirm" && commands[0].generation === "second"
+      && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(commands[0].request_id), "HTTP UUID and status");
+    $("manual-done").click();
+    await until(() => card("1498903305-119")?.closest("#board-confirm"), "first card");
+    created = {...created, state:"waiting-gd2", gd2_state:"running", line:{stage:"gd2", running:true}, manual_source:true, manual_status:undefined};
+    refresh();
+    await until(() => card("1498903305-119")?.closest("#board-work"), "running");
+""")
+        self.assertEqual(self.headless_title(375, mock, flow, "agent-reports", frames=True), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+    def test_manual_ticket_requires_explicit_owner_and_has_no_telegram_step(self):
+        mock = TICKET_HTTP + r"""
+const manualFetch = window.fetch;
+const entry = {...shop, ...gd1(111, "Từ Admin", "manual-pending", 0), manual_status:"mine"};
+const delivered = {...shop, ...gd3(112, "Đã xử lý", "skipped", 7, 0), source:{kind:"admin"}, reason:"admin_source"};
+reports.push(entry); tickets.push(delivered);
+window.fetch = async (path, options = {}) => {
+  const json = data => new Response(JSON.stringify(data));
+  if (path === "/api/me") return json({csrf_token:rev, authenticated:true});
+  if (path === "/api/agent-reports") return json({...await (await manualFetch(path, options)).json(), manual_create:{generation:"g1"}});
+  if (path === "/api/agent-reports/111") return json({...entry, manual_details:"Mô tả thử"});
+  return manualFetch(path, options);
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("1498903305-111"), "manual board");
+    expect(!find(".manual-toolbar, .manual-add, .manual-create"), "no legacy owner fallback");
+    card("1498903305-111").click();
+    await until(() => $("hold-details").textContent === "Mô tả thử", "review");
+    expect(!visible($("manual-confirm")), "missing explicit owner");
+    $("hold-back").click();
+    await until(() => !$("hold-details").textContent, "closed");
+    card("1498903305-112").click();
+    await until(() => $("ticket-state")?.textContent === "Hoàn tất", "done");
+    expect(!visible($("delivery-tab-reply")) && !$("ticket-reply") && !$("ticket-steps").textContent.includes("Phản hồi")
+      && $("ticket-source").textContent.includes("Tạo từ Admin"), "no reply on admin ticket");
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "agent-reports", frames=True), "TICKET_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
     def test_start_page_scope_queue_retry_and_title(self):

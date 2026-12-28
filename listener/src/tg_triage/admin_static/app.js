@@ -7616,7 +7616,14 @@
     return { index: hasPr ? 4 : ranGd2 ? 1 : 0, how: "done", steps: out };
   }
 
+  function adminSource(ticket, report) {
+    return report?.manual_source === true || Boolean(manualLane(report)) || ticket?.source?.kind === "admin"
+      || ticket?.reason === "admin_source";
+  }
+
   function ticketStep(ticket, report, data, info) {
+    if (manualLane(report) === "mine") return [0, "wait"];
+    if (adminSource(ticket, report) && ticket?.state === "skipped") return [5, "done"];
     const closed = closedStepOverrides(ticket, report, data);
     if (closed) return [closed.index, closed.how, closed.steps];
     const where = ticket?.state || "", state = report?.state || data?.state || "";
@@ -7765,7 +7772,7 @@
       name.setAttribute("aria-hidden", "true");
       node.append(dot, name);
       if (points.length) {
-        const small = element("span", "gd2-step-short", shortPhases[index]);
+        const small = element("span", "gd2-step-short", label === "Admin" ? label : shortPhases[index]);
         small.setAttribute("aria-hidden", "true");
         node.append(small);
       }
@@ -7824,13 +7831,14 @@
     const [index, how, overrides] = stepSpec;
     const points = ticketPoints(ticket, report, data, index, info);
     const key = selectedKey(), old = ticketSteps.current;
-    const previous = old?.key === key ? old : null;
+    const labels = adminSource(ticket, report) ? ["Admin", ...ticketPhases.slice(1, -1)] : ticketPhases;
+    const previous = old?.key === key && old.steps === labels.length ? old : null;
     const focused = ticketSteps.contains(document.activeElement) && document.activeElement.dataset.key;
     const overrideKey = overrides ? overrides.map(o => [o.state, o.sub, o.note].join(":")).join("|") : "";
-    const wrap = renderStepper(ticketPhases, stepSpec, points, previous);
+    const wrap = renderStepper(labels, stepSpec, points, previous);
     if (wrap === previous?.wrap) return;
     ticketSteps.replaceChildren(wrap);
-    ticketSteps.current = { key, index, how, overrideKey, wrap };
+    ticketSteps.current = { key, index, how, overrideKey, wrap, steps: labels.length };
     if (focused) ticketSteps.querySelector('[data-key="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
   }
 
@@ -8284,7 +8292,8 @@
   }
 
   function approvalText(item) {
-    const reply = " Sau khi xác minh triển khai và tin gốc, hệ thống gửi phản hồi nếu dự án bật tự gửi. Nếu tắt, Chủ hoặc Người duyệt xem lại và gửi.";
+    const reply = adminSource(null, item) ? " Ticket tạo từ Admin không gửi phản hồi Telegram."
+      : " Sau khi xác minh triển khai và tin gốc, hệ thống gửi phản hồi nếu dự án bật tự gửi. Nếu tắt, Chủ hoặc Người duyệt xem lại và gửi.";
     if (item.bases) return agentCarries(item)
       ? "Agent sửa và kiểm tra trên bản sao riêng, mở PR nháp vào staging và master. Mỗi PR cần duyệt riêng. Chỉ Chủ được merge vào master." + reply
       : "Chưa giao việc. Cần cấp quyền GĐ3 cho đúng đề xuất trước khi Agent sửa mã.";
@@ -8539,6 +8548,8 @@
   const agentRefreshBtn = $("agent-refresh");
   let agentRefreshCount = 0;
   function stopAgentReports() {
+    if (manualDialog.open) manualDialog.close();
+    if (manualReview.open) manualReview.close();
     agentItem = ticketProject = null;
     agentRefreshCount = 0;
     delete agentRefreshBtn.dataset.loading;
@@ -8559,6 +8570,8 @@
   }
 
   function reportInfo(item) {
+    if (manualLane(item) === "mine") return { label: "Chờ bạn xác nhận", tone: "need" };
+    if (manualLane(item) === "confirm") return { label: "Chờ phân tích", tone: "run" };
     const state = item.state;
     if (state === "closed") {
       const c = item.closure;
@@ -9019,7 +9032,7 @@
     const details = ticketDetails("technical", "Chi tiết kỹ thuật");
     const meta = [];
     if (ticket?.auto) meta.push("GĐ3 · merge " + (ticket.auto.merge ? "được ủy quyền" : "thủ công")
-      + ", " + (ticket.auto.send ? "tự gửi" : "duyệt phản hồi"));
+      + (adminSource(ticket, report) ? "" : ", " + (ticket.auto.send ? "tự gửi" : "duyệt phản hồi")));
     if (report?.main || ticket?.report?.main) meta.push("main @ " + short(report?.main || ticket.report.main));
     if (report?.chat_id) meta.push("Nhóm " + report.chat_id);
     if (meta.length) details.append(element("p", "agent-note", meta.join(" · ")));
@@ -9193,12 +9206,14 @@
     const closedLine = closureBanner(report, url);
     if (closedLine) content.append(closedLine);
     const tech = ticketTechnical(ticket, report);
+    const manual = adminSource(ticket, report);
     const source = { ...ticket?.source, ...(report?.original || ticket?.original || data?.original) };
-    const request = requestBlock(source, item, url);
+    const request = requestBlock(manual ? { text: report?.manual_details || source.text } : source, item, url);
+    if (manual) request?.append(element("p", "agent-note", "Tạo từ Admin · Không gửi phản hồi Telegram."));
     if (request) content.append(request);
     const results = element("div", "ticket-results");
     results.id = "ticket-results";
-    if (report) renderAgentReport(report, content, tech, impact);
+    if (report && !manualLane(report)) renderAgentReport(report, content, tech, impact);
     else appendTicketImpact(content, impact);
     const proposal = content.querySelector("#ticket-proposal");
     if (proposal) proposal.after(results);
@@ -9224,7 +9239,7 @@
         content.append(section);
       }
       const draft = ticket.reply || ticket.draft;
-      const reply = release ? [draft?.text && element("p", "delivery-quote", draft.text),
+      const reply = manual ? [] : release ? [draft?.text && element("p", "delivery-quote", draft.text),
         replyReceipt(ticket) && element("p", "agent-ok", "Biên nhận tin #" + replyReceipt(ticket))].filter(Boolean)
         : draft || ticket.receipt || deliveryArea === "reply" ? replyArea(ticket) : [];
       if (reply.length) {
@@ -9628,6 +9643,9 @@
     const [area, who, label, tone] = deliveryStates.get(state) || ["ticket", "sys", "Chưa xác định", "idle"];
     const info = { area, who, label, tone };
     if (ticket.paused) return { ...info, label: "Đã tạm dừng", tone: "hold", who: "owner" };
+    if (state === "skipped" && adminSource(ticket, report)) {
+      return { area: "ticket", who: "done", label: "Hoàn tất", tone: "ok" };
+    }
     if (ticket.needs_owner_merge && state === "merge_wait") return { ...info, label: "Cần Chủ merge", who: "sys" };
     if (staged(ticket.project_id) && state !== "tracking") {
       if (state === "replied") return replyReceipt(ticket) ? { ...info, label: "Đã trả lời" }
@@ -9832,6 +9850,8 @@
     if (cancelling(ticket?.state) || cancelling(report?.state)) return ticket?.state === "cancelled" || report?.state === "cancelled"
       ? "Không nhận thêm công việc. Lịch sử được giữ." : "Hệ thống chờ GitHub xác nhận đóng issue.";
     if (info?.needsOwnerMerge) return "Ticket đang chờ Chủ gộp PR.";
+    if (adminSource(ticket, report) && (ticket?.state === "skipped" || ticket?.state?.startsWith("reply")
+        || ticket?.state === "content_wait")) return "Ticket tạo từ Admin không gửi phản hồi Telegram.";
     if (ticket?.state === "reply_wait" && !ticket.paused && ticket.reason !== "agent_checking"
         && (!ticket.live?.status || ticket.live.status === "fixed") && !ticket.auto?.send
         && (!staged(ticket.project_id) || !deliveryPolicy(ticket.project_id)?.auto_send)) return "Chờ Chủ hoặc Người duyệt gửi.";
@@ -9935,6 +9955,13 @@
       if (!deliveryToast) card.append(element("p", "", pending.label));
       return card;
     }
+    if (manualLane(report)) {
+      if (manualLane(report) === "mine" && manualGeneration(report.project_id)) {
+        card.append(deliveryButton("Xem và xác nhận phân tích", "delivery-primary",
+          event => openManualReview(report, event.currentTarget), "manual-open"));
+      }
+      return card;
+    }
     const actions = report?.csrf_token ? reportDecisions(report) : [];
     if (actions.includes("approve") && report.plan?.summary) {
       card.append(richText("p", "ticket-brief", brief(report.plan.summary, 165)));
@@ -9979,7 +10006,7 @@
         }
         if (ticket.actions?.includes("confirm_live") && liveAsked(ticket)) shown.append(siteLink(ticket, liveAsked(ticket)));
       }
-      if (ticket.actions?.includes("approve_send") && (ticket.reply || ticket.draft)?.text) {
+      if (!adminSource(ticket, report) && ticket.actions?.includes("approve_send") && (ticket.reply || ticket.draft)?.text) {
         card.append(element("p", "delivery-quote", (ticket.reply || ticket.draft).text));
       }
       const more = deliveryNext.get(ticket.state)?.[4] || [];
@@ -9990,7 +10017,7 @@
           (more.includes(action) || !ticket.actions?.includes(action) && action !== "open_pr") ? extra : shown;
         group.append(actionNode(action, ticket, action === primary && !card.querySelector(".delivery-primary")));
       }
-      if ((stagedTicket || deliveryEditElsewhere.has(ticket.state)) && ticket.actions?.includes("edit_draft")
+      if (!adminSource(ticket, report) && (stagedTicket || deliveryEditElsewhere.has(ticket.state)) && ticket.actions?.includes("edit_draft")
           && !choices.some(move => move.action === "edit_draft")) shown.append(actionNode("edit_draft", ticket, false));
       const last = ticket.last_command;
       if (last?.status === "rejected") card.append(element("p", "delivery-why", "Yêu cầu gần nhất (" + (deliveryLabels.get(last.action) || last.action)
@@ -10364,6 +10391,13 @@
 
   function reportCard(report, ticket) {
     const id = (ticket || report).project_id, number = ticket?.number ?? report.number;
+    const lane = manualLane(report);
+    if (lane && (!ticket || ticket.state === "tracking" && !ticket.paused)) {
+      const mine = lane === "mine";
+      return { ...reportInfo(report), number, project_id: id, key: ticketKey(id, number), title: ticketTitle(report),
+        at: ticketTime(report.updated_at || report.seen), mine, place: lane, early: true, phase: "proposal",
+        area: "ticket", actions: [], manual: true, hint: mine && manualGeneration(id) ? "Xác nhận phân tích" : "" };
+    }
     const status = ticket ? stateInfo(ticket, report) : { area: "ticket", ...reportInfo(report) };
     const cancelled = cancelling(report?.state) || cancelling(ticket?.state);
     const pending = deliveryPending.has(ticketKey(id, number));
@@ -10536,13 +10570,14 @@
 
   // The server grants each action separately. A queue order is never a permission to decide.
   function ticketActions(ticket, report, detail) {
-    if (identity.role === "viewer") return [];
+    if (identity.role === "viewer" || manualLane(report)) return [];
     const id = ticket?.project_id || report?.project_id || defaultOwnerId();
     if (!canDecide(id) || cancelling(ticket?.state) || cancelling(report?.state)) return [];
     const moves = [];
     const number = ticket?.number ?? report?.number;
     if (deliveryPending.has(ticketKey(id, number))) return moves;
     const add = (action, to, why = "") => {
+      if (adminSource(ticket, report) && ["approve_send", "skip", "self_replied", "verify_source", "edit_draft"].includes(action)) return;
       if (!moves.some(move => move.action === action)) moves.push({ action, to, why, word: boardWord(action, id),
         singleOnly: action === "confirm_live" && liveAsked(ticket) === "master" });
     };
@@ -10620,7 +10655,233 @@
     renderDelivery();
   }
 
-  function boardControls(cards, group, affected) {
+  // Owner intake is independent of proposal approval, delivery and queue reordering.
+  function manualLane(report) {
+    if (report?.manual_status === "mine" && report.state === "manual-pending") return "mine";
+    if (report?.manual_status === "confirm" && report.state === "waiting-gd2") return "confirm";
+    return null;
+  }
+
+  function manualGeneration(id) {
+    const reports = feeds.get(id)?.reports;
+    const generation = reports?.manual_create?.generation;
+    if (identity.role !== "owner" || !identity.csrf_token || !canDecide(id) || !supportsStage(id, "gd2")
+        || reports?.project_id !== id || !reports.configured || reports.off?.includes("gd2") || sourceErrors.has(feedError("reports", id))
+        || typeof generation !== "string" || !generation.trim()) return null;
+    return generation;
+  }
+
+  const manualDialog = $("new-ticket"), manualReview = $("manual-review"), manualForm = $("manual-form");
+  const manualProject = $("manual-project"), manualTitle = $("manual-title"), manualKind = $("manual-kind");
+  const manualDetails = element("textarea", "field");
+  Object.assign(manualDetails, { id: "manual-details", rows: 4, required: true, maxLength: 4000,
+    placeholder: "Mô tả hiện trạng và kết quả bạn mong muốn" });
+  $("manual-description").append(manualDetails);
+  // Keep retry keys in this session only. No draft is persisted or sent automatically.
+  const manualRetries = new Map();
+  function manualRequestId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    // Internal HTTP origins still expose getRandomValues, but not randomUUID or SubtleCrypto.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    return Array.from(bytes, (value, index) => ([4, 6, 8, 10].includes(index) ? "-" : "")
+      + value.toString(16).padStart(2, "0")).join("");
+  }
+  const manualErrors = new Map([
+    ["invalid", "Kiểm tra lại dự án, loại ticket, tiêu đề và mô tả."],
+    ["unavailable", "Dự án chưa sẵn sàng nhận ticket. Hãy kiểm tra cấu hình và làm mới bảng."],
+    ["conflict", "Dự án hoặc ticket đã thay đổi. Hãy làm mới bảng để kiểm tra."],
+    ["forbidden", "Bạn không có quyền thực hiện thao tác này."],
+    ["csrf", "Phiên làm việc đã thay đổi. Hãy tải lại trang."],
+    ["github", "Không thể hoàn tất thao tác trên GitHub. Hãy kiểm tra lại ticket."],
+    ["busy", "Hệ thống đang bận xử lý yêu cầu khác. Hãy thử lại sau ít giây."],
+    ["ambiguous", "Chưa rõ kết quả. Hãy kiểm tra trên GitHub trước khi thử lại để tránh tạo trùng."]
+  ]);
+  let manualOpener = null, manualReceipt = null, manualReading = null;
+
+  function manualButton(place, footer = false) {
+    const button = $("manual-action").content.firstElementChild.cloneNode(true);
+    button.title = "Tạo ticket";
+    button.dataset.key = "create-" + place + (footer ? "-end" : "");
+    if (place === "toolbar") {
+      button.className = "action-btn manual-toolbar";
+      button.append("Tạo ticket");
+    } else {
+      button.className = footer ? "manual-add" : "icon-btn manual-create";
+      if (footer) button.append("Add new");
+      button.setAttribute("aria-label", (footer ? "Add new · " : "") + "Tạo ticket từ cột " + columnTitle(place));
+    }
+    button.addEventListener("click", () => {
+      manualOpener = button.dataset.key;
+      manualProject.replaceChildren(new Option("Chọn dự án", ""));
+      for (const { id, name } of projectCatalog) {
+        if (id === "all") continue;
+        const generation = manualGeneration(id);
+        const option = new Option(generation ? name : name + " · Chỉ xem", id);
+        option.disabled = !generation;
+        if (generation) option.dataset.generation = generation;
+        manualProject.add(option);
+      }
+      manualProject.value = manualGeneration(activeProjectId) ? activeProjectId : "";
+      $(place === "mine" ? "state-mine" : "state-confirm").checked = true;
+      manualNote();
+      manualDialog.showModal();
+      (manualProject.value ? manualTitle : manualProject).focus();
+    });
+    return button;
+  }
+
+  function manualNote() {
+    setText($("state-note"), $("state-mine").checked ? "Chờ bạn xác nhận phân tích" : "Vào hàng chờ phân tích");
+  }
+
+  for (const id of ["state-mine", "state-confirm"]) $(id).addEventListener("change", manualNote);
+  for (const field of [manualTitle, manualDetails]) field.addEventListener("input", () => field.setCustomValidity(""));
+  $("manual-dismiss").addEventListener("click", () => manualDialog.close());
+  $("manual-done").addEventListener("click", () => manualDialog.close());
+  $("hold-back").addEventListener("click", () => manualReview.close());
+
+  for (const dialog of [manualDialog, manualReview]) {
+    dialog.addEventListener("cancel", event => {
+      if (dialog.hasAttribute("aria-busy")) event.preventDefault();
+    });
+    dialog.addEventListener("close", () => {
+      manualReading = null;
+      manualForm.reset();
+      manualForm.hidden = false;
+      manualDialog.setAttribute("aria-labelledby", "new-title");
+      $("manual-receipt").hidden = $("manual-confirm").hidden = true;
+      for (const field of [manualTitle, manualDetails]) field.setCustomValidity("");
+      for (const id of ["hold-subject", "hold-details", "hold-sub", "manual-result", "manual-from"]) setText($(id), "");
+      for (const id of ["manual-error", "hold-error"]) setStatus($(id), "");
+      const result = manualReceipt;
+      manualReceipt = null;
+      if (!active || view !== "agents") return;
+      if (result) {
+        boardImpactOnly = false;
+        if (!inScope(result.project_id)) selectProject(result.project_id, { reload: false });
+        if (deliveryArea !== "overview") setDeliveryArea("overview", null);
+        void refreshAgentReports({ manual: true }).then(() => {
+          if (view !== "agents" || deliveryArea !== "overview" || document.querySelector("dialog[open]")) return;
+          const key = ticketKey(result.project_id, result.number);
+          const card = deliveryView.querySelector('[data-key="card-' + CSS.escape(key) + '"]');
+          if (!card) {
+            deliveryToast = { tone: "need", text: "Chưa thấy ticket #" + result.number + " trên bảng. Hãy làm mới để kiểm tra." };
+            renderDelivery();
+            return;
+          }
+          card.scrollIntoView({ block: "nearest", inline: "center" });
+          markColumn(card.closest(".board"), card.closest(".board-column").dataset.place);
+          card.focus({ preventScroll: true });
+        });
+      } else {
+        agentDashboard.querySelector('[data-key="' + CSS.escape(manualOpener) + '"]')?.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  async function manualPost(dialog, path, body) {
+    const create = dialog === manualDialog, submit = $(create ? "manual-submit" : "manual-confirm");
+    const error = $(create ? "manual-error" : "hold-error"), current = session;
+    if (dialog.hasAttribute("aria-busy") || !dialog.open) return;
+    if (!body.generation || body.generation !== manualGeneration(body.project_id)) {
+      setStatus(error, manualErrors.get("unavailable"));
+      return;
+    }
+    const label = submit.textContent;
+    setStatus(error, "");
+    dialog.setAttribute("aria-busy", "true");
+    setText(submit, create ? "Đang tạo…" : "Đang xác nhận…");
+    const controls = [...dialog.querySelectorAll("input, select, textarea, button")];
+    for (const control of controls) control.disabled = true;
+    try {
+      let retryKey;
+      if (create) {
+        retryKey = JSON.stringify(body);
+        body.request_id = manualRetries.get(retryKey) || manualRequestId();
+        manualRetries.set(retryKey, body.request_id);
+      }
+      const response = await request("/api/agent-reports/" + path, { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": identity.csrf_token },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+      const result = await response?.json();
+      if (current !== session || !dialog.open) return;
+      if (!response?.ok || result?.project_id !== body.project_id || !Number.isSafeInteger(result.number)
+          || result.number <= 0 || result.status !== (create ? body.status : "confirm")
+          || !create && result.number !== manualReading.number) {
+        setStatus(error, manualErrors.get(result?.error) || manualErrors.get("ambiguous"));
+        return;
+      }
+      if (create) manualRetries.delete(retryKey);
+      manualReceipt = result;
+      if (!create) return dialog.close();
+      const mine = result.status === "mine";
+      $("manual-state").dataset.tone = mine ? "need" : "run";
+      setText($("manual-state"), mine ? "Chờ bạn xác nhận" : "Chờ Agent phân tích");
+      setText($("manual-result"), "#" + result.number + " · " + body.title);
+      setText($("manual-from"), reportName(body.project_id) + " · " + manualKind.selectedOptions[0].textContent + " · Tạo từ Admin");
+      manualForm.hidden = true;
+      $("manual-receipt").hidden = false;
+      manualDialog.setAttribute("aria-labelledby", "manual-heading");
+    } catch {
+      if (current === session && dialog.open) setStatus(error, manualErrors.get("ambiguous"));
+    } finally {
+      dialog.removeAttribute("aria-busy");
+      for (const control of controls) control.disabled = false;
+      setText(submit, label);
+      if (dialog.open) (manualReceipt ? $("manual-done") : submit).focus();
+    }
+  }
+
+  manualForm.addEventListener("submit", event => {
+    event.preventDefault();
+    for (const field of [manualTitle, manualDetails]) {
+      if (field.value.trim()) continue;
+      field.setCustomValidity("Hãy nhập nội dung.");
+      field.reportValidity();
+      return;
+    }
+    if (!manualForm.hidden) void manualPost(manualDialog, "create", { project_id: manualProject.value,
+      generation: manualProject.selectedOptions[0]?.dataset.generation, kind: manualKind.value,
+      title: manualTitle.value.trim(), details: manualDetails.value.trim(), status: manualForm.elements.lane.value });
+  });
+
+  function canConfirmManual(item) {
+    const row = reportsFor(item.project_id).find(entry => entry.number === item.number);
+    return manualLane(item) === "mine" && manualLane(row) === "mine" && item.revision === row.revision
+      && /^[0-9a-f]{64}$/.test(item.revision) && item.generation && item.generation === manualGeneration(item.project_id);
+  }
+
+  async function openManualReview(card, button) {
+    const { number, project_id: id } = card;
+    const token = manualReading = { number, project_id: id, generation: manualGeneration(id) };
+    manualOpener = button.dataset.key;
+    setText($("hold-subject"), "#" + number + " · " + card.title);
+    setText($("hold-sub"), "Đang đọc ticket…");
+    manualReview.showModal();
+    const { data } = await ticketSource(scopedPath("/api/agent-reports/" + number, id));
+    if (token !== manualReading || !manualReview.open) return;
+    if (data?.project_id !== id || data.number !== number || !manualLane(data) || !data.manual_details?.trim()) {
+      setText($("hold-sub"), "Không đọc được yêu cầu hiện tại. Hãy làm mới bảng.");
+      return;
+    }
+    Object.assign(token, { state: data.state, manual_status: data.manual_status, revision: data.revision });
+    setText($("hold-subject"), "#" + number + " · " + data.title);
+    setText($("hold-details"), data.manual_details);
+    const allowed = canConfirmManual(token);
+    $("manual-confirm").hidden = !allowed;
+    setText($("hold-sub"), allowed ? "Xác nhận để chuyển ticket sang hàng chờ phân tích. Sửa mã vẫn cần bạn duyệt."
+      : manualLane(data) === "confirm" ? "Đã xác nhận · Chờ Agent phân tích" : "Chưa thể xác nhận. Hãy kiểm tra dự án và làm mới bảng.");
+  }
+
+  $("manual-confirm").addEventListener("click", () => {
+    if (!manualReading || !canConfirmManual(manualReading)) return setStatus($("hold-error"), manualErrors.get("conflict"));
+    const { number, project_id, generation, revision } = manualReading;
+    void manualPost(manualReview, number + "/confirm-analysis", { project_id, generation, revision });
+  });
+
+  function boardControls(cards, group, affected, create) {
     const touch = matchMedia("(pointer: coarse), (max-width: 767px)").matches;
     const hint = element("span", "agent-note", !isOwner() ? "Dùng ⋯ để chọn thao tác cho từng ticket." : touch
       ? "Giữ thẻ để kéo hoặc dùng ⋯." : "Kéo thẻ hoặc dùng ⋯ để chuyển trạng thái và xếp hàng.");
@@ -10636,7 +10897,7 @@
       tools.append(filter);
     }
     if (!boardSelection && !cards.some(card => boardPickable(card, cards))) {
-      tools.append(element("span", "agent-note", "Chọn thẻ để xem chi tiết."));
+      tools.append(create ? manualButton("toolbar") : element("span", "agent-note", "Chọn thẻ để xem chi tiết."));
       return tools;
     }
     const toggle = deliveryButton(boardSelection ? "Bỏ chọn" : "Chọn nhiều", "", () => {
@@ -10660,7 +10921,7 @@
         if (menu) tools.append(menu);
       }
     }
-    tools.append(hint);
+    tools.append(create ? manualButton("toolbar") : hint);
     return tools;
   }
 
@@ -10963,6 +11224,7 @@
     button.addEventListener("click", event => {
       if (boardSelection || event.ctrlKey || event.metaKey) return eligible && pickBoardCard(key);
       deliveryRowAt = event.timeStamp;
+      if (card.manual) return openManualReview(card, button);
       setDeliveryArea(card.area, card.number, card.project_id);
     });
     item.dataset.number = key;
@@ -11420,7 +11682,7 @@
     return a.mine ? (b.tone === "danger") - (a.tone === "danger") || (a.at || 0) - (b.at || 0) : (b.at || 0) - (a.at || 0);
   }
 
-  function boardNode(cards, group, impact) {
+  function boardNode(cards, group, impact, create) {
     const hits = card => impact.get(card.key)?.hits || [];
     const shown = card => !boardImpactOnly || hits(card).length;
     const wrap = element("div", "board-wrap"), strip = element("nav", "board-status"), board = element("div", "board");
@@ -11443,7 +11705,7 @@
     }
     const unavailable = activeProjectId !== "all" && !supportsStage(activeProjectId, "gd2");
     const incomplete = sourceErrors.has("board") || !readOnlyScope() && [...feeds.keys()].some(id => inScope(id) && (sourceErrors.has(feedError("reports", id)) || sourceErrors.has(feedError("delivery", id))));
-    if (!cards.length) {
+    if (!cards.length && !create) {
       if (!incomplete) wrap.append(element("p", "agent-note", "Chưa có ticket trong dự án này."));
       return wrap;
     }
@@ -11490,8 +11752,14 @@
       });
       strip.append(jump);
       const stack = element("div", "board-stack");
-      column.append(countHeading(title, unused ? "" : count), stack);
-      if (!rows.length) stack.append(element("p", "agent-note", unused ? "Không áp dụng" : incomplete ? "Chưa đọc đủ dữ liệu."
+      const add = create && !unused && (place === "mine" || place === "confirm");
+      const caption = countHeading(title, unused ? "" : count);
+      if (add) {
+        const cap = element("div", "manual-cap");
+        cap.append(caption, manualButton(place));
+        column.append(cap, stack);
+      } else column.append(caption, stack);
+      if (!rows.length && (!add || incomplete || boardImpactOnly)) stack.append(element("p", "agent-note", unused ? "Không áp dụng" : incomplete ? "Chưa đọc đủ dữ liệu."
         : boardImpactOnly ? "Không có thẻ phù hợp." : empty));
       const stage = place === "work" ? "gd2" : place === "confirm" ? "gd3" : null;
       const queues = stage ? [...feeds.keys()].filter(id => canDecide(id) && feed(id).order)
@@ -11515,6 +11783,7 @@
         more.append(element("summary", "", "Xem thêm " + (rows.length - most) + " ticket"), rest);
         stack.append(more);
       }
+      if (add) stack.append(manualButton(place, true));
       board.append(column);
     }
     markColumn(board, "mine", false);
@@ -11880,9 +12149,10 @@
     if (limits) head.append(element("span", "agent-note board-limits", limits));
     const affected = cards.filter(card => impact.get(card.key)?.hits.length);
     if (!affected.length || group?.picked.some(card => !affected.includes(card))) boardImpactOnly = false;
-    const tools = readOnlyScope() && !affected.length ? null : boardControls(boardImpactOnly ? affected : cards, group, affected.length);
+    const create = !boardSelection && projectCatalog.some(p => inScope(p.id) && manualGeneration(p.id));
+    const tools = readOnlyScope() && !affected.length ? null : boardControls(boardImpactOnly ? affected : cards, group, affected.length, create);
     if (tools) head.append(tools);
-    return [head, boardNode(cards, group, impact)];
+    return [head, boardNode(cards, group, impact, create)];
   }
 
   function switchRow([key, title, text]) {
@@ -11980,7 +12250,8 @@
     for (const [area] of deliveryAreas) {
       const tab = $("delivery-tab-" + area);
       const selected = area === deliveryArea;
-      tab.hidden = (!isOwner() && area === "config") || !hasDelivery() && !["overview", "ticket"].includes(area);
+      tab.hidden = (!isOwner() && area === "config") || !hasDelivery() && !["overview", "ticket"].includes(area)
+        || area === "reply" && adminSource(deliveryTicket, agentItem);
       deliverySelect.querySelector('[value="' + area + '"]').hidden = tab.hidden;
       tab.setAttribute("aria-selected", String(selected));
       tab.tabIndex = selected ? 0 : -1;
@@ -12335,7 +12606,9 @@
       note("Agent chưa xác nhận được trang " + environments[env].toLowerCase() + (live.note ? ": " + live.note : "."));
       spec.body.push(link);
       if (agentItem?.plan?.checks.length) spec.body.push(element("p", "", "Hãy tự kiểm:"), ...richLines(agentItem.plan.checks, true));
-      note(env === "master" ? "Xác nhận xong, hệ thống chuyển sang bước trả lời Telegram." : "Xác nhận xong, hệ thống mở bước gộp vào master.");
+      note(env !== "master" ? "Xác nhận xong, hệ thống mở bước gộp vào master."
+        : adminSource(ticket, agentItem) ? "Ticket tạo từ Admin không gửi phản hồi Telegram."
+        : "Xác nhận xong, hệ thống chuyển sang bước trả lời Telegram.");
     } else if (action === "recheck" && staged(ticket.project_id)) {
       if (ticket.reason) note("Đang dừng vì: " + ticket.reason);
       note("Hệ thống làm lại bước vừa dừng. Việc đã tới GitHub thì chỉ đọc kết quả, không làm hai lần.");
@@ -12939,6 +13212,7 @@
   }
 
   function showLogin(message) {
+    manualRetries.clear();
     identity = {};
     resetOverview();
     $("overview-dashboard").hidden = true;

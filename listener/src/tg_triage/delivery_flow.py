@@ -20,6 +20,7 @@ PLACEHOLDER = "{mô tả}"
 TEXT_LIMIT = 400
 MIDDLE_LIMIT = 200
 CANCEL_STATES = ("cancelling", "cancelled")
+REPLY_ACTIONS = frozenset(("edit_draft", "approve_send", "verify_source", "self_replied", "skip"))
 FINAL_STATES = frozenset(("replied", "self_replied", "skipped", "rejected", *CANCEL_STATES))
 PROOFS = ("on_main", "run", "job", "pages_smoke", "version")
 

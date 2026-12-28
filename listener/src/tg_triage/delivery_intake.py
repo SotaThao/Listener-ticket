@@ -11,6 +11,7 @@ import sqlite3
 import time
 
 from . import delivery_files as files
+from . import manual_tickets
 from .code_redact import redact_text
 from .delivery_flow import ASSET, CANCEL_STATES, GROUP, MIDDLE_LIMIT, REPO, RID, SHA1, SHA256
 
@@ -69,7 +70,7 @@ def read_route(path):
                 generation=item["generation"])
 
 
-def source_rows(database, floor):
+def source_rows(database, floor, *, generation=None):
     db = sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True, timeout=.4)
     try:
         db.execute("PRAGMA query_only=ON")
@@ -81,6 +82,19 @@ def source_rows(database, floor):
             found[number] = dict(message_id=message, text=str(text or "")[:2000], created_at=created,
                                  received_at=received,
                                  followups_open=open_jobs)
+        if generation is not None:
+            # rows() excludes collisions with Telegram. Neither source can authorize such an issue.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_tickets'").fetchone():
+                for (number,) in db.execute("SELECT number FROM admin_tickets WHERE number>?", (floor,)):
+                    found.pop(number, None)
+            for row in manual_tickets.rows(db):
+                number = row["number"]
+                if (number <= floor or row["generation"] != generation or row["project_id"] != str(RID)
+                        or row["status"] != "confirm"):
+                    continue
+                facts = {key: row[key] for key in ("number", "issue_id", "title", "body_sha", "marker", "url",
+                                                   "kind", "request_id")}
+                found[number] = dict(admin=facts, created_at=row["created_at"], followups_open=0)
         return found
     finally:
         db.close()
@@ -186,15 +200,26 @@ def run(paths, *, review_state=REVIEW_STATE, source_db=None, routes=LEGACY_ROOT 
     if not route["live"]:
         return []
     database = Path(source_db or LEGACY_ROOT / "projects" / route["generation"] / "triage.sqlite3")
-    rows = source_rows(database, start["floor"])
+    rows = source_rows(database, start["floor"], generation=route["generation"])
     numbers = sorted((n for n in rows if (review_state / f"issue-{n}.json").exists()), reverse=True)[:RECENT]
     written = []
     for number in numbers:
         row = rows[number]
         try:
             data, report, patch = _report(review_state, number)
-            if data.get("message") != row["message_id"] or type(data.get("issue_id")) is not int:
+            if type(data.get("issue_id")) is not int:
                 continue
+            if "admin" in row:
+                facts = row["admin"]
+                if data.get("message") != facts["request_id"] or data["issue_id"] != facts["issue_id"]:
+                    continue
+                source = dict(admin=facts, received_at=row["created_at"])
+                report["reply"] = None
+            else:
+                if type(data.get("message")) is not int or data["message"] != row["message_id"]:
+                    continue
+                source = dict(chat_id=GROUP, message_id=row["message_id"], text=row["text"],
+                              received_at=row["received_at"])
             digest = data.get("ticket_digest")
             if not SHA256.fullmatch(str(digest)):
                 if report["state"] in ("awaiting-approval", "executing", "review-ready"):
@@ -205,8 +230,7 @@ def run(paths, *, review_state=REVIEW_STATE, source_db=None, routes=LEGACY_ROOT 
             files.write_json(paths.inbox / f"issue-{number}.json", dict(
                 schema=1, number=number, generation=route["generation"], issue_id=data["issue_id"],
                 ticket_digest=digest, gd1_created_at=row["created_at"],
-                source=dict(chat_id=GROUP, message_id=row["message_id"], text=row["text"],
-                            received_at=row["received_at"]),
+                source=source,
                 followups_open=row["followups_open"], report=report, at=now))
             written.append(number)
             if report["state"] not in CANCEL_STATES:
@@ -225,7 +249,9 @@ def cleanup(paths, keep, now):
         if match and int(match[1]) not in keep:
             path = paths.inbox / name
             try:
-                if now - path.stat().st_mtime > 7 * 86400:
+                # A withdrawn or damaged Admin source must not keep authorizing an earlier report.
+                if (now - path.stat().st_mtime > 7 * 86400
+                        or name == f"issue-{match[1]}.json" and "admin" in files.read_json(path)["source"]):
                     path.unlink()
-            except OSError:
+            except (OSError, ValueError, KeyError, TypeError):
                 pass
