@@ -995,6 +995,21 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual(self.request("/api/agent-team/costs?bot=unknown_bot", headers=headers)[0], 400)
         self.assertEqual(self.request("/api/agent-team/costs?days=abc", headers=headers)[0], 400)
 
+    @unittest.skipUnless(READY, "needs node with node:sqlite")
+    def test_server_guide_endpoint_works_even_before_database_exists(self):
+        real_team = agent_team_admin.AgentTeam(self.root / "chua-co.sqlite", PROGRAM, NODE)
+        self.serve(real_team, only_agent_team=True)
+        headers = self.session()
+
+        for he, expected in (("macos", "install-agent-team-macos.sh"), ("linux", "install-agent-team.sh")):
+            status, body, _ = self.request(f"/api/agent-team/server-guide/{he}", headers=headers)
+            self.assertEqual(status, 200, he)
+            self.assertEqual(body["he"], he)
+            self.assertTrue(any(expected in item["lenh"] for step in body["muc"] for item in step["lenh"]), he)
+
+        self.assertEqual(self.request("/api/agent-team/server-guide/windows", headers=headers)[0], 404)
+        self.assertEqual(self.request("/api/agent-team/server-guide/macos")[0], 401)
+
 
 if __name__ == "__main__":
     unittest.main()

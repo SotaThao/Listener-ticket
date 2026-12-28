@@ -2687,20 +2687,21 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._json(200, dict(result, configured=True))
         else:
-            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos)|/projects/([a-z][a-z0-9-]{0,40}))?", path)
+            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos)|/projects/([a-z][a-z0-9-]{0,40})|/server-guide/(linux|macos))?", path)
             try:
                 answer = match and team.ask(**(
                     dict(op="ticket", id=int(match[1])) if match[1]
                     else dict(op="kpi", ngay=int(match[2])) if match[2]
                     else {"op": "huong-dan", "he": match[3]} if match[3]
                     else {"op": "du-an", "ma": match[4]} if match[4]
+                    else {"op": "huong-dan-may-chu", "he": match[5]} if match[5]
                     else dict(op="view")
                 ))
             except agent_team_admin.Unavailable:
                 self._unavailable()
                 return
             if not answer or not answer["ok"]:
-                if match and not (match[1] or match[2] or match[3] or match[4]) and answer and answer.get("code") == "missing":
+                if match and not (match[1] or match[2] or match[3] or match[4] or match[5]) and answer and answer.get("code") == "missing":
                     self._json(200, {
                         "ok": True,
                         "configured": True,

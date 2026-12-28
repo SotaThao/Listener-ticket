@@ -61,3 +61,108 @@ export function guide(he) {
 export const installCommand = (he, url, code) => he === 'windows'
   ? `irm ${url}/cai.mjs -OutFile "$env:TEMP\\cai-may.mjs"; node "$env:TEMP\\cai-may.mjs" ${url} ${code}`
   : `curl -fsS ${url}/cai.mjs -o ~/.cai-may.mjs && node ~/.cai-may.mjs ${url} ${code}`
+
+const REPO_URL = 'https://github.com/SotaThao/Listener-ticket.git'
+
+/** Server installation guide for macOS (LaunchAgents) and Linux (systemd + bwrap). */
+export function serverGuide(he) {
+  if (he === 'macos') {
+    return [
+      {
+        so: 1,
+        ten: 'Chuẩn bị tài khoản & tắt ngủ máy',
+        loi: [
+          'Dùng một tài khoản macOS chuẩn riêng đã đăng nhập vào giao diện, không dùng sudo khi chạy bộ cài.',
+          'Máy chủ chỉ điều phối và phục vụ trang Admin: không cần cài Orca, Playwright hay công cụ AI (Codex, Claude). Các công cụ đó chỉ cài ở máy trạm.',
+          'Máy Mac mới cần cài Homebrew và nạp PATH cho zsh trước khi cài các gói nền.',
+        ],
+        lenh: [
+          { cho: 'Tắt chế độ ngủ máy (chạy bằng tài khoản quản trị)', lenh: sleep.macos[1] },
+          ...homebrew,
+        ],
+      },
+      {
+        so: 2,
+        ten: 'Cài công cụ nền & mạng Tailscale',
+        loi: [
+          'Cần Node 22.13 trở lên (khuyến nghị 24), Python 3.11+ có venv, Git, GitHub CLI (gh) và Tailscale.',
+          'Lấy IPv4 Tailscale (100.x.x.x) để mở trang Admin và cổng máy trạm trong tailnet. Nếu chỉ chạy cục bộ trên máy này thì dùng 127.0.0.1 (cổng máy trạm sẽ tắt).',
+        ],
+        lenh: [
+          { cho: 'Cài Node, Python, Git và GitHub CLI', lenh: 'brew install node python@3.12 git gh' },
+          { cho: 'Cài Tailscale', lenh: network.macos },
+          { cho: 'Xem IPv4 Tailscale của máy Mac', lenh: 'tailscale ip -4' },
+        ],
+      },
+      {
+        so: 3,
+        ten: 'Tải mã nguồn & cài đặt máy chủ',
+        loi: [
+          'Chạy bằng tài khoản macOS chuẩn (không dùng sudo). Bộ cài tự tạo Python venv riêng (Telethon, Pillow), dựng 2 LaunchAgent (agent-team và agent-team-admin) và hỏi đặt mật khẩu Admin 2 lần.',
+          'Thay <IP_TAILSCALE> bằng địa chỉ IPv4 ở bước 2. Toàn bộ cấu hình và dữ liệu nằm trong ~/Library/Application Support/AgentTeam/.',
+        ],
+        lenh: [
+          { cho: 'Tải mã nguồn nhánh staging', lenh: `git clone -b staging ${REPO_URL} ~/agent-team-src && cd ~/agent-team-src` },
+          { cho: 'Cài bản phát hành vào staged', lenh: 'bash deploy/agent-team/install-agent-team-macos.sh install --dia-chi <IP_TAILSCALE> --cong-admin 8788 --cong-may 8790' },
+          { cho: 'Bật 2 dịch vụ LaunchAgent', lenh: 'bash deploy/agent-team/install-agent-team-macos.sh enable' },
+          { cho: 'Kiểm tra trạng thái dịch vụ', lenh: 'bash deploy/agent-team/install-agent-team-macos.sh status' },
+        ],
+      },
+      {
+        so: 4,
+        ten: 'Vận hành, nâng cấp & quay lại bản trước',
+        loi: [
+          'Mở trang Admin tại http://<IP_TAILSCALE>:8788/ để kết nối GitHub, Telegram, thêm dự án và thêm máy trạm (cổng 8790).',
+          'Cấu hình API model tại ~/Library/Application Support/AgentTeam/config/models.json cho các bot điều phối/phân tích; việc sửa mã giao cho máy trạm (macOS không dùng bwrap).',
+          'Khi nâng cấp, kéo mã mới rồi chạy lại install và enable: bộ cài tự sao lưu SQLite (giữ tối đa 5 bản) và tự quay về bản trước nếu lỗi.',
+        ],
+        lenh: [
+          { cho: 'Nâng cấp từ mã nguồn mới nhất', lenh: 'cd ~/agent-team-src && git pull && bash deploy/agent-team/install-agent-team-macos.sh install && bash deploy/agent-team/install-agent-team-macos.sh enable' },
+          { cho: 'Quay lại bản trước nếu cần', lenh: 'bash deploy/agent-team/install-agent-team-macos.sh rollback' },
+          { cho: 'Tạm tắt 2 dịch vụ (giữ nguyên dữ liệu)', lenh: 'bash deploy/agent-team/install-agent-team-macos.sh disable' },
+        ],
+      },
+    ]
+  }
+  return [
+    {
+      so: 1,
+      ten: 'Chuẩn bị máy chủ Linux & công cụ nền',
+      loi: [
+        'Cần máy Linux có systemd, bubblewrap (bwrap), Node 22.13 trở lên (khuyến nghị 24), Python 3.11+, Git, GitHub CLI (gh) và Tailscale.',
+        'Máy chủ chỉ điều phối và chạy trang Admin: không cần cài Orca, Playwright hay công cụ AI (Codex, Claude).',
+      ],
+      lenh: [
+        { cho: 'Cài Node 24 và Git', lenh: node.linux },
+        { cho: 'Cài bubblewrap, Python venv và GitHub CLI', lenh: 'sudo apt-get update && sudo apt-get install -y bubblewrap python3-venv gh' },
+        { cho: 'Cài Tailscale và xem IPv4', lenh: `${network.linux} && tailscale ip -4` },
+      ],
+    },
+    {
+      so: 2,
+      ten: 'Tải mã nguồn & chạy bộ cài (cần sudo)',
+      loi: [
+        'Bộ cài dựng 2 dịch vụ systemd độc lập (agent-team.service và agent-team-admin.service), lưu dữ liệu tại /data/agent-team và không đụng vào dịch vụ cũ trên máy.',
+        'Thay <IP_TAILSCALE> bằng địa chỉ IPv4 Tailscale của máy chủ.',
+      ],
+      lenh: [
+        { cho: 'Tải mã nguồn nhánh staging', lenh: `git clone -b staging ${REPO_URL} ~/agent-team-src && cd ~/agent-team-src` },
+        { cho: 'Cài bản phát hành vào staged', lenh: 'sudo bash deploy/agent-team/install-agent-team.sh install --dia-chi <IP_TAILSCALE> --cong-admin 8788 --cong-may 8790' },
+        { cho: 'Bật 2 dịch vụ systemd', lenh: 'sudo bash deploy/agent-team/install-agent-team.sh enable' },
+        { cho: 'Kiểm tra trạng thái dịch vụ', lenh: 'sudo bash deploy/agent-team/install-agent-team.sh status' },
+      ],
+    },
+    {
+      so: 3,
+      ten: 'Vận hành, nâng cấp & quay lại bản trước',
+      loi: [
+        'Mở trang Admin tại http://<IP_TAILSCALE>:8788/ qua mạng Tailscale để kết nối GitHub, Telegram, dự án và máy trạm.',
+        'Nâng cấp bằng cách kéo mã mới rồi chạy lại install và enable; nếu bản mới lỗi, bộ cài tự động quay về bản trước.',
+      ],
+      lenh: [
+        { cho: 'Quay lại bản trước nếu cần', lenh: 'sudo bash deploy/agent-team/install-agent-team.sh rollback' },
+        { cho: 'Tạm tắt 2 dịch vụ (giữ nguyên dữ liệu)', lenh: 'sudo bash deploy/agent-team/install-agent-team.sh disable' },
+      ],
+    },
+  ]
+}
