@@ -734,6 +734,10 @@ window.fetch = async (path) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
   const common = { configured: true, ok: true, csrf_token: "b".repeat(64), confirm_seconds: 0 };
   if (path === "/api/me") return reply(200, { ok: true, server_time: 1800000000, poll_ms: 1000, agent_team_only: true });
+  if (path.startsWith("/api/agent-team/server-guide/")) {
+    const he = path.split("/").pop();
+    return reply(200, { ok: true, he, muc: [{ so: 1, ten: he === "macos" ? "Chuẩn bị tài khoản & tắt ngủ máy" : "Chuẩn bị máy chủ Linux & công cụ nền", loi: ["Không cần cài Orca hay công cụ AI trên máy chủ."], lenh: [{ cho: "Chạy bộ cài", lenh: he === "macos" ? "bash deploy/agent-team/install-agent-team-macos.sh install" : "sudo bash deploy/agent-team/install-agent-team.sh install" }] }] });
+  }
   if (path === "/api/agent-team") return reply(200, {
     ...common,
     chua_khoi_tao: false,
@@ -802,7 +806,7 @@ TEAM_ONLY_FLOW = r"""
       ["#agent-team/costs", "team-costs-link", "Chi phí", "single", ".delivery-table"],
       ["#agent-team/metrics", "team-metrics-link", "Số liệu", "single", ".team-choices"],
       ["#agent-team/projects", "team-projects-link", "Dự án", "single", "#team-card-projects"],
-      ["#agent-team/machines", "team-machines-link", "Máy trạm", "single", "#team-card-machines"],
+      ["#agent-team/machines", "team-machines-link", "Hạ tầng", "single", "#team-card-machines"],
       ["#agent-team/telegram", "team-telegram-link", "Telegram & Kênh", "single", "#team-card-telegram"],
       ["#agent-team/github", "team-github-link", "GitHub", "single", "#team-card-github"],
       ["#agent-team", "team-overview-link", "Tổng quan", "single", "#team-card-setup"],
@@ -812,6 +816,18 @@ TEAM_ONLY_FLOW = r"""
         && $("team-dashboard").dataset.layout === layout && (!expectSel || document.querySelector(expectSel)), "switch to " + hash);
       expect(document.documentElement.scrollWidth <= innerWidth, "fits " + hash + " at " + innerWidth);
     }
+    go("#agent-team/machines");
+    await until(() => $("team-card-server") && $("team-card-machines"), "server and worker cards");
+    expect(document.querySelector('[data-key="team-may-add"]').textContent === "Thêm máy trạm", "worker add button label");
+    expect(document.querySelector('[data-key="team-server-add"]').textContent === "Thêm máy chủ", "server add button label");
+    document.querySelector('[data-key="team-server-add"]').click();
+    await until(() => $("team-card-server").textContent.includes("install-agent-team-macos.sh"), "macOS server guide in server card");
+    expect(document.documentElement.scrollWidth <= innerWidth, "fits expanded machines page at " + innerWidth);
+    document.querySelector('[data-key="team-server-guide-linux"]').click();
+    await until(() => $("team-card-server").textContent.includes("install-agent-team.sh"), "Linux server guide in server card");
+    document.querySelector('[data-key="team-server-guide-close"]').click();
+    await until(() => !$("team-card-server").querySelector(".team-guide"), "server guide closed in server card");
+    expect(document.documentElement.scrollWidth <= innerWidth, "fits collapsed machines page at " + innerWidth);
     for (const oldHash of ["#batches", "#runs", "#costs", "#secrets/models", "#agent-reports"]) {
       go(oldHash);
       await new Promise(r => setTimeout(r, 40));
