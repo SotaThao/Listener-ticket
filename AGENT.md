@@ -16,22 +16,32 @@
 
 ---
 
-## 2. Ưu tiên Markdown + Agent thay vì viết script Python mới
+## 2. Nguyên tắc chọn giữa **Markdown + Agent** và **Code xác định** (tối ưu chi phí)
 
-Mọi tác vụ mang tính kiểm tra, đánh giá, tra cứu web, tái hiện lỗi, định dạng báo cáo, phân tích dữ kiện hoặc điều phối QA **PHẢI được viết bằng hướng dẫn Markdown (`.md`) để Agent thực thi** (thông qua Node.js runtime / MCP / tool sẵn có), **KHÔNG** viết script Python mới.
+> **Nguyên tắc vàng:** **Tác vụ cần suy luận/thích ứng ⇒ tạo file Markdown để Agent thực hiện. Tác vụ đơn giản, theo quy tắc cố định ⇒ viết code xác định để xử lý (0 token, nhanh, tiết kiệm chi phí).**
+
+Không lạm dụng Agent cho việc code làm được trong vài mili-giây với chi phí 0 đồng, và ngược lại không viết code cào/rẽ nhánh chắp vá cho việc cần AI đọc hiểu.
+
+### Cây quyết định trước khi triển khai
+1. **Việc có giải được bằng luật cố định, regex, SQL, tính toán số học hoặc gọi API có schema ổn định không?**
+   → **Có ⇒ Viết code xác định** (Python/Node.js gọn nhẹ), không gọi Agent để tiết kiệm chi phí token và độ trễ.
+2. **Việc có cần đọc hiểu ngữ cảnh tự nhiên, tương tác trình duyệt/UI, tra cứu trang web hay đổi bố cục, hoặc suy luận/tổng hợp không?**
+   → **Có ⇒ Tạo hoặc cập nhật file Markdown (`.md`)** mô tả rõ mục tiêu, đầu vào, định dạng đầu ra và điều kiện dừng để giao Agent thực hiện.
+3. **Việc có cả hai phần?**
+   → **Tách đôi (Hybrid):** Code làm phần rẻ & cố định (lọc sớm trước model, kiểm tra quyền, validate schema đầu ra, lưu SQLite/ledger, ghi file an toàn); Markdown hướng dẫn Agent chỉ xử lý đúng phần suy luận ở giữa (ví dụ: `price-check.mjs` + `PRICE-CHECK.md` + `price_store.py`, hoặc bộ lọc `F1–F6` bằng code trước khi gọi model GĐ1).
 
 ### Bảng phân ranh giới bắt buộc
 
-| Loại việc | Cách làm bắt buộc | Ví dụ chuẩn trong repo |
+| Nhóm tác vụ | Cách làm bắt buộc | Lý do & Ví dụ chuẩn trong repo |
 |---|---|---|
-| Tra cứu web, cập nhật giá model, kiểm tra UI/luồng nghiệp vụ, tái hiện lỗi GĐ2, đánh giá/smoke, chuẩn hóa nội dung ticket, xuất báo cáo | **Viết/cập nhật file Markdown hướng dẫn cho Agent** (`.md`) + runner Node.js mỏng (nếu cần) | [`listener/gd2-native/PRICE-CHECK.md`](listener/gd2-native/PRICE-CHECK.md), [`listener/gd2-native/AGENT.md`](listener/gd2-native/AGENT.md), [`listener/gd2-native/MICROBIG-GD2.md`](listener/gd2-native/MICROBIG-GD2.md), [`listener/gd2-native/MICROBIG-GD3.md`](listener/gd2-native/MICROBIG-GD3.md), [`scripts/AGENT-RUNBOOKS.md`](scripts/AGENT-RUNBOOKS.md) |
-| Quy tắc phân loại tin nhắn, mẫu ticket/comment, prompt trích dữ kiện | **Chỉnh sửa trực tiếp file Markdown** trong `listener/rules/`, `listener/templates/`, `listener/prompts/` | [`listener/rules/README.md`](listener/rules/README.md) |
-| Hạ tầng xác định (deterministic): I/O Telegram, SQLite/ledger, bảo mật (`secretd`), phân quyền RBAC, API Admin, kiểm tra policy/fingerprint, đóng gói & deploy/rollback systemd | **Giữ mã Python xác định sẵn có**, chỉ sửa khi có yêu cầu rõ; không biến logic nghiệp vụ thành script Python rải rác trong `scripts/` | `listener/src/tg_triage/`, `deploy/agentfleet_deploy.py`, `deploy/build_wheel.py`, `scripts/check-telegram-triage-policy.py`, `scripts/build-assistant-pack.py` |
+| **Cần Agent (tạo Markdown `.md`)**<br>Tra cứu web/giá model, tái hiện lỗi Webapp/UI (GĐ2), sửa mã & tự kiểm (GĐ3), phân tích dữ kiện mơ hồ, đánh giá/smoke, chuẩn hóa nội dung báo cáo/ticket | **Viết/cập nhật file Markdown hướng dẫn cho Agent** + runner mỏng (Node.js/MCP nếu cần). **Không** viết script Python cào web hay mô phỏng lại việc Agent làm được. | Linh hoạt khi nguồn ngoài/UI thay đổi, dễ sửa quy trình bằng chữ.<br>Ví dụ: [`listener/gd2-native/PRICE-CHECK.md`](listener/gd2-native/PRICE-CHECK.md), [`listener/gd2-native/AGENT.md`](listener/gd2-native/AGENT.md), [`listener/gd2-native/MICROBIG-GD2.md`](listener/gd2-native/MICROBIG-GD2.md), [`listener/gd2-native/MICROBIG-GD3.md`](listener/gd2-native/MICROBIG-GD3.md), [`scripts/AGENT-RUNBOOKS.md`](scripts/AGENT-RUNBOOKS.md) |
+| **Đơn giản / Cố định (viết Code — 0 token)**<br>Lọc trước tin nhắn (`F1–F6`, link-only, xã giao), validate schema/JSON, tính chi phí/thống kê, sắp xếp/truy vấn SQLite, API cố định (Telegram, GitHub, Admin HTTP), RBAC, bảo mật `secretd`, policy/hash check, đóng gói & deploy/rollback systemd | **Viết hoặc dùng code xác định** (Python/Node.js). **Không** gọi LLM/Agent để làm những việc này. | Chi phí token = `0`, chạy tức thì, kết quả lặp lại 100%, an toàn bảo mật.<br>Ví dụ: `listener/src/tg_triage/` (`decision_rules.py`, `admin.py`, `admin_people.py`, `price_store.py`, `secretd.py`), `deploy/agentfleet_deploy.py`, `deploy/build_wheel.py`, `scripts/check-telegram-triage-policy.py`, `scripts/build-assistant-pack.py` |
+| **Quy tắc nghiệp vụ & mẫu trình bày**<br>Bảng luật phân loại, form ticket/comment, prompt trích dữ kiện | **Chỉnh sửa trực tiếp file Markdown** trong `listener/rules/`, `listener/templates/`, `listener/prompts/` | Tách biệt quy tắc khỏi code runtime.<br>Ví dụ: [`listener/rules/README.md`](listener/rules/README.md) |
 
-### Quy tắc cụ thể khi muốn thêm script mới
-- **KHÔNG** thêm file `.py` mới vào `scripts/` (thư mục `scripts/` chỉ giữ 2 công cụ xác định cốt lõi: `check-telegram-triage-policy.py` và `build-assistant-pack.py`, cùng các runbook Markdown trong `scripts/AGENT-RUNBOOKS.md`).
-- **KHÔNG** dùng Python (`urllib`, `requests`, `selenium`, `playwright` Python) để cào web, gọi trang bên ngoài hoặc lặp lại tác vụ mà Agent + Markdown + MCP làm được.
-- Khi tách một quy trình Python cũ sang Agent, đưa hướng dẫn quy trình vào file `.md` rõ đầu vào, đầu ra JSON/Markdown và tiêu chí dừng; chỉ giữ lớp kiểm tra schema/ghi tệp an toàn ở phía host.
+### Quy tắc cụ thể với `scripts/` và Python
+- **KHÔNG** thêm script Python cào web (`urllib`, `requests`, `selenium`, `playwright` Python) hoặc script smoke/eval/báo cáo rải rác vào `scripts/`.
+- Thư mục `scripts/` giữ gọn cho các công cụ xác định thực sự cần thiết (`check-telegram-triage-policy.py`, `build-assistant-pack.py`) và quy trình Markdown tại [`scripts/AGENT-RUNBOOKS.md`](scripts/AGENT-RUNBOOKS.md).
+- Khi tách một quy trình Python cũ sang Agent, đưa hướng dẫn vào file `.md` rõ đầu vào, đầu ra JSON/Markdown và tiêu chí dừng; chỉ giữ lớp kiểm tra schema/ghi tệp an toàn bằng code ở phía host.
 
 ---
 
