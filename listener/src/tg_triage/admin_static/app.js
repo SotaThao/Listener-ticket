@@ -3393,7 +3393,7 @@
     })) {
       for (const node of secretsDashboard.querySelectorAll(selector)) node.classList.toggle("read-stale", failed.includes(source));
     }
-    for (const unit of modelUnits.values()) unit.block.classList.toggle("read-stale", failed.includes(unit.name === microbigName ? "models" : "keys"));
+    for (const unit of modelUnits.values()) unit.block.classList.toggle("read-stale", failed.includes(unit.name === microbigName ? "models" : readsSecrets(unit) && "keys"));
     readProblem(target, problems, () => {
       if (resourceTab === "projects" && problems.length > failed.length) void watchTickets();
       if (failed.length === 1 && failed[0] === "stages") void loadStages();
@@ -3995,7 +3995,7 @@
     focusOverviewTarget();
     paintVendorQuota();
     paintQuotaRead();
-    for (const unit of modelUnits.values()) if (unit.name !== microbigName) unit.update(payload);
+    for (const unit of modelUnits.values()) if (readsSecrets(unit)) unit.update(payload);
     paintModels();
     // Do not replace the panel (or the focused password field) during a metadata refresh.
     if (secretEditor) {
@@ -4118,7 +4118,7 @@
         if (secretsRequest === refresh) {
           markRead("keys", false, error.reason);
           for (const unit of modelUnits.values()) {
-            if (unit.name !== microbigName && unit.saved) unit.update(null);
+            if (readsSecrets(unit) && unit.saved) unit.update(null);
           }
           paintModels();
           if (!secretsData) setStatus($("secrets-status"), "");
@@ -6628,6 +6628,8 @@
   const modelsDialog = $("models-confirm");
   const modelsPassword = $("models-password");
   const modelUnits = new Map();
+  // GĐ2, GĐ3 and the price Agent have endpoints of their own. Their units cannot read the /api/secrets payload.
+  const readsSecrets = unit => unit.name !== microbigName && unit.name !== priceAgentName;
   let modelState = null, modelTimer = null, modelRequest = 0, modelPosting = 0;
   let priceAgentState = null, priceAgentTimer = null, priceAgentRequest = 0, priceAgentPosting = 0;
   let priceAgentTrialUntil = 0, priceAgentTrialTimer;

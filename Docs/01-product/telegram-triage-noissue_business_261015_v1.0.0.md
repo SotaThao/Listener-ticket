@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.120 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.121 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -4996,7 +4996,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/admin_people.py": "9224af76756418b9f4a7bcf5e2fc43b30fa984a9bdf92b6933ced93e2739d07e",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
     "listener/src/tg_triage/admin_static/app.css": "682f78fb0413e2a6031fd9b37af27f8ba72c86af55e273deda6b76812360ed26",
-    "listener/src/tg_triage/admin_static/app.js": "2716381fed65b8afb10fd03ca0d4fb8d8fc91afedf926ce3600058dcf8a1e86c",
+    "listener/src/tg_triage/admin_static/app.js": "d8db2a6d09adb184753974c2b2c615e9d8958c9c2ffce4c58844a14db46900e6",
     "listener/src/tg_triage/admin_static/index.html": "4e756f527d608e278b6110dfba73e5e524d6b9b053a288d70307902fef1403b6",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -5204,7 +5204,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "37b0262ef1ddac09e7c3808de794c83da6850588d70adbb8d5f4b195b95a17f3"
+  "runtime_fingerprint": "ac5a69b4c61f437935ff09dd3b21228d906a0507542ef5e7e3502f08344c763e"
 }
 ```
 
@@ -5247,6 +5247,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.121 | 2026-12-29 20:53 | Claude / AlexChu | Sửa trang **AI & Provider** báo “Chưa đọc được GĐ1 và tài khoản” và khóa các ô model dù máy chủ đã trả dữ liệu: khối **Kiểm tra giá model** không còn nhận dữ liệu của `/api/secrets`, chỉ đọc `/api/prices/agent`. |
 | v1.18.120 | 2026-12-29 13:15 | Gemini / AlexChu | Tháo và loại bỏ cụm **GĐ2 Python v1 cũ** (Tầng B — đã thay bằng `tg-gd2-native.service` Node.js + Markdown trên `gw-01`): xóa 14 module Python (`gd2_assessment.py`, `gd2_cases.py`, `gd2_publish.py`, `gd2_runbook.py`, `gd2_session.py`, `gd2_toolbox.py`, `gd2_worker.py`, `bug_live.py`, `bug_planner.py`, `bug_trial.py`, `bug_vault.py`, `editor_live.py`, `scenario_drill.py`, `scenario_enrichment.py`), 2 script `deploy/gd2/{provision,grant}.py` và 6 tệp unit `systemd/tg-gd2-{play,store,worker}*`. Giữ nguyên hàm `configured()`, `handoff()`, `root_for()` và bộ quản lý thư mục bàn giao cho GĐ2 native trong `gd2_intake.py`; tháo các nhánh gọi legacy khỏi `pipeline.py`, `scenario_plans.py`, `editor_publish.py`, `__main__.py`, `admin_journey.py` và `deploy/build_wheel.py`. Đồng bộ trace `TG-34`, `runtime_inventory` (`210 → 196` tệp) và `runtime_fingerprint`. |
 | v1.18.119 | 2026-12-29 12:10 | Gemini / AlexChu | Dọn Nhóm 2 và mã chết không còn tham chiếu trong `listener/src/tg_triage/`: loại bỏ 3 tệp công cụ QA T2.G cũ (`listener/tools/t2_readback.py`, `t2_qa.mjs`, `t2_qa.sh`) và 3 module shim/legacy không còn bên nào import (`bug_actor.py`, `gd2_scenario.py`, `gd2_webapp.py`); giữ nguyên 3 dịch vụ chốt bảo mật & điều phối xác định 0 token (`review.py`, `nexora_review.py`, `codex_auth_sync.py`) theo quy tắc `AGENT.md`. Đồng bộ `runtime_inventory` (`213 → 210` tệp) và `runtime_fingerprint`. |
 | v1.18.118 | 2026-12-29 11:45 | Gemini / AlexChu | Tạo quy tắc gốc [`AGENT.md`](../../AGENT.md) bắt buộc cho mọi AI Agent (cấm tạo/commit tệp/thư mục `*test*`, ưu tiên Markdown + Agent thay vì viết script Python mới, quy định cổng kiểm chứng trước PR/deploy) và liên kết từ `README.md`, `listener/AGENTS.md`. Thực hiện dọn Nhóm 1 trong `scripts/`: loại bỏ 29 script Python smoke/eval/reformat/drill/catalog (+ `scripts/gd2_webapp/drill.cjs`), chỉ giữ 2 công cụ xác định cốt lõi (`check-telegram-triage-policy.py`, `build-assistant-pack.py`) và thay thế bằng quy trình Markdown tại [`scripts/AGENT-RUNBOOKS.md`](../../scripts/AGENT-RUNBOOKS.md). Đồng bộ `deploy/build_wheel.py`, `scripts/check-telegram-triage-policy.py` và `runtime_inventory` (222 → 213 tệp). |
