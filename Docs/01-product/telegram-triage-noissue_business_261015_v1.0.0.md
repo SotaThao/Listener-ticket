@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.116 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.117 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -5154,7 +5154,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf": "c262e3c0c8e6604ceefec6cedd0fba4cd661e53e904f48d024c6913902530e70",
     "deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf": "10a6e2df8139cd2ee6bf5c3001f75f19f18b60e5bed4c73b72cf4c29dc6e9b2c",
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
-    "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "e28ede6edc8a4e86f69c279013e5e11684b7916ca130eb85ec59b9c7163f326f",
     "listener/assistant/gd2-qa.md": "c44109aabe6ceb630558af4cd256d359db692862041d24a4a917f4d409d8efaa",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
@@ -5278,7 +5277,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/manual_handoff.py": "43913a7f362cff069ee61b0af1647c07371fdc8db5a43055140f0202e7cac4bb",
     "listener/src/tg_triage/manual_tickets.py": "fe9345bdeac13ff605ba7f5bd03039908c56655ba50534a2986f6ac212aa21d5",
     "listener/src/tg_triage/microbig_models.py": "b6ba7ba425d9b06a34972a5b28319c8b499848e8a02096ee67c4f5f4874c5617",
-    "listener/src/tg_triage/model_prices.py": "0e36b51a07d3cb4ddeaaee2fb38c82d96acc4ed225b38224e58718a496c9c3c1",
+    "listener/src/tg_triage/model_prices.py": "1529586cb38349c6eb6bcb914602916d5a68fe03c758113d6d8876d8c5d50685",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/nexora_cli.py": "1602d42790e5c9abe20c92567ce88baf100bbe33d3e2ed02607820008f827717",
     "listener/src/tg_triage/nexora_flow.py": "197c5fb8e92dc3546c041ae06b279bbe3536b3c86e1aa8e36b5b592a2fbb15b1",
@@ -5360,50 +5359,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/group-replies.md": "0b718254dac2cc1db05cf169f562c7474c6c0222aa6c23f67f733f7674f86d5b",
     "listener/templates/github-ticket/needs-human.md": "e128286f7416d26b0217680d1b9ee2d0e528b513998f0409ed6aa02e61897c26",
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
-    "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
-    "listener/tests/test_admin_decide.py": "b4d55680aa0dbd85ef48632da26d84b217512b77bf3f6131fb0de180e665d1c1",
-    "listener/tests/test_admin_service.py": "9ed659e0b09b54604df84288df92a391d0080e098e69f3ee749342c3edddf92e",
-    "listener/tests/test_admin_static.py": "458a0805fd65d1ee0bc0b23dfadfda570847285c3f40026d0406bd4a80d2e2e9",
-    "listener/tests/test_assistant_contract.py": "1a720d5f9bb79218d67d3f05714096e30bd2c8bcfe3e8b9b17f5c2ff0caa6c42",
-    "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
-    "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
-    "listener/tests/test_assistant_pack_runtime.py": "57afbafc8d5b3a17cf8bd086fb4a0730099cb35d804c8a320586df0b553a02aa",
-    "listener/tests/test_assistant_tools.py": "3fdf1eb0121165fb54813b3079469e1da907eaa14af5525bd4b2e5dafe3db4ea",
-    "listener/tests/test_classification_log.py": "32a54a57cfb8e392c2dfae307be64aa47458661944dbd87245165db66e37221b",
-    "listener/tests/test_classification_log_decide.py": "ee9f122e5ec340d9409fc58a005872c44b98001136a87511f747a6e359de1ee5",
-    "listener/tests/test_code_catalog.py": "e07009c9cb7f68cba6c0610e582915321b7463b0f0267c1c27f58c00bbea7cdd",
-    "listener/tests/test_code_redact.py": "9e7a058fea40a6ce756237b20d54da880ddcf96bfeeb13cda85dd2254168d4df",
-    "listener/tests/test_code_repro_board.py": "96522d291ef1ca0d385f65fd550cb8c878e784a0b915096b4a07fb9c628e8273",
-    "listener/tests/test_code_repro_comments.py": "488e5fd89012a6ef1432b6c88ce652935d77058e25130e3532ce1dd2e8b60f4f",
-    "listener/tests/test_code_repro_knowledge.py": "baa9ac46be55d0a5138da7ba0e0f06be8ff3759f366193067c0ca65aa3d220c9",
-    "listener/tests/test_code_repro_mcp_e2e.py": "ef4d615e899c26fc9b29afdb817189a6da7448b249c78322fc328174e9f46d3e",
-    "listener/tests/test_code_repro_retrieval.py": "93a74ccfb54efc8c4358fc895c8f2ba14d9419ea94d3c4beafad28338d51c059",
-    "listener/tests/test_code_repro_store.py": "e5fe3f517bba68101bd811c7fba034f88a158cf609605f2d0fd339a8ef7d6935",
-    "listener/tests/test_code_repro_trace.py": "19267328c8cef6e8e6de0716dc8161dcde8f909bab4e9c166ed5d9777662c4e7",
-    "listener/tests/test_code_repro_turn.py": "0218cb73d97fb7ec45a2d51e5d82cd306ee63e34f95ff78647ca0be7c4766568",
-    "listener/tests/test_code_repro_worker.py": "70211365df5fece3f498d2af7cb78b734bd7fec375a70a2147efb14ef75f133f",
-    "listener/tests/test_code_sync.py": "c0c9093d71c2f91ee94fc733cfcac8cbe00c20ab17ade897d31c95c83cefa3b4",
-    "listener/tests/test_code_sync_linux.py": "0dd44355160bdea2678ebfcd3a72054dd61e3be1b9b5ce41bd2749472ee064fe",
-    "listener/tests/test_code_tools.py": "f7b6d7457b7af163d16cf7b23578afd35bdce7c6172d069b85764a5508922f5f",
-    "listener/tests/test_code_tools_git.py": "12d0678e3a0b27833a7dcf1249f7f2d98557926204156c890ee62ec116d59250",
-    "listener/tests/test_codegraph_indexer.py": "5a78d46f1e1081f570ad4be0bbe215736509b18f2041a57ec1bded2f84d1adb6",
-    "listener/tests/test_config_cli.py": "288626f6ee100810bf1ad8feea8d5f67b8218785a7e76c0d5251bb81d8c6a542",
-    "listener/tests/test_eval_assistant_p8.py": "199d438e92b409befbef362e3a5670c2d34f48dc224bb6318353d5028f1b9197",
-    "listener/tests/test_evidence_format.py": "720496e15c1486bf61cd5a772bd40bf2f20c6e45b4b2f028ef1268d71c485f33",
-    "listener/tests/test_followup_enrichment.py": "bbc6ebb5c1cb86321148c3d89204725f0fa5760cd83a2014b1309b7a162c5e0a",
-    "listener/tests/test_github_issues.py": "b68aa3eeb5022af9430bb74b0bb75f9761e7551d4a99b17f87073082e13a9554",
-    "listener/tests/test_github_projects.py": "9ae727e636cc1ebea4a7dc4f9dd6e748b714e403e66cd53fc8da8cbc8c491b31",
-    "listener/tests/test_issue_format.py": "0b9e760f1e0706eac25aa662bd36ee036dccaa04955dab8d844226dc04f7231e",
-    "listener/tests/test_legacy_preflight.py": "dab640b974c4b0bd8c9097e1b1d4a11e2aa558ddf99884e7278f74d5c2cd57ae",
-    "listener/tests/test_published_evidence.py": "d1bd99a902bb024c4d940ae3b3e783e111c3bc40bc1f9f62381c5de0440b1fbc",
-    "listener/tests/test_repro_app_server.py": "66a38c0b9e714936772657c0b02b9b4bb014933edebdb4d2178897fd0f911ded",
-    "listener/tests/test_repro_rpc.py": "975b3b1f7c7b976a8fc93abd28d82c22048f2edbdd98be9ce58dbb7ef75bf1be",
-    "listener/tests/test_router_usage.py": "3981b5d832beb2936b264f6775cc4602c4f937545e055c59d4f86f7d15f34378",
-    "listener/tests/test_rules_creation_store.py": "f0ee4c1c0d038286871b5a4634489978e4ce885b5c1e407f806b2cd09e0e6798",
-    "listener/tests/test_rules_extensions.py": "35c6bb4ebc0ed3da84a99b04fb3db6653dc187b9da498fca69a2927e5338d566",
-    "listener/tests/test_rules_intake_decide.py": "c58f3872ffa0cb552013e350aca40f962db6b9dd8768cb263730ab4b4278d669",
-    "listener/tests/test_rules_pending_store.py": "979c4358b2d539cc4679a7443f5a2846313411c155f6cb72407f14a112dfd335",
-    "listener/tests/test_ticket_templates.py": "7c617f6e1db6ddb95ffc634044e1d77ea55e042086deb9673b4fc567f0a0a4b5",
     "scripts/build-assistant-pack.py": "dd1f78b0e6d9160ac7eea5a22b4ddfe222fc0a2027514c7573f78fa416ddf32b",
     "scripts/eval-assistant-p8.py": "159e2dc1d3050c2421317e2c4257548a68b57f81c0138953f4ae74d55f79b68b",
     "scripts/export-published-evidence.py": "7a652acea37e328d35e859206554be882e89b27d37cb5cac2fa3f8609af5f6f3",
@@ -5414,8 +5369,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "scripts/replay-assistant-decide.py": "9cca9253f3aa71691b5ecd38707d07f75a37cf3c427a30a34e6128df8b8787f6",
     "scripts/repro-report.py": "c118c947085f6652ab2f76b0dd6fb839b352b6fc421a8f9f4b2bae5af1fc1f93",
     "scripts/router_usage.py": "b723eee0290f3252a06868d904d46c21590809069a08c7fea8a3a2eca46d3b65",
-    "scripts/test_reformat_telegram_issue.py": "0137ead3575f216a8eb9e990762e0bcfdf3fa9f84522f5ea39d26ed7c783a86c",
-    "scripts/test_repro_report.py": "a4d0b19a669d6664db851ee7d451095a3e94de6aa4d066697599e13d21006f03",
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
     "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2"
@@ -5453,7 +5406,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "f0fa380e8c2f45019ebe3a0e570caccfb8e2792876f96a3261146ce4ad524fc7"
+  "runtime_fingerprint": "88e00f6ba528f3787640123dbe720008d9964bff56c65917b8781e84d9b6ff7d"
 }
 ```
 
@@ -5496,6 +5449,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.117 | 2026-12-29 11:35 | Gemini / AlexChu | Loại bỏ toàn bộ 252 tệp và thư mục kiểm thử (`listener/tests/`, `listener/gd2-native/test/`, `deploy/test_*.py`, `scripts/**/test_*.py`, `*.test.*`) theo yêu cầu Owner và bổ sung `test/`, `tests/`, `*test*/` vào `.gitignore`. Cập nhật `deploy/agentfleet_deploy.py` chạy smoke check biên dịch/import (`compileall` + `import`) khi không có thư mục `tests/`, và cập nhật `scripts/check-telegram-triage-policy.py` bỏ qua kiểm tra nhánh `tests` khi kho không có test nhưng vẫn giữ kiểm tra symbol code, prompt, liên kết tài liệu và `runtime_inventory` (269 → 222 tệp). Tách prompt kiểm tra giá sang file Markdown [`listener/gd2-native/PRICE-CHECK.md`](../../listener/gd2-native/PRICE-CHECK.md) để `price-check.mjs` nạp cho Agent thực thi và gỡ phần mã Python cào giá HTTP (`urllib`, `fetch`, `collect`, `parse`, `main`) khỏi `listener/src/tg_triage/model_prices.py` (chỉ giữ hàm kiểm tra schema nhẹ). |
 | v1.18.116 | 2026-12-29 10:55 | Gemini / AlexChu | Chuyển chức năng **Kiểm tra giá model** sang chạy hoàn toàn bằng Agent Node.js (`price-check.mjs` trong `microbig-sandbox.sh`, không dùng Python `urllib`), tắt lịch chạy tự động hàng ngày (`tg-model-prices.timer`) để chỉ chạy khi Chủ bấm **Kiểm tra giá ngay** cho các model đang dùng và chưa có giá. Bổ sung hàng **Kiểm tra giá model** (`price-agent.json`, chính + dự phòng khác hãng) ngay trong bảng **Model cho từng việc** và dòng hiển thị Agent đang dùng trong mục **Giá model**. Model chưa có giá được tự cập nhật kèm nguồn `https://` và tính bù lượt cũ (có thể thu hồi); model đã có giá nếu lệch tạo đề xuất chờ Chủ duyệt. |
 | v1.18.115 | 2026-12-29 10:15 | Gemini / AlexChu | Sự cố live gw-01 09:33 +07: dừng `tg-triage` trong cửa sổ gom 60 giây của `ChatCollector` để lại tin mới ở trạng thái `queued` (`attempts=0`, chưa vào `rules_sources`) kèm lô `collection_batches` ở trạng thái `interrupted`, khiến startup gate báo `RulesHalt: unsupported legacy pending messages` dù cả bản mới lẫn bản rollback đều không lỗi code. Bổ sung ngoại lệ hẹp trong `rules_pending_store.py` cho tin `queued` nguyên vẹn thuộc lô gom chưa kết thúc (`collecting`/`queued`/`processing`/`interrupted`, không có `finished`) trên CSDL rules-mode đã có `rules_topics`, để bot khởi động lại và xếp lại tin đó bình thường. CSDL legacy chưa có `rules_topics`, tin đã thử (`attempts>0`), đã gắn topic/case/GitHub/phân loại/tệp đính kèm hoặc không có lô gom khớp vẫn dừng. Bổ sung regression `PacedCollectionStartupGuardTests` và làm mới hash `rules_pending_store.py`. |
 | v1.18.113 | 2026-12-29 08:53 | Codex / AlexChu | Giữ ticket Admin đang chờ trên bảng khi có hơn 100 báo cáo mới hơn. GĐ3 tiếp tục xử lý các lệnh khác khi một lệnh bị từ chối vì thiếu token GitHub. |
