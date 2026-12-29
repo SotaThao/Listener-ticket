@@ -136,9 +136,9 @@ def intake_binding(conn, topic_id, decision, source_key):
         return None
     binding, facts = _ready_inputs(conn, topic_id, decision, source_key)
     if not any(f["name"] in _GOALS for f in facts):
-        from . import gd2_toolbox
+        from . import gd2_intake
         from .assistant_contract import docs_only_enabled
-        if facts and docs_only_enabled() and gd2_toolbox.configured():
+        if facts and docs_only_enabled() and gd2_intake.configured():
             return compose_plan(topic_id, None, 1, decision.intent, facts, intake_ref=binding)
         return None
     return compose_plan(topic_id, None, 1, decision.intent, facts, intake_ref=binding)

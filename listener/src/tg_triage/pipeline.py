@@ -264,13 +264,6 @@ class Pipeline:
         guarded._rules_sender_raw = sender
         self._notice_sender = guarded
 
-    def scenario_session(self, topic_id, **host):
-        """Open a versioned, preview-only assistant session from trusted host capabilities."""
-        if self.rules_pending is None or not self.rules_pending.scenario_plans:
-            return None
-        from .scenario_enrichment import ScenarioSession
-        return ScenarioSession(self, topic_id, **host)
-
     def scenario_context(self, topic_id, *, readers=None, pins=None, cancel=None):
         """Return the optional plan after the GĐ1 transaction has completed."""
         if self.rules_pending is None or not self.rules_pending.scenario_plans:
@@ -299,36 +292,22 @@ class Pipeline:
         self.rules_snapshot = rules_snapshot
         self.assistant_pack = assistant_pack
         self.rules_pending = None
-        self.bug_live = bug_live
-        if bug_live is not None:
-            from .bug_live import LiveBug
-            from .editor_live import LiveEditor, ReadOnlyGitHub
-            if not (type(bug_live) is LiveBug and bug_trial is None and scenario_plans is True
-                    and config is bug_live.config and type(editor) is LiveEditor and editor is bug_live.editor
-                    and store is bug_live.store and type(github) is ReadOnlyGitHub and bug_live.current()):
-                raise ValueError("Bug canary needs a scoped live host")
-        self.bug_trial = bug_trial
-        if bug_trial is not None:
-            from .bug_trial import BugTrial, EditorHost
-            if not (type(bug_trial) is BugTrial and isinstance(editor, EditorHost) and editor.rehearsal is True
-                    and config.decision_rules_enabled and scenario_plans is True and not config.code_repro.enabled):
-                raise ValueError("Bug trial requires a rehearsal editor and isolated rules")
+        self.bug_live = None
+        self.bug_trial = None
+        if bug_live is not None or bug_trial is not None:
+            raise ValueError("Legacy bug canary/trial was removed; use native GĐ2")
         if config.decision_rules_enabled:
             if rules_snapshot is None:
                 raise ValueError('rules snapshot required')
             from .rules_pending_store import RulesHalt, RulesPendingStore
-            from . import gd2_toolbox
+            from . import gd2_intake
             # Record the existing decision in the scenario journal, never reclassify it.
             # A recording flag does not authorize a capture, upload or ticket edit.
             record_plans = (config.mode == "live" and config.code_repro.enabled
                             and getattr(config, "gd2_raw", {}).get("enabled") is True)
             self.rules_pending = RulesPendingStore(store, scenario_plans=scenario_plans or record_plans)
-            # Only this live, all-intent backend owns new source checks. The legacy worker
-            # remains available to settle previously claimed creates and follow-ups.
-            self.rules_pending.gd2_repro = (record_plans and gd2_toolbox.configured()
-                                            and bug_trial is None and bug_live is None)
-            self.rules_pending.bug_only = (bug_trial is not None or bug_live is not None
-                                           or (record_plans and not gd2_toolbox.configured()))
+            self.rules_pending.gd2_repro = record_plans and gd2_intake.configured()
+            self.rules_pending.bug_only = record_plans and not gd2_intake.configured()
             if self.rules_pending.unresolved_ambiguity():
                 raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
         self.store = store
