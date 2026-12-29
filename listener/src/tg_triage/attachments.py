@@ -55,12 +55,12 @@ _MIME_TO_EXTENSION = {mime: extension for extension, mimes in reversed(list(DOCU
 _MIME_TO_EXTENSION["text/plain"] = "txt"
 _MIME_TO_EXTENSION.pop("application/octet-stream",None)  # Opaque MIME alone never identifies HTML.
 _SAFE_URL = re.compile(r"https://[A-Za-z0-9._~/%+-]+")
-_APPROVED_CREATION_EVIDENCE_REPO = "personalprojectjob/telegram-agent"
+_APPROVED_CREATION_EVIDENCE_REPOS = frozenset(("personalprojectjob/telegram-agent", "vlink-group/vlink-nexora"))
 
 
 def creation_source_evidence_allowed(repo: str) -> bool:
-    """The Owner approved original media and secret-filtered Evidence for this repo."""
-    return isinstance(repo, str) and repo.casefold() == _APPROVED_CREATION_EVIDENCE_REPO
+    """The Owner approved original media and secret-filtered Evidence for these repos, not complete chat quotes."""
+    return isinstance(repo, str) and repo.casefold() in _APPROVED_CREATION_EVIDENCE_REPOS
 
 
 class AttachmentError(RuntimeError):

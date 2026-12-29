@@ -10,6 +10,14 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .models import LABELS
 
 LOG = logging.getLogger(__name__)
+# Who works on the tickets of a repository. GitHub leaves out a name that has no access there.
+ASSIGNEES = {"vlink-group/vlink-nexora": ("SotaThao",)}
+
+
+def _label_names(data):
+    """GitHub keeps the case of a label the repository already had: "bug" comes back as "Bug"."""
+    names = [item.get("name") if isinstance(item, dict) else item for item in data.get("labels", [])]
+    return [name.casefold() if name.casefold() in LABELS else name for name in names if isinstance(name, str)]
 
 
 class GitHubError(RuntimeError):
@@ -51,6 +59,8 @@ class GitHubIssues:
         if not issue.labels or not set(issue.labels) <= LABELS:
             raise ValueError("Issue labels must come from the fixed label set")
         body = {"title": issue.title, "body": issue.body, "labels": list(issue.labels)}
+        if assignees := ASSIGNEES.get(self.destination.casefold()):
+            body["assignees"] = list(assignees)
         request = Request(
             f"https://api.github.com/repos/{self.destination}/issues",
             data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
@@ -192,8 +202,7 @@ class GitHubIssues:
                 raise PublishedEvidenceError('Issue body exceeds the write limit')
         except PublishedEvidenceError:
             raise GitHubConflict('Published Evidence could not be verified') from None
-        labels=[label.get('name') if isinstance(label,dict) else label for label in current.get('labels',[])]
-        labels=[label for label in labels if isinstance(label,str)]
+        labels=_label_names(current)
         if set(labels)&LABELS != set(expected_labels):
             raise GitHubConflict('Issue owned labels changed')
         preserved=[label for label in labels if label not in LABELS]
@@ -207,7 +216,7 @@ class GitHubIssues:
             payload = dict(title=issue.title,body=outgoing,labels=desired)
         self._issue_request(number,'PATCH',payload)
         verified,_=self._issue_request(number)
-        actual={label.get('name') if isinstance(label,dict) else label for label in verified.get('labels',[])}
+        actual=set(_label_names(verified))
         if (verified['body']!=outgoing or verified['title']!=issue.title or marker not in verified['body']
                 or not set(desired)<=actual or body_only and (
                     actual != set(desired) or verified.get('state') != 'open' or 'pull_request' in verified)):
@@ -226,7 +235,7 @@ class GitHubIssues:
     def verify_created_issue(self, number, issue):
         """Verify a known successful POST result without ever repeating creation."""
         data,_=self._issue_request(number)
-        labels={item.get('name') if isinstance(item,dict) else item for item in data.get('labels',[])}
+        labels=set(_label_names(data))
         if (data['title']!=issue.title or data['body']!=issue.body or
                 not set(issue.labels)<=labels or 'pull_request' in data):
             raise GitHubError('Created issue readback did not verify')
