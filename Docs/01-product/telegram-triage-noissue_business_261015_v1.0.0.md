@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.112 · **Updated**: 2026-12-28 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.113 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -434,6 +434,8 @@ Khi **Ghi ticket thật**, GĐ1 lưu kế hoạch kiểm tra cho đúng dự án
 Dịch vụ kiểm tra hàng đợi mỗi phút, lần lượt xử lý từng ticket. Báo cáo GĐ2 là đề xuất để Owner duyệt; không có lượt phân tích thứ hai và ticket đợi tới khi GĐ2 xong. Admin hiển thị trạng thái, phiên bản mã, nhận định, cách kiểm thử, tiến trình và ảnh. Khi chưa được duyệt, việc dừng ở **Chờ duyệt**.
 
 **Tạo ticket từ Báo cáo Agent.** Trên dự án Microbig đang chạy ở chế độ `live` và đã bật GĐ2, chỉ **Chủ** (Owner) được tạo ticket trực tiếp từ năm lối mở: nút **+ Tạo ticket** cạnh **Chọn nhiều**, nút **+** ở đầu hai cột **Cần bạn** và **Đã xác nhận**, và thẻ mờ **+ Add new** ở cuối hai cột này. Các lối tạo không tham gia bộ đếm, chọn nhiều hay thứ tự hàng chờ và tự ẩn khi đang chọn nhiều hoặc dự án không đủ điều kiện. Biểu mẫu yêu cầu dự án hợp lệ, loại (`bug`, `task`, `feedback`), trạng thái ban đầu (`mine` — **Cần bạn** hoặc `confirm` — **Đã xác nhận**), tiêu đề và mô tả; mặc định nút thanh công cụ chọn **Đã xác nhận**, nút/thẻ trong cột chọn theo cột. Yêu cầu bỏ qua phân loại GĐ1 nhưng vẫn giữ nguyên các bước duyệt GĐ2 và GĐ3; nếu chọn **Cần bạn**, ticket giữ nhãn **Chờ bạn xác nhận** cho tới khi Chủ bấm **Xác nhận phân tích**, chuyển chính mã ticket đó sang **Đã xác nhận** đúng một lần và xếp vào hàng chờ GĐ2. Admin xác thực Owner, Origin và CSRF rồi gửi qua IPC riêng sang Listener (`manual-capability`, `create-ticket`, `confirm-analysis`); chỉ Listener kiểm tra quyền GitHub, lưu hồ sơ nguồn Admin riêng (`admin_tickets`) gắn mã yêu cầu UUID v4 để chống tạo trùng và đối chiếu issue theo `creator` thật khi lỗi chưa rõ kết quả. Các khâu GĐ2, `review.py` và GĐ3 chỉ tiếp nhận ticket có hồ sơ xác nhận khớp issue GitHub (kể cả marker nguồn và `body_sha`), chặn giả mạo nguồn và không gửi bất kỳ phản hồi hay cảnh báo Telegram nào cho ticket từ Admin.
+
+Bảng giữ 100 báo cáo mới nhất và các ticket tạo từ Admin còn **Chờ bạn xác nhận** hoặc **Chờ phân tích** ngoài danh sách đó. Khi GitHub đã đóng ticket và hệ thống đã đồng bộ, ticket rời hàng chờ. Nếu GĐ3 thiếu token GitHub, hệ thống từ chối lệnh thực hiện, duyệt bản vá hoặc liên kết PR cần đọc GitHub và tiếp tục xử lý các lệnh khác. Chủ cần gửi lại lệnh bị từ chối sau khi khôi phục kết nối.
 
 **Bảng model.** Trang **AI & Provider** gồm hai phần: **Model cho từng việc** và **Hãng AI & tài khoản**. Phần đầu là một bảng xếp theo việc, model chính bên trái, dự phòng bên phải: **Đọc tin và viết ticket** (GĐ1), **Tìm bước tái hiện lỗi** (Code Repro), **Phân tích và sửa lỗi** (GĐ2 và GĐ3). Bảng dùng chung cho mọi dự án; dự án nào chạy giai đoạn nào thì bật, tắt ở menu **Dự án**. Mọi ô chọn từ cùng một kho gồm model Codex và model của mọi hãng đã kết nối, kể cả DeepSeek. Owner đổi bao nhiêu ô cũng được, bấm **Lưu thay đổi**, xem lại danh sách cũ → mới rồi nhập mật khẩu Admin một lần. Hệ thống lưu lần lượt từng việc và chỉ chạy thử ô vừa đổi model hoặc mức suy luận. Ô giữ nguyên không bị thử lại, kể cả khi model của ô đó đang hết hạn mức. Bấm **Chạy thử** khi chưa đổi gì thì mọi ô của việc đó được thử. Việc nào chạy thử không đạt thì giữ cấu hình cũ và nêu lý do, việc khác vẫn được lưu. Sai mật khẩu hoặc bị khóa thì dừng lại.
 
@@ -5165,7 +5167,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "a40de8385882463cb4231ade8a12198317edf62c3caf141ba51aa9ac918a6d91",
-    "listener/src/tg_triage/admin.py": "9452a73979ce837188bae35a9137472cde882e74cc1de31dc5f686fed692a775",
+    "listener/src/tg_triage/admin.py": "895ff6abb5af05680f1fee198f81a142b86d19c3d8b387b4791596f2216f6316",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_people.py": "b87e1ae096c9b659607f9afc3f84e3a651462afd07771e8213ddddf6e667a03c",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
@@ -5232,7 +5234,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/delivery_profiles.py": "859fc164c8030aab4cd0dd77a82baffd2d92da22b29ea05ade453f310b9c926c",
     "listener/src/tg_triage/delivery_send.py": "148fc9def48d81cc3a5cfb2f4876e82ab00d412cf9ccf6ada919d6b37344f769",
     "listener/src/tg_triage/delivery_store.py": "c1fdb6ac53f9e8213d4be9fe287911c3904da8c72ccee1514a39fe5883100b5b",
-    "listener/src/tg_triage/delivery_worker.py": "bc96fe399516f83eb692edfa4fcf9912c4cb9307636ba6275b1217823a869529",
+    "listener/src/tg_triage/delivery_worker.py": "9942d7fc2d412c57f29c00d001ec0053f6bdeb6ab61b41d1c2136466fae924ed",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
     "listener/src/tg_triage/editor_live.py": "8a2835720b514ae6ddc722a0fbcc2e1af196461253178fb0273e45c59cf07fd6",
@@ -5450,7 +5452,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "123e29383195da6305161120b3a3fc2b40061a212c29578137316418ab14fcfb"
+  "runtime_fingerprint": "ccf418eb4f6d8a56af93131360728dab3a69c0636e565a3e6bfae44a31a1cfb4"
 }
 ```
 
@@ -5493,6 +5495,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.113 | 2026-12-29 08:53 | Codex / AlexChu | Giữ ticket Admin đang chờ trên bảng khi có hơn 100 báo cáo mới hơn. GĐ3 tiếp tục xử lý các lệnh khác khi một lệnh bị từ chối vì thiếu token GitHub. |
 | v1.18.111 | 2026-12-28 10:20 | Codex / Gemini / AlexChu | Cho phép **Chủ** (Owner) tạo ticket trực tiếp từ **Báo cáo Agent** cho dự án Microbig đang bật GĐ2 qua 5 lối mở (**+ Tạo ticket**, nút **+** đầu hai cột, thẻ **+ Add new** cuối **Cần bạn** và **Đã xác nhận**). Bổ sung trạng thái thu gọn **Cần bạn** / **Đã xác nhận**, chuyển tiếp **Xác nhận phân tích** giữ nguyên mã ticket, bỏ qua phân loại GĐ1 nhưng giữ đủ bước duyệt GĐ2/GĐ3. Bổ sung nguồn Admin xác thực riêng (`admin_tickets`, IPC riêng `manual-capability` / `create-ticket` / `confirm-analysis`, chống tạo trùng và đối chiếu GitHub theo `creator` thật), nâng cấp schema GĐ3 v2 và cô lập hoàn toàn phản hồi/cảnh báo Telegram cho ticket tạo từ Admin. |
 | v1.18.112 | 2026-12-28 16:00 | Gemini / Codex / AlexChu | Sửa lỗi kết nối hãng AI dùng OpenCode (`deepseek` và các nhà cung cấp trong `providers.json`) dưới `RestrictSUIDSGID=yes` trên Ubuntu 26.04/systemd 259: thay `tar xzf` bằng bộ giải nén Python `tarfile` có allowlist tệp thường/thư mục, chặn symlink/hardlink/path traversal, giới hạn số mục & dung lượng và bỏ bit SUID/SGID; kiểm tra API key trước khi thay thế kết nối đang chạy (giữ nguyên đăng nhập cũ khi lỗi, chấp nhận `balance_infos: []` cho tài khoản DeepSeek mới); bắt buộc `microbig-models.service` làm mới và kiểm độ tươi `catalog.json`; gỡ cờ `login/bot` sạch sẽ khi bot rời DeepSeek; siết ranh giới host `scope` của khóa bot, xóa bí mật đa lượt trong log `vendor_connect.py` và giữ `LOCK_SH` xuyên suốt lượt đọc qua `_settled(keep=True)` trong `vendor_quota.py` (tương thích ngược với `_settled()`). |
 | v1.18.110 | 2026-12-27 14:45 | Gemini / AlexChu | Đồng bộ trạng thái issue Microbig đã đóng sau bước đề xuất (tối đa 5 phút một lần bằng một lượt liệt kê), lưu thông tin đóng cùng các PR đã merge của tài khoản tin cậy, bỏ qua chạy GĐ2 cho issue đã đóng. Trang **Báo cáo Agent** đưa ticket đã đóng vào cột **Xong** với nhãn, dòng tóm tắt đầu trang và tiến trình theo bằng chứng có thật; sửa tràn khung trong **Chi tiết kỹ thuật**, rút gọn dòng xem trước, ẩn bộ lọc 0 mục, bỏ tên dự án lặp ở đầu danh sách và đổi nút **Làm mới** thành nút icon cùng hàng tiêu đề. |

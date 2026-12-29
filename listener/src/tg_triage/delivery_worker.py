@@ -407,9 +407,15 @@ class Worker:
         if problem:
             raise Refused(problem)
 
+    def _approval_read(self, path):
+        """A credential can disappear after admission but before an Owner command runs."""
+        if self.github is None:
+            raise Refused("token_missing")
+        return self.github.get(path)
+
     def _issue_problem(self, number, *, unchanged):
         """What GitHub says about the ticket now. `unchanged` also requires the approved text."""
-        issue = self.github.get(f"/issues/{number}")
+        issue = self._approval_read(f"/issues/{number}")
         ticket = self.store.ticket(number)
         labels = {label.get("name") for label in issue.get("labels") or []}
         if issue.get("state") != "open":
@@ -727,7 +733,7 @@ class Worker:
         ticket, report = self.store.ticket(number), entry["report"]
         if ticket["admin_request_id"]:
             self._require_sources([number])
-        issue = self.github.get(f"/issues/{number}")
+        issue = self._approval_read(f"/issues/{number}")
         labels = {label.get("name") for label in issue.get("labels") or []}
         if (issue.get("state") != "open" or "needs-human" in labels or "pull_request" in issue
                 or issue.get("id") != ticket["issue_id"] or issue_digest(issue) != entry["ticket_digest"]
@@ -1259,7 +1265,7 @@ class Worker:
                 self.store.move(number, "ci_wait", action="link_pr", detail={"pr": pr})
 
     def _read_pr(self, number):
-        pr = self.github.get(f"/pulls/{number}")
+        pr = self._approval_read(f"/pulls/{number}")
         if pr.get("number") != number:
             raise Refused("pr_unreadable")
         return pr
