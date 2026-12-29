@@ -1414,6 +1414,10 @@ class AssistantExtractor:
             elif (result.error_class is None and result.outcome != 'ok'
                   and (app_blocked == 'consent' and deciding or unavailable)):
                 result.error_class = 'cloud_consent' if app_blocked == 'consent' else 'image_unavailable'
+                if deciding and result.error_class == 'image_unavailable' and job.get('images_gone'):
+                    # The image no longer exists on Telegram. Waiting cannot fix it, so this spends an attempt
+                    # and the Owner hears about the case after the last one.
+                    result.outcome, result.infra = 'failed', False
             if app_eligible and self.settings.mode == 'live':
                 # Q2: hold the priority only while the wait is the shared quota's or the session gate's: never for a
                 # local limit (rate limiter, daily cap), a missing consent, the link's own fault, or after another

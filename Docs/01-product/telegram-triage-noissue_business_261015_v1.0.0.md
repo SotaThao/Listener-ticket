@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.121 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.122 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -626,7 +626,7 @@ Khi một tin báo lỗi độc lập đã nêu dấu hiệu về đối tượn
 
 Khi người gửi trả lời câu hỏi đang chờ bằng ảnh, lựa chọn của Admin cho tin có ảnh, gồm Flash Vision và vendor đã kết nối, cũng áp dụng cho hai bước trích xuất dữ kiện và ghép theo chủ đề trong luồng quyết định đang chạy. Chỉ chuyển khi App Server hết hạn mức trước khi trả lời, đủ quyền và đủ ảnh trong giới hạn 4 ảnh. Trong thời gian chờ hạ tầng, nếu tất cả nhà cung cấp phù hợp đều chưa sẵn sàng, vòng quét bỏ qua lượt trích xuất mới và vẫn kiểm hạn chờ.
 
-Điều kiện gửi ảnh dựa trên tin nguồn của ca. App Server nhận đủ ảnh bắt buộc hoặc giữ ca lại. Thiếu ảnh do lỗi tải đi theo `image_unavailable`, còn ảnh vượt giới hạn đi theo `too_large`. Ca có ảnh giữ yêu cầu consent ảnh kể cả khi ảnh chưa tải được.
+Điều kiện gửi ảnh dựa trên tin nguồn của ca. App Server nhận đủ ảnh bắt buộc hoặc giữ ca lại. Thiếu ảnh do lỗi tải đi theo `image_unavailable`, còn ảnh vượt giới hạn đi theo `too_large`. Lỗi mạng khi tải ảnh là lỗi hạ tầng và không trừ lượt. Nếu Telegram trả lời nhưng ảnh không còn dùng được (tin đã mất, không còn ảnh, sai định dạng hoặc quá dung lượng), mỗi lần thử trừ một lượt; đủ `hold_max_retries` lần thì báo Owner và không tự tạo ticket. Ca đang giữ chỉ tải lại ảnh khi đã đến giờ thử lại. Ca có ảnh giữ yêu cầu consent ảnh kể cả khi ảnh chưa tải được.
 
 Lỗi hạ tầng giữ ca ở `WAIT_INFRA` tối đa 24 giờ mà không trừ lượt phân loại. Quy tắc này cũng áp dụng khi lượt gọi đầu hoặc lượt sửa đã gửi nhưng nhà cung cấp không trả kết quả trước hạn đọc, kể cả khi hạn chót của host cắt lượt đọc. Hết ngân sách trong bước chuẩn bị hoặc chờ lượt gửi cục bộ là lỗi ngân sách của lượt. Từ chối nội dung ghi một lượt thất bại và dừng lần xử lý đó. Với mã App Server `other`, Assistant dừng lần xử lý và ghi lỗi hạ tầng chưa xác định. Cả hai trường hợp đều không chuyển nội dung sang nhà cung cấp khác trong lần xử lý đó. Code Repro nhường cho Assistant đang phân loại hoặc đang chờ do tranh phiên hay quota chung. Lỗi chỉ ở phía phân loại không giữ Code Repro suốt thời gian chờ.
 
@@ -5006,13 +5006,13 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/assistant_contract.py": "b729a8b97f58821d46f97eea161625094e990923f6eda86952583d21b6d70ec5",
     "listener/src/tg_triage/assistant_core.py": "a912c5a63c4f5b3e45afd0e9e3379241d2731b3778470c9e4db99858b4684969",
     "listener/src/tg_triage/assistant_errors.py": "3e0f18bc83d6136cf3ec9700fbfd1ac56854b72577c41317c19929e97d6eefd3",
-    "listener/src/tg_triage/assistant_extractor.py": "961efcd1b752a4d750124884781bcc4ea4c0c2a6f4cfd1cb1e3f3dc23ac3362c",
+    "listener/src/tg_triage/assistant_extractor.py": "9510e1e9fff72f6ba2e15e37694ad4f56cf51ee169e089c0e283b2d7596259f8",
     "listener/src/tg_triage/assistant_github.py": "9f1e25a83d12229360d6cd5e8f6c7ad50d8647df83367dc21416de7a9972ec35",
     "listener/src/tg_triage/assistant_local.py": "22f26dd82957fac5caa664138ea8d8ad137e0ec5d7f953321b63c0e28cb285ca",
     "listener/src/tg_triage/assistant_loop.py": "8225f43afb9213cf9bf330d3cea56dc14b11478424acd29ddb77b2e70a213f1e",
     "listener/src/tg_triage/assistant_pack.py": "8e3267b3ced47e676312666d95ac4059c17a3664b29a8f8e5ade66cfbe43ea67",
     "listener/src/tg_triage/assistant_tools.py": "39694cc7aa3d53db9ef1209dc26928fc4084c1bb23338f2336f63425593001b5",
-    "listener/src/tg_triage/attachments.py": "403d31a0b25963aa35f49ff193344f4f370b392ad717d8587156025e0899770c",
+    "listener/src/tg_triage/attachments.py": "6e7a10f30187c643ba41c26b9b3e5008c40d6649bdf566f518198b13dcdc9505",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
     "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
     "listener/src/tg_triage/classification_log.py": "26047328c49fc8d5864f8cf0802345e5ff5909927d92dd0fb626ee7988ab01d4",
@@ -5116,7 +5116,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/router_transport.py": "bef5e69bfbb6d0ae0e7830fffeceae767e965712c4833ef3e8af0515cb71d350",
     "listener/src/tg_triage/rules.py": "93778eef5df2abe88ae4424179ec509595cd6dcf14d5d94ddb70d5852454bccd",
     "listener/src/tg_triage/rules_analysis.py": "44b62188e7de8ab59556cae061d63b99e6a9ea8ca6c1259cdac2b864fd19e4e7",
-    "listener/src/tg_triage/rules_batch.py": "597d3e4e5e50d5fdf1fd76b2436dcfe854f42215d42383ec3f455412d1d661a4",
+    "listener/src/tg_triage/rules_batch.py": "a7d042ebd0561176ab7f817b7f5cfa8585c2f68a22f9efbf672955ebef1de1e9",
     "listener/src/tg_triage/rules_creation_flow.py": "a75e613f5b23e0eb5f0d73b011710b94cb20508fd3aaf42d0ed548fad124a826",
     "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_effects.py": "b6d8b94bbd7930fbd153db76b3008064e81dbdb83569eafc12057cc0037ff821",
@@ -5143,7 +5143,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/secretd.py": "a4c964ee4fa86816ead1fbe3989fb79c91955610d86e5dfade034a6093c2402d",
     "listener/src/tg_triage/secrets_store.py": "07e056cd674d4e3cb32578fc0afb901e2dd5aaf552f61595dba5f576ffc588c0",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
-    "listener/src/tg_triage/telegram_io.py": "e4ba0bc81ac91f1f3390f81680df1e705efdbe01caca33a19d0253a279ac89f4",
+    "listener/src/tg_triage/telegram_io.py": "e57e4d048cab23ee29bde61fbdde3ed3f9e8c990cbd3f24791ef94b4c132efca",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
     "listener/src/tg_triage/thinking_transport.py": "265710b6c25984f992b020ff25db4c5208f9829fb21f126ed27f650607f1ef98",
     "listener/src/tg_triage/ticket_status.py": "6ca9ee02dcfd523df6e778247e4ed1bdac82ccc9233c9aacf0dad7cdcfe2d4bb",
@@ -5204,7 +5204,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "ac5a69b4c61f437935ff09dd3b21228d906a0507542ef5e7e3502f08344c763e"
+  "runtime_fingerprint": "223283307d1e1855528a429c3a936becf2bb23ff546cb0fc2f049c9ee1697f07"
 }
 ```
 
@@ -5247,6 +5247,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.122 | 2026-12-29 21:57 | Claude / AlexChu | Dừng vòng lặp đọc lại ảnh của ca bị giữ: ảnh không còn trên Telegram giờ trừ lượt và báo Owner sau `hold_max_retries` lần, thay vì chờ như lỗi hạ tầng. Vòng quét chỉ tải ảnh khi đến giờ thử lại; log ghi lý do không lấy được ảnh. |
 | v1.18.121 | 2026-12-29 20:53 | Claude / AlexChu | Sửa trang **AI & Provider** báo “Chưa đọc được GĐ1 và tài khoản” và khóa các ô model dù máy chủ đã trả dữ liệu: khối **Kiểm tra giá model** không còn nhận dữ liệu của `/api/secrets`, chỉ đọc `/api/prices/agent`. |
 | v1.18.120 | 2026-12-29 13:15 | Gemini / AlexChu | Tháo và loại bỏ cụm **GĐ2 Python v1 cũ** (Tầng B — đã thay bằng `tg-gd2-native.service` Node.js + Markdown trên `gw-01`): xóa 14 module Python (`gd2_assessment.py`, `gd2_cases.py`, `gd2_publish.py`, `gd2_runbook.py`, `gd2_session.py`, `gd2_toolbox.py`, `gd2_worker.py`, `bug_live.py`, `bug_planner.py`, `bug_trial.py`, `bug_vault.py`, `editor_live.py`, `scenario_drill.py`, `scenario_enrichment.py`), 2 script `deploy/gd2/{provision,grant}.py` và 6 tệp unit `systemd/tg-gd2-{play,store,worker}*`. Giữ nguyên hàm `configured()`, `handoff()`, `root_for()` và bộ quản lý thư mục bàn giao cho GĐ2 native trong `gd2_intake.py`; tháo các nhánh gọi legacy khỏi `pipeline.py`, `scenario_plans.py`, `editor_publish.py`, `__main__.py`, `admin_journey.py` và `deploy/build_wheel.py`. Đồng bộ trace `TG-34`, `runtime_inventory` (`210 → 196` tệp) và `runtime_fingerprint`. |
 | v1.18.119 | 2026-12-29 12:10 | Gemini / AlexChu | Dọn Nhóm 2 và mã chết không còn tham chiếu trong `listener/src/tg_triage/`: loại bỏ 3 tệp công cụ QA T2.G cũ (`listener/tools/t2_readback.py`, `t2_qa.mjs`, `t2_qa.sh`) và 3 module shim/legacy không còn bên nào import (`bug_actor.py`, `gd2_scenario.py`, `gd2_webapp.py`); giữ nguyên 3 dịch vụ chốt bảo mật & điều phối xác định 0 token (`review.py`, `nexora_review.py`, `codex_auth_sync.py`) theo quy tắc `AGENT.md`. Đồng bộ `runtime_inventory` (`213 → 210` tệp) và `runtime_fingerprint`. |

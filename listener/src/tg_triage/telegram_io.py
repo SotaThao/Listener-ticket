@@ -276,25 +276,32 @@ def make_media_downloader(client, loop, *, timeout=DOWNLOAD_TIMEOUT_SECONDS, ima
 
     Telethon is bound to the event loop, so the coroutine runs there while the worker
     thread waits. Returns the saved path (Telethon picks the name inside `directory`)
-    or None when the message has no media. With image_max_bytes, recheck the current
+    or None when Telegram answered but the file is no longer usable; the reason is logged.
+    A network failure raises instead. With image_max_bytes, recheck the current
     message before downloading since an attachment can change after enqueue.
     """
+    def gone(message_id, reason):
+        LOG.warning("Telegram media unavailable message_id=%s reason=%s", message_id, reason)
+
     def download(chat_id, message_id, directory, *, cancel=None):
         async def fetch():
             target = await client.get_messages(chat_id, ids=message_id)
-            if target is None or not getattr(target, "media", None):
-                return None
+            if target is None:
+                return gone(message_id, "message_missing")
+            if not getattr(target, "media", None):
+                return gone(message_id, "no_media")
             if image_max_bytes is not None:
                 from .attachments import ALLOWED_MIME
                 # get_messages returns a Message, not a NewMessage event.
                 if ((target.chat_id, target.id) != (chat_id, message_id)
                         or type(target.media).__name__ == "MessageMediaWebPage"):
-                    return None
+                    return gone(message_id, "not_the_image")
                 image, size, mime = _image_info(target)
                 if (not image or (size is not None and size > image_max_bytes)
                         or (mime is not None and mime not in ALLOWED_MIME)):
-                    return None
-            return await client.download_media(target, file=str(directory))
+                    return gone(message_id, "image_not_allowed")
+            path = await client.download_media(target, file=str(directory))
+            return path or gone(message_id, "empty_download")
 
         future = asyncio.run_coroutine_threadsafe(fetch(), loop)
         try:

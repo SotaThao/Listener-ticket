@@ -59,10 +59,17 @@ def _process_batch(pipeline, sources, batch_id=None, *, allow_parent_pull=True, 
     previous_images = pipeline._prepared_images
     pipeline._prepared_images = None
     try:
-        if any(m.has_image for m in expanded) and getattr(pipeline.classifier, 'supports_vision', False):
-            pipeline._prepared_images = pipeline.attachments.prepare_images(
-                batch_id or f'{sources[0].chat_id}:{sources[0].message_id}', expanded)
-        return _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, early, trace, key)
+        def prepare():
+            if any(m.has_image for m in expanded) and getattr(pipeline.classifier, 'supports_vision', False):
+                pipeline._prepared_images = pipeline.attachments.prepare_images(
+                    batch_id or f'{sources[0].chat_id}:{sources[0].message_id}', expanded)
+
+        # The sweep revisits a held batch every few seconds: download only once its retry is due.
+        held = batch_id is not None and cached is None and early is None
+        if not held:
+            prepare()
+        return _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, early, trace, key,
+                                    prepare=prepare if held else None)
     except rules_parent_pull._RetryWithoutParentPull:
         pass
     finally:
@@ -188,6 +195,7 @@ def _decide_batch(pipeline, sources, batch_id, proofs, documents, images, contex
         sources=tuple(sources), snapshot=snapshot, data=data, fingerprint=batch_fingerprint(sources),
         id_space='message', topic_id=batch_id, chat_id=chat_id, guard_ctx=guard,
         code_precheck=trace, log_thread_id=thread, deadline=deadline,
+        images_gone=pipeline._prepared_images is not None and pipeline._prepared_images.gone(sources),
     ))
     if outcome == 'model_error' and _decide_request_too_large(pipeline.store, run_id):
         return None, run_id, 'too_large'
@@ -296,7 +304,8 @@ def _reject_decide_plan(pipeline, sources, batch_id, reason):
     return result
 
 
-def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, early, trace, checkpoint_id=None):
+def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, early, trace, checkpoint_id=None,
+                         *, prepare=None):
     from .assistant_contract import DEFAULT_QUESTION_BLOCK, guard_provenance
     from .models import Decision
     from .rules_creation_store import owned_source
@@ -363,6 +372,7 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
             wait_options['on_unavailable'] = retry_without_pull
         wait = rules_ops._assistant_wait(pipeline, expanded, batch_id, **wait_options) if early is None else None
         if wait is not None: return wait
+        if prepare is not None: prepare()
         attempt=pending.reserve_attempt(batch_id,pipeline.rules_snapshot.limits['hold_max_retries'])
         if attempt is None: return rules_ops._escalate(pipeline,sources[0],batch_id)
         for source in sources:
