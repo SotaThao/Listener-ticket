@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.118 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.119 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -5179,7 +5179,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/attachments.py": "403d31a0b25963aa35f49ff193344f4f370b392ad717d8587156025e0899770c",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
     "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
-    "listener/src/tg_triage/bug_actor.py": "cf42b8a65906152c0bab731a3ae779f2f54a03b0974450d5a288ea86419f942c",
     "listener/src/tg_triage/bug_live.py": "7a9194a3729c95698e4683fda01637bcf979504a971d8ce9ec56d5d57dc84c63",
     "listener/src/tg_triage/bug_planner.py": "bae139c60a2ef90e14ee416bc949fbc95fa143f7ed636cdb9ba134ac4232f37f",
     "listener/src/tg_triage/bug_trial.py": "83f446524d1a2faa897f5768df8ff767f8ab2e506f0a405d5e6debb4e6dbef71",
@@ -5241,12 +5240,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/gd2_intake.py": "e5c344c345a893e8d63cd7668479dfbe949cc2e8c88862816a50954dc55dec0d",
     "listener/src/tg_triage/gd2_publish.py": "b764c4ae0afaed58e08bb802494e6c0ae1eabe75260930c88722df286e57a0e4",
     "listener/src/tg_triage/gd2_runbook.py": "a6048cedeb94fdad1377c81dbbdb23845b3f5c4088f51fd8306aa63c5825e08d",
-    "listener/src/tg_triage/gd2_scenario.py": "f2489f3cfacc2d9c7191b120df699e870be845da9ad0eae086daf2bcb955e38f",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
     "listener/src/tg_triage/gd2_session.py": "d281fc1cbaac9a26f8aa458e92a0cbb778e551ff8e7ac02f360bcf4941d9cf96",
     "listener/src/tg_triage/gd2_toolbox.py": "7d137f234096ad9325b9d1da2163c9aff8c21edd3475d18e344acc62972ca65a",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
-    "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
     "listener/src/tg_triage/gd2_worker.py": "448f79d992410d2b494b484c5a2e514774733a49d8387fcf222a412500e7bf38",
     "listener/src/tg_triage/github_issues.py": "82a72707d380eb21c8ee4267a519fad9224d8128a4378a83f0f98d89444a5798",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
@@ -5385,7 +5382,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "eb4c784522ec268865657eb181c87d28af9197b7561c72245f6914905594d0ed"
+  "runtime_fingerprint": "2617b1275ced203ac47f94b1a632ed3eebf33e46d3029ae6412a7c0c5ec6a921"
 }
 ```
 
@@ -5428,6 +5425,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.119 | 2026-12-29 12:10 | Gemini / AlexChu | Dọn Nhóm 2 và mã chết không còn tham chiếu trong `listener/src/tg_triage/`: loại bỏ 3 tệp công cụ QA T2.G cũ (`listener/tools/t2_readback.py`, `t2_qa.mjs`, `t2_qa.sh`) và 3 module shim/legacy không còn bên nào import (`bug_actor.py`, `gd2_scenario.py`, `gd2_webapp.py`); giữ nguyên 3 dịch vụ chốt bảo mật & điều phối xác định 0 token (`review.py`, `nexora_review.py`, `codex_auth_sync.py`) theo quy tắc `AGENT.md`. Đồng bộ `runtime_inventory` (`213 → 210` tệp) và `runtime_fingerprint`. |
 | v1.18.118 | 2026-12-29 11:45 | Gemini / AlexChu | Tạo quy tắc gốc [`AGENT.md`](../../AGENT.md) bắt buộc cho mọi AI Agent (cấm tạo/commit tệp/thư mục `*test*`, ưu tiên Markdown + Agent thay vì viết script Python mới, quy định cổng kiểm chứng trước PR/deploy) và liên kết từ `README.md`, `listener/AGENTS.md`. Thực hiện dọn Nhóm 1 trong `scripts/`: loại bỏ 29 script Python smoke/eval/reformat/drill/catalog (+ `scripts/gd2_webapp/drill.cjs`), chỉ giữ 2 công cụ xác định cốt lõi (`check-telegram-triage-policy.py`, `build-assistant-pack.py`) và thay thế bằng quy trình Markdown tại [`scripts/AGENT-RUNBOOKS.md`](../../scripts/AGENT-RUNBOOKS.md). Đồng bộ `deploy/build_wheel.py`, `scripts/check-telegram-triage-policy.py` và `runtime_inventory` (222 → 213 tệp). |
 | v1.18.117 | 2026-12-29 11:35 | Gemini / AlexChu | Loại bỏ toàn bộ 252 tệp và thư mục kiểm thử (`listener/tests/`, `listener/gd2-native/test/`, `deploy/test_*.py`, `scripts/**/test_*.py`, `*.test.*`) theo yêu cầu Owner và bổ sung `test/`, `tests/`, `*test*/` vào `.gitignore`. Cập nhật `deploy/agentfleet_deploy.py` chạy smoke check biên dịch/import (`compileall` + `import`) khi không có thư mục `tests/`, và cập nhật `scripts/check-telegram-triage-policy.py` bỏ qua kiểm tra nhánh `tests` khi kho không có test nhưng vẫn giữ kiểm tra symbol code, prompt, liên kết tài liệu và `runtime_inventory` (269 → 222 tệp). Tách prompt kiểm tra giá sang file Markdown [`listener/gd2-native/PRICE-CHECK.md`](../../listener/gd2-native/PRICE-CHECK.md) để `price-check.mjs` nạp cho Agent thực thi và gỡ phần mã Python cào giá HTTP (`urllib`, `fetch`, `collect`, `parse`, `main`) khỏi `listener/src/tg_triage/model_prices.py` (chỉ giữ hàm kiểm tra schema nhẹ). |
 | v1.18.116 | 2026-12-29 10:55 | Gemini / AlexChu | Chuyển chức năng **Kiểm tra giá model** sang chạy hoàn toàn bằng Agent Node.js (`price-check.mjs` trong `microbig-sandbox.sh`, không dùng Python `urllib`), tắt lịch chạy tự động hàng ngày (`tg-model-prices.timer`) để chỉ chạy khi Chủ bấm **Kiểm tra giá ngay** cho các model đang dùng và chưa có giá. Bổ sung hàng **Kiểm tra giá model** (`price-agent.json`, chính + dự phòng khác hãng) ngay trong bảng **Model cho từng việc** và dòng hiển thị Agent đang dùng trong mục **Giá model**. Model chưa có giá được tự cập nhật kèm nguồn `https://` và tính bù lượt cũ (có thể thu hồi); model đã có giá nếu lệch tạo đề xuất chờ Chủ duyệt. |
