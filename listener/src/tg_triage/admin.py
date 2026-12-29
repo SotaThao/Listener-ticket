@@ -3363,18 +3363,25 @@ def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=No
                         and int(m[1]) > start["floor"]}
         numbers = sorted(file_numbers | set(manual_rows), reverse=True)
         items = []
-        for number in numbers[:100]:
+        # Keep the recent history bounded without hiding older Admin requests that
+        # still need confirmation or are waiting for GĐ2. A closure supersedes the
+        # source row even when the issue is outside the recent history.
+        for index, number in enumerate(numbers):
+            older = index >= 100
+            if older and number not in manual_rows:
+                continue
             if number in file_numbers:
                 try:
                     item = _report(directory, number, False, enabled, nx, groups)
                 except (OSError, ValueError, KeyError, TypeError, RecursionError):
-                    items.append(dict(number=number, state="invalid", title=""))
+                    item = dict(number=number, state="invalid", title="")
                 else:
                     if number in manual_rows:
                         _decorate_manual(directory, item, manual_rows[number], False, owner)
-                    items.append(item)
             else:
-                items.append(_manual_item(directory, manual_rows[number], False, owner))
+                item = _manual_item(directory, manual_rows[number], False, owner)
+            if not older or item.get("manual_status"):
+                items.append(item)
         return {"configured": True, **({} if nx else {"chat_id": start["group"]}), "items": items, "total": len(numbers),
                 **({"order": _queue_order(directory)} if enabled else {}),
                 **({"off": off} if enabled and (off := _stages_off(directory, nx)) else {})}
