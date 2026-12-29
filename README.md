@@ -25,6 +25,7 @@ Bot đọc tin nhắn trong group Telegram của team (text, ảnh, caption, rep
 
 | Bạn là… | Đọc |
 |---|---|
+| AI Agent làm việc trên repo (bắt buộc) | [`AGENT.md`](AGENT.md) — quy tắc cấm tệp/thư mục `*test*`, ưu tiên Markdown + Agent thay vì viết script Python mới, và cổng kiểm chứng trước PR |
 | Agent hoặc người tiếp nhận | [`listener/AGENTS.md`](listener/AGENTS.md) — tra vai, quyền, cổng bật trước khi làm bất cứ việc gì · việc đang dở: [Bàn giao #2178 §0](Docs/04-tasks/listener-scope-cleanup-2178_plan_261116_v1.0.0.md#0-bàn-giao--đọc-mục-này-trước-cập-nhật-2026-11-16) |
 | Vận hành | [`listener/README.md`](listener/README.md) (config, dry-run, trace, reformat) · [`deploy/README.md`](deploy/README.md) |
 | Nghiệp vụ | [Business DOCS — TG-01…TG-33](Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md) (nguồn nghiệp vụ duy nhất) · [Overview](Docs/00-master/telegram-triage-noissue_overview_261027_v1.0.0.md) · [Rulebook](Docs/01-product/telegram-triage-noissue_rulebook_261027_v1.0.0.md) · [Luồng nghiệp vụ](Docs/01-product/telegram-triage-noissue_business-flow_261028_v1.0.0.md) |
@@ -33,25 +34,21 @@ Bot đọc tin nhắn trong group Telegram của team (text, ảnh, caption, rep
 ## Cấu trúc
 
 ```
-listener/                 code (src/tg_triage), prompts, templates/github-ticket, rules (8 ACTIVE; roles/preflight DRAFT), tests
+AGENT.md                  quy tắc bắt buộc cho mọi AI Agent (không commit *test*, ưu tiên Markdown + Agent)
+listener/                 code (src/tg_triage), prompts, templates/github-ticket, rules (8 ACTIVE; roles/preflight DRAFT), gd2-native (Node.js + Markdown Agent)
 Docs/                     tài liệu Telegram triage
-scripts/                  policy checker, reformat ticket, smoke model (fake tools)
-deploy/                   build_wheel.py, agentfleet_deploy.py (THINKPAD)
+scripts/                  policy checker, build-assistant-pack, AGENT-RUNBOOKS.md (quy trình Markdown cho Agent)
+deploy/                   build_wheel.py, agentfleet_deploy.py (gw-01)
 config/listener.example.toml, systemd/tg-triage.service, .env.example
 ```
 
 ## Kiểm tra
 
 ```bash
-cd listener && PYTHONPATH=src python -m unittest discover -s tests -t .
 python scripts/check-telegram-triage-policy.py
-python scripts/test_telegram_triage_policy.py
-python scripts/test_reformat_telegram_issue.py
+python -m compileall -q listener/src deploy scripts
+node --check listener/gd2-native/*.mjs
 ```
-
-Kết quả tại thời điểm tách: `Ran 1269 tests … OK (skipped=2)`, checker `PASS` (33 rule, 52 runtime file).
-
-`deploy/test_deploy.py` **không** được mang sang: bộ test đó kiểm cả service NailHub (`nailhub/`), phần này ở lại repo gốc. Script deploy vẫn dùng được cho `--service listener`.
 
 ## Không commit
 
