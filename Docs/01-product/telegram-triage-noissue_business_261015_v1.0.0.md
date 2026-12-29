@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.119 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.120 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -1281,66 +1281,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/pipeline.py",
           "symbol": "Pipeline.scenario_context"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_enrichment.py",
-          "symbol": "ScenarioSession.next"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_enrichment.py",
-          "symbol": "ScenarioSession.search_source"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_enrichment.py",
-          "symbol": "ScenarioSession.propose_case"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_enrichment.py",
-          "symbol": "ScenarioSession.submit"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_enrichment.py",
-          "symbol": "render_preview"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_enrichment.py",
-          "symbol": "validate_case"
-        },
-        {
-          "path": "listener/src/tg_triage/pipeline.py",
-          "symbol": "Pipeline.scenario_session"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "compile_read"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "sealed_read"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "judge"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "Queue.add"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "Queue.claim"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "Queue.advance"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "Queue.recover"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "Queue.result"
         }
       ],
       "tests": [
@@ -2658,10 +2598,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/main_github.py",
           "symbol": "MainGitHub.verify"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_worker.py",
-          "symbol": "Gd2Worker._reload_main"
         }
       ],
       "tests": [
@@ -4726,88 +4662,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "BoardWorker._change"
         },
         {
-          "path": "listener/src/tg_triage/bug_trial.py",
-          "symbol": "BugTrial.prepare"
-        },
-        {
-          "path": "listener/src/tg_triage/bug_trial.py",
-          "symbol": "Evidence.publish"
-        },
-        {
-          "path": "listener/src/tg_triage/scenario_drill.py",
-          "symbol": "Queue.verified_result"
-        },
-        {
-          "path": "listener/src/tg_triage/admin_journey.py",
-          "symbol": "_trial"
-        },
-        {
           "path": "listener/src/tg_triage/admin_journey.py",
           "symbol": "_trial_wait"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_toolbox.py",
-          "symbol": "load"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_intake.py",
-          "symbol": "verify"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_cases.py",
-          "symbol": "discover"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_assessment.py",
-          "symbol": "assess"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_cases.py",
-          "symbol": "publish"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_worker.py",
-          "symbol": "Gd2Store.start_capture"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_runbook.py",
-          "symbol": "CaptureRun.flush"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_runbook.py",
-          "symbol": "recover"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_cases.py",
-          "symbol": "_loop"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_session.py",
-          "symbol": "LiveBrowser.step"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_session.py",
-          "symbol": "_interactive"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_session.py",
-          "symbol": "_authorize"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_session.py",
-          "symbol": "validate"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_session.py",
-          "symbol": "requested"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_session.py",
-          "symbol": "measure"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_assessment.py",
-          "symbol": "_CaseTools.code_repro"
         },
         {
           "path": "listener/src/tg_triage/rules_creation_flow.py",
@@ -4818,28 +4674,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "_finish_append"
         },
         {
-          "path": "listener/src/tg_triage/gd2_assessment.py",
-          "symbol": "_CaseTools.process_case"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_assessment.py",
-          "symbol": "tool_schemas"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_assessment.py",
-          "symbol": "select_tool"
-        },
-        {
           "path": "listener/src/tg_triage/gd2_intake.py",
           "symbol": "handoff"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_intake.py",
-          "symbol": "read_ticket"
-        },
-        {
-          "path": "listener/src/tg_triage/gd2_intake.py",
-          "symbol": "note_ticket"
         },
         {
           "path": "listener/tools/microbig_review/review.py",
@@ -5154,9 +4990,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
-    "listener/src/tg_triage/__main__.py": "a40de8385882463cb4231ade8a12198317edf62c3caf141ba51aa9ac918a6d91",
+    "listener/src/tg_triage/__main__.py": "d6b42e62ee72dcd55043483dfb98dbc3dd703b6c42e6351c23369726b5b07917",
     "listener/src/tg_triage/admin.py": "36acfc13c19134343f6a5be1ebfec2caec622e90bce69437661c2d57c9e5b82d",
-    "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
+    "listener/src/tg_triage/admin_journey.py": "e3ae639fe0094a68cdc0111306a787daf08d2bbd23d2e538614cb2815795ad27",
     "listener/src/tg_triage/admin_people.py": "9224af76756418b9f4a7bcf5e2fc43b30fa984a9bdf92b6933ced93e2739d07e",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
     "listener/src/tg_triage/admin_static/app.css": "682f78fb0413e2a6031fd9b37af27f8ba72c86af55e273deda6b76812360ed26",
@@ -5179,10 +5015,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/attachments.py": "403d31a0b25963aa35f49ff193344f4f370b392ad717d8587156025e0899770c",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
     "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
-    "listener/src/tg_triage/bug_live.py": "7a9194a3729c95698e4683fda01637bcf979504a971d8ce9ec56d5d57dc84c63",
-    "listener/src/tg_triage/bug_planner.py": "bae139c60a2ef90e14ee416bc949fbc95fa143f7ed636cdb9ba134ac4232f37f",
-    "listener/src/tg_triage/bug_trial.py": "83f446524d1a2faa897f5768df8ff767f8ab2e506f0a405d5e6debb4e6dbef71",
-    "listener/src/tg_triage/bug_vault.py": "da968081893e1bde25c6d12283fce16139b7d10bf2b843653f091d399db8c90f",
     "listener/src/tg_triage/classification_log.py": "26047328c49fc8d5864f8cf0802345e5ff5909927d92dd0fb626ee7988ab01d4",
     "listener/src/tg_triage/classifier.py": "9551c55253041bf6bc66310262542bf183381e5b2ad2043c6b77f54f6201d5bc",
     "listener/src/tg_triage/code_catalog.py": "a7ca0b355fd5817167e061203e7f9ec61374d419fb2342ac5acf316a4059a63c",
@@ -5224,8 +5056,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/delivery_worker.py": "9942d7fc2d412c57f29c00d001ec0053f6bdeb6ab61b41d1c2136466fae924ed",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
-    "listener/src/tg_triage/editor_live.py": "8a2835720b514ae6ddc722a0fbcc2e1af196461253178fb0273e45c59cf07fd6",
-    "listener/src/tg_triage/editor_publish.py": "65379b1d526867ec30e9408f66d1520b7a90ebcd8559fc17f9c39dab8281b9ac",
+    "listener/src/tg_triage/editor_publish.py": "c797d54e97810881fa17a108d886241e027f4e35f7ec79efbdc42097cef07c33",
     "listener/src/tg_triage/editor_receipts.py": "32bea4b916f26e06bd844112f8b954f948d397dbf99bb2e973df12798d45d55e",
     "listener/src/tg_triage/editor_supervisor.py": "c0246485ab1fb348304a292d9c0a2c52ef0cda5f626ec2dcee4dec45476dbf43",
     "listener/src/tg_triage/editor_unit.py": "514dfc048a26029e5c5454b4b506032f171e0329e93c05a2d89a386261d721b1",
@@ -5234,17 +5065,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "c12f9bb1ada54ffb3239c9240405d3456f4ff1df46819f61909cf0525c88f754",
     "listener/src/tg_triage/gd2_assets.sha256": "f9c47ffbacd333708ebf007e83906dfb6f17eb411b8e7fc2ab282d2cf7ceb5a3",
-    "listener/src/tg_triage/gd2_cases.py": "3b1ae2d840ff726b2c96633efbfd546d56d73e050ff5bb6dab153dcc01572e32",
-    "listener/src/tg_triage/gd2_intake.py": "e5c344c345a893e8d63cd7668479dfbe949cc2e8c88862816a50954dc55dec0d",
-    "listener/src/tg_triage/gd2_publish.py": "b764c4ae0afaed58e08bb802494e6c0ae1eabe75260930c88722df286e57a0e4",
-    "listener/src/tg_triage/gd2_runbook.py": "a6048cedeb94fdad1377c81dbbdb23845b3f5c4088f51fd8306aa63c5825e08d",
+    "listener/src/tg_triage/gd2_intake.py": "0e344c41230702d8a8fcd06af2229b536fe055c42da40fd4581751031b88193b",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
-    "listener/src/tg_triage/gd2_session.py": "d281fc1cbaac9a26f8aa458e92a0cbb778e551ff8e7ac02f360bcf4941d9cf96",
-    "listener/src/tg_triage/gd2_toolbox.py": "7d137f234096ad9325b9d1da2163c9aff8c21edd3475d18e344acc62972ca65a",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
-    "listener/src/tg_triage/gd2_worker.py": "448f79d992410d2b494b484c5a2e514774733a49d8387fcf222a412500e7bf38",
     "listener/src/tg_triage/github_issues.py": "82a72707d380eb21c8ee4267a519fad9224d8128a4378a83f0f98d89444a5798",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
@@ -5274,7 +5098,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/nexora_worker.py": "a85a9d06202632f67e4349e829110a6f11a3395f9e6e429b26c19348623e99c4",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
-    "listener/src/tg_triage/pipeline.py": "40ba178698e18d0ce45f877d8ccb2cc2e11310f9ff7ddee4195fb9374f0dd285",
+    "listener/src/tg_triage/pipeline.py": "7d4cfac698f28569b94f4f7bf981f3a99ce4c70dcb6e942cbaf271fc97a543f5",
     "listener/src/tg_triage/price_admin.py": "9eedc7efb4105cfbc17ecfd2ce40d368724457969c4506c0cb842a337b5a1c02",
     "listener/src/tg_triage/price_settings.py": "800b2a585380e513507ea54399fe5bb1c74dfb6f1575780f444bdb134ef94fb6",
     "listener/src/tg_triage/price_store.py": "814573ee83501ccc31237f1dafca0b34310fd326e5428ed5df44b84a38873f37",
@@ -5311,9 +5135,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/runtime_pos.py": "3ae25f0699695623469d5609defd4b0579ce84fb4c06b42e8c7417d7cab6c06c",
     "listener/src/tg_triage/runtime_scenarios.py": "56fd8008670ee207d69c2b6825955037553886d62a40f0022cbe91e86cde89d5",
     "listener/src/tg_triage/runtime_scope.py": "7b7bd679ba92a57e34e5f0de01b8023f353e2c893f2574826799f5bf72b7f183",
-    "listener/src/tg_triage/scenario_drill.py": "b3de9021823b0d1e1f2312eb0ccc00c5d1b5289b0acab1f0999ff59a62ef3f58",
-    "listener/src/tg_triage/scenario_enrichment.py": "455c196730adfcb4e04f9361187223c1a1e8eb9e5fffb150e5e034c857637570",
-    "listener/src/tg_triage/scenario_plans.py": "d033ad8ebaf8e3b2738e761830e07570d600e8dc7c363a739034bbf654845024",
+    "listener/src/tg_triage/scenario_plans.py": "25da676d329b4c0d73fdfc4e01301445da8baf095adbedb5d2bf99b1ca1e16b6",
     "listener/src/tg_triage/secret_ipc.py": "c82cc4517c3f4b101d646faeda2a50db702813320f80ee775107189002f08792",
     "listener/src/tg_triage/secret_notices.py": "fd729f9bf079836ac86ee128d0924701cc539577a2afee0943b6dc7ac93e7e6d",
     "listener/src/tg_triage/secret_rotation.py": "86a0012733a78bafd2d298990c04a7b3fe9a1af7a90cf7538f0900c871a0d131",
@@ -5382,7 +5204,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "2617b1275ced203ac47f94b1a632ed3eebf33e46d3029ae6412a7c0c5ec6a921"
+  "runtime_fingerprint": "37b0262ef1ddac09e7c3808de794c83da6850588d70adbb8d5f4b195b95a17f3"
 }
 ```
 
@@ -5425,6 +5247,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.120 | 2026-12-29 13:15 | Gemini / AlexChu | Tháo và loại bỏ cụm **GĐ2 Python v1 cũ** (Tầng B — đã thay bằng `tg-gd2-native.service` Node.js + Markdown trên `gw-01`): xóa 14 module Python (`gd2_assessment.py`, `gd2_cases.py`, `gd2_publish.py`, `gd2_runbook.py`, `gd2_session.py`, `gd2_toolbox.py`, `gd2_worker.py`, `bug_live.py`, `bug_planner.py`, `bug_trial.py`, `bug_vault.py`, `editor_live.py`, `scenario_drill.py`, `scenario_enrichment.py`), 2 script `deploy/gd2/{provision,grant}.py` và 6 tệp unit `systemd/tg-gd2-{play,store,worker}*`. Giữ nguyên hàm `configured()`, `handoff()`, `root_for()` và bộ quản lý thư mục bàn giao cho GĐ2 native trong `gd2_intake.py`; tháo các nhánh gọi legacy khỏi `pipeline.py`, `scenario_plans.py`, `editor_publish.py`, `__main__.py`, `admin_journey.py` và `deploy/build_wheel.py`. Đồng bộ trace `TG-34`, `runtime_inventory` (`210 → 196` tệp) và `runtime_fingerprint`. |
 | v1.18.119 | 2026-12-29 12:10 | Gemini / AlexChu | Dọn Nhóm 2 và mã chết không còn tham chiếu trong `listener/src/tg_triage/`: loại bỏ 3 tệp công cụ QA T2.G cũ (`listener/tools/t2_readback.py`, `t2_qa.mjs`, `t2_qa.sh`) và 3 module shim/legacy không còn bên nào import (`bug_actor.py`, `gd2_scenario.py`, `gd2_webapp.py`); giữ nguyên 3 dịch vụ chốt bảo mật & điều phối xác định 0 token (`review.py`, `nexora_review.py`, `codex_auth_sync.py`) theo quy tắc `AGENT.md`. Đồng bộ `runtime_inventory` (`213 → 210` tệp) và `runtime_fingerprint`. |
 | v1.18.118 | 2026-12-29 11:45 | Gemini / AlexChu | Tạo quy tắc gốc [`AGENT.md`](../../AGENT.md) bắt buộc cho mọi AI Agent (cấm tạo/commit tệp/thư mục `*test*`, ưu tiên Markdown + Agent thay vì viết script Python mới, quy định cổng kiểm chứng trước PR/deploy) và liên kết từ `README.md`, `listener/AGENTS.md`. Thực hiện dọn Nhóm 1 trong `scripts/`: loại bỏ 29 script Python smoke/eval/reformat/drill/catalog (+ `scripts/gd2_webapp/drill.cjs`), chỉ giữ 2 công cụ xác định cốt lõi (`check-telegram-triage-policy.py`, `build-assistant-pack.py`) và thay thế bằng quy trình Markdown tại [`scripts/AGENT-RUNBOOKS.md`](../../scripts/AGENT-RUNBOOKS.md). Đồng bộ `deploy/build_wheel.py`, `scripts/check-telegram-triage-policy.py` và `runtime_inventory` (222 → 213 tệp). |
 | v1.18.117 | 2026-12-29 11:35 | Gemini / AlexChu | Loại bỏ toàn bộ 252 tệp và thư mục kiểm thử (`listener/tests/`, `listener/gd2-native/test/`, `deploy/test_*.py`, `scripts/**/test_*.py`, `*.test.*`) theo yêu cầu Owner và bổ sung `test/`, `tests/`, `*test*/` vào `.gitignore`. Cập nhật `deploy/agentfleet_deploy.py` chạy smoke check biên dịch/import (`compileall` + `import`) khi không có thư mục `tests/`, và cập nhật `scripts/check-telegram-triage-policy.py` bỏ qua kiểm tra nhánh `tests` khi kho không có test nhưng vẫn giữ kiểm tra symbol code, prompt, liên kết tài liệu và `runtime_inventory` (269 → 222 tệp). Tách prompt kiểm tra giá sang file Markdown [`listener/gd2-native/PRICE-CHECK.md`](../../listener/gd2-native/PRICE-CHECK.md) để `price-check.mjs` nạp cho Agent thực thi và gỡ phần mã Python cào giá HTTP (`urllib`, `fetch`, `collect`, `parse`, `main`) khỏi `listener/src/tg_triage/model_prices.py` (chỉ giữ hàm kiểm tra schema nhẹ). |
