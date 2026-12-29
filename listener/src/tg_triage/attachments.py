@@ -723,5 +723,11 @@ class PreparedImages:
         ids = {(m.chat_id, m.message_id) for m in messages}
         return {m.message_id: p for m, p in self.accepted if (m.chat_id, m.message_id) in ids}
 
+    def gone(self, messages):
+        """An image Telegram answered for but that cannot be used: another download will not bring it back."""
+        failed = {item[:2] for item in self.result.image_failures}
+        lost = {item[:2] for item in self.result.image_skips} - failed
+        return any((m.chat_id, m.message_id) in lost for m in messages)
+
     def close(self):
         shutil.rmtree(self.directory, ignore_errors=True)
