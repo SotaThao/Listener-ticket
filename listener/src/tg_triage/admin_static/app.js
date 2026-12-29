@@ -5034,7 +5034,7 @@
     row.append(...items);
     return row;
   };
-  let prices = null, priceRequest = 0, priceEdit = null, priceTimer, syncedPriceCheckId = "", lastAutoBanner = null;
+  let prices = null, priceRequest = 0, priceEdit = null, priceTimer, priceWait = null, syncedPriceCheckId = "", lastAutoBanner = null;
   function priceAction(text, model, run, primary = false) {
     const button = actionButton(text, primary ? "secret-primary" : "", run);
     button.setAttribute("aria-label", text + " · " + model);
@@ -5274,8 +5274,32 @@
     if (data.plans.length) host.append(group);
   }
 
+  /** One question at a time: the next one is asked 4 seconds after this answer, until the Agent is done. */
+  function followPriceCheck(data, running) {
+    clearTimeout(priceTimer);
+    const stop = text => {
+      priceWait?.button?.removeAttribute("aria-disabled");
+      priceWait = null;
+      if (text) setStatus($("prices-status"), text);
+    };
+    if (!active || view !== "secrets") return stop();
+    const check = data?.agent_check;
+    // A page opened during a run follows it too, and an unread answer does not end the wait.
+    if (running && !priceWait) priceWait = { id: check.id, checked: data.checked, left: 75 };
+    const wait = priceWait;
+    if (!wait) return;
+    if (data && (wait.id ? check?.id === wait.id && ["done", "failed"].includes(check.status)
+      : data.checked && data.checked !== wait.checked)) {
+      return stop(wait.button && check?.status !== "failed" ? "Agent đã kiểm tra giá xong." : "");
+    }
+    if (!--wait.left) return stop("Agent chưa trả kết quả. Bạn có thể tải lại sau hoặc nhập tay.");
+    priceTimer = setTimeout(() => void loadPrices(prices?.month), 4000);
+  }
+
   async function loadPrices(month = "", message = "") {
     const id = ++priceRequest;
+    clearTimeout(priceTimer);
+    let answer = null, running = false;
     try {
       const response = await request("/api/prices" + (month ? "?month=" + encodeURIComponent(month) : ""),
         { signal: AbortSignal.timeout(15000) });
@@ -5286,11 +5310,12 @@
       if (!response?.ok) throw new Error();
       const data = await response.json();
       if (id !== priceRequest || !active) return;
-      prices = data;
+      prices = answer = data;
       pricesAt = Date.now();
       markRead("prices");
       const agentCheck = data.agent_check || null;
       const agentRunning = agentCheck?.status === "running" && 0 <= data.now - (agentCheck.started_at || 0) && data.now - (agentCheck.started_at || 0) < 300;
+      running = agentRunning;
       $("prices-check").disabled = agentRunning;
       $("prices-new").disabled = $("plans-add").disabled = !data.writable;
       const agentLine = $("prices-agent-line");
@@ -5323,8 +5348,6 @@
           const count = agentCheck.requested?.length || 0;
           banner.replaceChildren(element("span", "price-dot-pulse"),
             element("span", "", "Đang chạy Agent " + (agentCheck.agent?.label || "") + (count ? " kiểm tra " + count + " model…" : "…")));
-          clearTimeout(priceTimer);
-          priceTimer = setTimeout(() => { if (active && view === "secrets") void loadPrices(prices?.month); }, 4000);
         } else if (agentCheck?.status === "failed") {
           banner.hidden = false;
           banner.dataset.tone = "danger";
@@ -5361,6 +5384,8 @@
       return data;
     } catch {
       if (id === priceRequest) markRead("prices", false);
+    } finally {
+      if (id === priceRequest) followPriceCheck(answer, running);
     }
   }
 
@@ -5664,26 +5689,9 @@
           element("span", "", "Đang chạy Agent " + (agentLabel ? agentLabel + " " : "") + (count ? "kiểm tra " + count + " model…" : "kiểm tra giá…")));
       }
       setStatus($("prices-status"), "");
-      let left = 60;
-      const poll = async () => {
-        if (!active || view !== "secrets") return button.removeAttribute("aria-disabled");
-        const data = await loadPrices(prices.month);
-        const ac = data?.agent_check;
-        if (jobId && ac?.id === jobId && (ac.status === "done" || ac.status === "failed")) {
-          if (ac.status === "done") setStatus($("prices-status"), "Agent đã kiểm tra giá xong.");
-          button.removeAttribute("aria-disabled");
-          return;
-        }
-        if (!jobId && data?.checked && data.checked !== checked) {
-          setStatus($("prices-status"), "Đã kiểm tra giá.");
-          button.removeAttribute("aria-disabled");
-          return;
-        }
-        if (--left) { priceTimer = setTimeout(poll, 4000); return; }
-        setStatus($("prices-status"), "Agent chưa trả kết quả. Bạn có thể tải lại sau hoặc nhập tay.");
-        button.removeAttribute("aria-disabled");
-      };
-      priceTimer = setTimeout(poll, 3000);
+      priceWait = { id: jobId, checked, left: 75, button };
+      clearTimeout(priceTimer);
+      priceTimer = setTimeout(() => void loadPrices(prices?.month), 3000);
     } catch (error) {
       button.removeAttribute("aria-disabled");
       setStatus($("prices-status"), error?.message || "Chưa kiểm tra được. Bạn vẫn có thể nhập tay.");
@@ -13552,6 +13560,7 @@
     pricesAt = 0;
     $("prices-new").disabled = $("plans-add").disabled = $("prices-check").disabled = true;
     clearTimeout(priceTimer);
+    priceWait = null;
     $("prices-check").removeAttribute("aria-disabled");
     if (priceDialog.open) priceDialog.close();
     active = false;

@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.122 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.123 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -1121,6 +1121,7 @@ Chủ quản lý giá chung cho các dự án trong **AI & Provider**. Các lư�
 - Mỗi mức giá gồm đầu vào, đọc đệm và đầu ra, tính bằng USD cho một triệu token. Mỗi lượt dùng mức mới nhất đã có hiệu lực tại thời điểm chạy, theo giờ Việt Nam. Giá có sẵn áp dụng từ đầu. Gemini cộng token suy luận vào đầu ra. DeepSeek Flash và V4 Pro giảm 50% ngoài giờ cao điểm, từ thứ Hai đến thứ Sáu vào 8–11 giờ và 13–17 giờ.
 - **Giá mới** mặc định bắt đầu khi lưu. Chọn mốc cũ để xem trước số lượt và tổng tiền thay đổi. Giá đầu tiên mặc định tính bù cho lượt cũ chưa có giá. Chủ có thể bỏ chọn. Sửa sai bằng cách thêm mức khác hoặc **Thu hồi**. Lịch sử giữ cả mức đã thu hồi, thời điểm, người thao tác và nguồn. Đọc đệm đắt hơn đầu vào hoặc một mức tăng, giảm hơn 5 lần cần xác nhận thêm.
 - Dịch vụ riêng đọc hai danh mục công khai mỗi ngày hoặc khi Chủ bấm **Kiểm tra giá ngay**. Chỉ model đã chạy hay đã chọn mới có đề xuất. Chủ xem nguồn, chọn khi hai nơi báo khác nhau, sửa trước khi duyệt hoặc bỏ qua đến khi giá nguồn thay đổi. Chỉ thao tác lưu của Chủ mới đổi giá. Nguồn mất model hoặc ngừng trả lời không làm mất giá. Có thể tìm model khác và nhập tay kể cả khi dịch vụ đọc giá chưa cài.
+- Khi kiểm tra giá, mỗi lúc chỉ một Agent chạy. Agent chính lỗi, hết hạn mức, quá giờ hoặc trả sai định dạng thì lý do được ghi vào nhật ký dịch vụ, sau đó Agent dự phòng mới chạy. Khi có dự phòng, mỗi Agent có tối đa 140 giây. Trang chỉ hỏi trạng thái lần kế tiếp 4 giây sau khi nhận câu trả lời trước, và dừng khi Agent xong.
 - **Gói tháng** bằng giá mỗi tài khoản nhân số tài khoản. Kỳ tính gồm cả tháng đầu và tháng cuối, có thể để trống tháng cuối. Trang so sánh với tiền API tương đương của các lượt qua kết nối đăng nhập đó. Lượt dùng key tính trực tiếp. Lượt cũ chưa rõ cách thanh toán được báo riêng. Chỉ tính nhật ký của Listener này. Không biết mức dùng ở nơi khác, không ngoại suy tháng đang chạy và không chia giá gói cho ticket.
 
 ## Truy vết và kiểm tra drift
@@ -4996,7 +4997,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/admin_people.py": "9224af76756418b9f4a7bcf5e2fc43b30fa984a9bdf92b6933ced93e2739d07e",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
     "listener/src/tg_triage/admin_static/app.css": "682f78fb0413e2a6031fd9b37af27f8ba72c86af55e273deda6b76812360ed26",
-    "listener/src/tg_triage/admin_static/app.js": "d8db2a6d09adb184753974c2b2c615e9d8958c9c2ffce4c58844a14db46900e6",
+    "listener/src/tg_triage/admin_static/app.js": "d310b773a7e536f2acf3915ba4db467cbf94e595234911d3ce7d75fd5fd54d25",
     "listener/src/tg_triage/admin_static/index.html": "4e756f527d608e278b6110dfba73e5e524d6b9b053a288d70307902fef1403b6",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -5204,7 +5205,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "223283307d1e1855528a429c3a936becf2bb23ff546cb0fc2f049c9ee1697f07"
+  "runtime_fingerprint": "4fa8064878e86a709d2b077540a0ddc1ca79c8aa3f19f0ba998d38d1f9361a9a"
 }
 ```
 
@@ -5247,6 +5248,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.123 | 2026-12-29 22:17 | Claude / AlexChu | **Kiểm tra giá model** chạy tuần tự theo yêu cầu Owner: trang gửi một yêu cầu mỗi lần thay vì hai; Agent chính lỗi thì ghi lý do vào nhật ký rồi mới chuyển sang Agent dự phòng, và dự phòng luôn còn đủ thời gian chạy. |
 | v1.18.122 | 2026-12-29 21:57 | Claude / AlexChu | Dừng vòng lặp đọc lại ảnh của ca bị giữ: ảnh không còn trên Telegram giờ trừ lượt và báo Owner sau `hold_max_retries` lần, thay vì chờ như lỗi hạ tầng. Vòng quét chỉ tải ảnh khi đến giờ thử lại; log ghi lý do không lấy được ảnh. |
 | v1.18.121 | 2026-12-29 20:53 | Claude / AlexChu | Sửa trang **AI & Provider** báo “Chưa đọc được GĐ1 và tài khoản” và khóa các ô model dù máy chủ đã trả dữ liệu: khối **Kiểm tra giá model** không còn nhận dữ liệu của `/api/secrets`, chỉ đọc `/api/prices/agent`. |
 | v1.18.120 | 2026-12-29 13:15 | Gemini / AlexChu | Tháo và loại bỏ cụm **GĐ2 Python v1 cũ** (Tầng B — đã thay bằng `tg-gd2-native.service` Node.js + Markdown trên `gw-01`): xóa 14 module Python (`gd2_assessment.py`, `gd2_cases.py`, `gd2_publish.py`, `gd2_runbook.py`, `gd2_session.py`, `gd2_toolbox.py`, `gd2_worker.py`, `bug_live.py`, `bug_planner.py`, `bug_trial.py`, `bug_vault.py`, `editor_live.py`, `scenario_drill.py`, `scenario_enrichment.py`), 2 script `deploy/gd2/{provision,grant}.py` và 6 tệp unit `systemd/tg-gd2-{play,store,worker}*`. Giữ nguyên hàm `configured()`, `handoff()`, `root_for()` và bộ quản lý thư mục bàn giao cho GĐ2 native trong `gd2_intake.py`; tháo các nhánh gọi legacy khỏi `pipeline.py`, `scenario_plans.py`, `editor_publish.py`, `__main__.py`, `admin_journey.py` và `deploy/build_wheel.py`. Đồng bộ trace `TG-34`, `runtime_inventory` (`210 → 196` tệp) và `runtime_fingerprint`. |

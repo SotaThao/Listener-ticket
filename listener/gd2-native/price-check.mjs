@@ -20,6 +20,7 @@ const MAX_MODELS = 60
 const MAX_AMOUNT = 100000
 const MAX_URL = 512
 const DEFAULT_TIMEOUT_MS = 240_000
+const SHARED_TIMEOUT_MS = 140_000 // each of two Agents: both must fit in the 300 seconds of the unit
 
 export function validModel(name) {
   return typeof name === 'string' && name.length >= 1 && name.length <= 128
@@ -158,6 +159,15 @@ export function classifyError(error) {
   return 'failed'
 }
 
+/** One line for the journal on why an Agent gave no prices, without line breaks and never with a secret. */
+export function failureLine(choice, reason, error, next) {
+  const tail = String(error?.output || '').split('\n').map(line => line.trim()).filter(Boolean).slice(-2).join(' | ')
+  const raw = [error?.reason || error?.message, tail].filter(Boolean).join(' :: ')
+  const detail = holdsSecret(raw) ? '(hidden: holds a secret)' : raw.replace(/[\s\x00-\x1f\x7f]+/g, ' ').slice(0, 600)
+  return `[price-check] ${formatAgentLabel(choice)} failed (${reason})${detail ? `: ${detail}` : ''}; `
+    + (next ? `falling back to ${formatAgentLabel(next)}` : 'no Agent left')
+}
+
 export function atomicWriteJson(target, value, mode = 0o644) {
   mkdirSync(dirname(target), { recursive: true })
   const tmp = join(dirname(target), `.prices-${randomBytes(8).toString('hex')}.tmp`)
@@ -203,7 +213,7 @@ export async function runPriceCheck(options = {}) {
   const usageFile = options.usageFile !== undefined ? options.usageFile : (process.env.TG_PRICES_USAGE || DEFAULT_USAGE)
   const runner = options.runAgent || runAgent
   const now = options.now || (() => Math.floor(Date.now() / 1000))
-  const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS
+  const log = options.log || console.error
 
   if (!existsSync(askedPath)) return { skipped: 'no_request' }
   const req = parseRequest(readFileSync(askedPath, 'utf8'))
@@ -217,6 +227,7 @@ export async function runPriceCheck(options = {}) {
   const chosen = options.agentModels || priceAgentModels(join(settingsDir, PRICE_AGENT), join(settingsDir, MODELS))
   const attempts = [chosen.primary]
   if (chosen.fallback && helps(chosen.fallback, chosen.primary.model)) attempts.push(chosen.fallback)
+  const timeoutMs = options.timeoutMs || (attempts.length > 1 ? SHARED_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
 
   const startedAt = now()
   const requestedNames = req.models.map(m => m.model)
@@ -246,8 +257,13 @@ export async function runPriceCheck(options = {}) {
   let lastError = 'failed'
   let usedChoice = attempts[0]
 
-  for (const choice of attempts) {
+  // One Agent at a time: the fallback starts only after the main one has failed and the reason is in the journal.
+  for (const [index, choice] of attempts.entries()) {
     usedChoice = choice
+    const giveUp = (reason, error) => {
+      lastError = reason
+      log(failureLine(choice, reason, error, attempts[index + 1]))
+    }
     const ticketDir = join(workRoot, `price-check-${req.id}-${randomBytes(4).toString('hex')}`)
     mkdirSync(ticketDir, { recursive: true })
     if (choice !== attempts[0]) {
@@ -276,12 +292,13 @@ export async function runPriceCheck(options = {}) {
       })
       recordUsage(usageFile, choice, outcome?.usage, now())
       if (outcome?.failed || outcome?.error) {
-        lastError = classifyError({ message: outcome.error || outcome.failed })
+        const error = { message: String(outcome.error || outcome.failed) }
+        giveUp(classifyError(error), error)
         continue
       }
       const replies = collectReplyText(ticketDir, outcome)
       if (replies.some(text => holdsSecret(text))) {
-        lastError = 'secret_redacted'
+        giveUp('secret_redacted')
         continue
       }
       let parsed = null
@@ -290,7 +307,7 @@ export async function runPriceCheck(options = {}) {
         if (parsed) break
       }
       if (!parsed) {
-        lastError = 'invalid_output'
+        giveUp('invalid_output')
         continue
       }
       const validated = validateAgentOutput(parsed, req.models)
@@ -311,7 +328,7 @@ export async function runPriceCheck(options = {}) {
       writeState(payload)
       return payload
     } catch (error) {
-      lastError = classifyError(error)
+      giveUp(classifyError(error), error)
     } finally {
       try { rmSync(ticketDir, { recursive: true, force: true }) } catch { /* ignore cleanup errors */ }
     }
