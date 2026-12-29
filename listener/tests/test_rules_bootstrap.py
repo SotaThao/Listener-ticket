@@ -760,3 +760,189 @@ class ExpiredStartupGuardTests(unittest.TestCase):
                     check_before_recovery(db)
                 else:
                     with self.assertRaisesRegex(RulesHalt, 'legacy pending'): check_before_recovery(db)
+
+
+class PacedCollectionStartupGuardTests(unittest.TestCase):
+    """Live 2026-12-29: stopping during ChatCollector's pacing window leaves untouched queued rows."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def _paced_db(self, name, *, batch_status='interrupted', with_rules_topic=True,
+                  with_batch=True, batch_chat_id=None):
+        from tg_triage.store import Store
+        from tg_triage.rules_pending_store import RulesPendingStore
+        from tg_triage import collection_log
+        from tests.helpers import message
+        db = self.root / name
+        store = Store(db)
+        try:
+            pending = RulesPendingStore(store)
+            if with_rules_topic:
+                old = message(100, text='older closed chat')
+                store.enqueue(old)
+                pending.create('prior-topic', old.chat_id, old.message_id)
+                pending.close('prior-topic', 'CLOSED')
+                with store.connection:
+                    store.connection.execute("UPDATE messages SET decision='chat' WHERE message_id=100")
+            m1, m2 = message(7957, text='first paced'), message(7958, text='second paced')
+            store.enqueue(m1)
+            store.enqueue(m2)
+            if with_batch:
+                chat = m1.chat_id if batch_chat_id is None else batch_chat_id
+                self.assertTrue(collection_log.persist(store, [
+                    ('batch-1', 'collecting', (chat, 'DEV - NEXORA', 1798511551.0, 7957, 0)),
+                    ('batch-1', 'collecting', (chat, 'DEV - NEXORA', 1798511551.0, 7958, 1)),
+                ]))
+                if batch_status != 'collecting':
+                    self.assertTrue(collection_log.persist(store, [('batch-1', batch_status, None)]))
+        finally:
+            store.close()
+        return db
+
+    def test_interrupted_and_unfinished_paced_batches_pass_read_only_and_replay(self):
+        from tg_triage.rules_pending_store import check_before_recovery
+        from tg_triage.store import Store
+        for status in ('interrupted', 'collecting', 'queued', 'processing'):
+            with self.subTest(status=status):
+                db = self._paced_db(f'paced-{status}.sqlite3', batch_status=status)
+                before = db.read_bytes()
+                check_before_recovery(db)
+                self.assertEqual(db.read_bytes(), before)
+                store = Store(db)
+                try:
+                    self.assertEqual([m.message_id for m in store.queued_messages()], [7957, 7958])
+                finally:
+                    store.close()
+
+    def test_real_paced_worker_shutdown_during_window_passes_startup_gate(self):
+        import asyncio
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from tg_triage import telegram_io
+        from tg_triage.rules_pending_store import RulesPendingStore, check_before_recovery
+        from tg_triage.store import Store
+        from tests.helpers import config, message
+        from tests.test_chat_pacing import VirtualClock, spin_until
+
+        db = self.root / 'live-shutdown.sqlite3'
+        store = Store(db)
+        pending = RulesPendingStore(store)
+        prior = message(100, text='prior')
+        store.enqueue(prior)
+        pending.create('prior-topic', prior.chat_id, prior.message_id)
+        pending.close('prior-topic', 'CLOSED')
+        with store.connection:
+            store.connection.execute("UPDATE messages SET decision='chat' WHERE message_id=100")
+
+        m1, m2 = message(7957, text='first'), message(7958, text='second')
+        store.enqueue(m1)
+        store.enqueue(m2)
+        settings = replace(config('live'), autonomous_enabled=True,
+                           context_quiet_seconds=60, context_max_wait_seconds=120)
+        pipeline = SimpleNamespace(config=settings, store=store,
+                                   process=lambda _m: self.fail('must not process before quiet window'))
+        clock = VirtualClock()
+
+        async def run():
+            queue, stop = asyncio.Queue(), asyncio.Event()
+            queue.put_nowait(m1)
+            queue.put_nowait(m2)
+            task = asyncio.create_task(telegram_io.worker(queue, pipeline, stop, _clock=clock, _receive=clock.receive))
+            await spin_until(lambda: len(clock.received) == 2 and
+                             store.connection.execute('SELECT count(*) FROM collection_batch_messages').fetchone()[0] == 2)
+            stop.set()
+            await task
+
+        try:
+            asyncio.run(run())
+            row = store.connection.execute('SELECT status FROM collection_batches').fetchone()
+            self.assertEqual(row[0], 'interrupted')
+        finally:
+            store.close()
+
+        before = db.read_bytes()
+        check_before_recovery(db)
+        self.assertEqual(db.read_bytes(), before)
+
+    def test_paced_queued_exemption_is_narrow(self):
+        import sqlite3
+        from tg_triage.rules_pending_store import check_before_recovery, RulesHalt
+        from tg_triage import classification_log
+        from tg_triage.store import Store
+
+        for label, kwargs in (
+            ('no_rules_topic', dict(with_rules_topic=False)),
+            ('no_batch', dict(with_batch=False)),
+            ('finished_batch', dict(batch_status='finished')),
+            ('wrong_chat_batch', dict(batch_chat_id=-999999)),
+        ):
+            with self.subTest(label):
+                db = self._paced_db(f'narrow-{label}.sqlite3', **kwargs)
+                with self.assertRaisesRegex(RulesHalt, 'legacy pending'):
+                    check_before_recovery(db)
+
+        field_cases = {
+            'attempts_nonzero': dict(attempts=1),
+            'classifying': dict(decision='classifying'),
+            'pending': dict(decision='pending'),
+            'pending_review': dict(decision='pending_review'),
+            'in_case': dict(decision='in_case'),
+            'github_called': dict(github_called_at='2026-12-29T02:32:50+00:00'),
+            'issue_number': dict(issue_number=7),
+            'issue_url': dict(issue_url='https://github.com/sandbox/triage/issues/7'),
+            'case_key': dict(case_key='c1'),
+            'group_key': dict(group_key='g1'),
+            'processed_at': dict(processed_at='2026-12-29T02:32:50+00:00'),
+            'reason': dict(reason='some_reason'),
+            'error': dict(error='some_error'),
+        }
+        for label, changes in field_cases.items():
+            with self.subTest(label):
+                db = self._paced_db(f'field-{label}.sqlite3')
+                with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+                    conn.execute('UPDATE messages SET ' + ','.join(f'{k}=?' for k in changes) + ' WHERE message_id=7957',
+                                 tuple(changes.values()))
+                with self.assertRaises(RulesHalt):
+                    check_before_recovery(db)
+
+        from tests.helpers import message
+        chat = message().chat_id
+
+        with self.subTest('bound_rules_source'):
+            db = self._paced_db('bound-source.sqlite3')
+            with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("INSERT INTO rules_sources(topic_id,ref,chat_id,message_id) VALUES('prior-topic',2,?,7957)", (chat,))
+            with self.assertRaisesRegex(RulesHalt, 'legacy pending'):
+                check_before_recovery(db)
+
+        with self.subTest('already_classified'):
+            db = self._paced_db('classified.sqlite3')
+            store = Store(db, recover_pending=False)
+            try:
+                with store.connection:
+                    store.connection.execute("INSERT INTO classification_run_sources VALUES(1,0,7957,?,7957)", (chat,))
+            finally:
+                store.close()
+            with self.assertRaisesRegex(RulesHalt, 'legacy pending'):
+                check_before_recovery(db)
+
+        with self.subTest('has_attachment'):
+            db = self._paced_db('attachment.sqlite3')
+            with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute(
+                    "INSERT INTO attachments(case_key,message_id,asset_name,status,called_at,chat_id) VALUES('c',7957,'a.jpg','uploaded','now',?)",
+                    (chat,),
+                )
+            with self.assertRaisesRegex(RulesHalt, 'legacy pending'):
+                check_before_recovery(db)
+
+        with self.subTest('also_in_finished_batch'):
+            db = self._paced_db('also-finished.sqlite3')
+            with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("INSERT INTO collection_batches VALUES('batch-2',?,'DEV',1798511500.0,'finished')", (chat,))
+                conn.execute("INSERT INTO collection_batch_messages VALUES('batch-2',7957,0)")
+            with self.assertRaisesRegex(RulesHalt, 'legacy pending'):
+                check_before_recovery(db)

@@ -926,6 +926,7 @@ def check_connection_before_recovery(connection,*,binding_limit=None,allow_previ
             except (TypeError,ValueError):
                 raise RulesHalt('cannot inspect legacy plan safely; Owner inspection required') from None
     if 'messages' in tables:
+        columns={row[1] for row in connection.execute('PRAGMA table_info(messages)')}
         bound = "AND NOT (" + _bound_to_open_topic(tables, case_member=False) + ")"
         if 'rules_creation_deferred' in tables:
             bound += """ AND NOT EXISTS (SELECT 1 FROM rules_creation_deferred d
@@ -955,12 +956,43 @@ def check_connection_before_recovery(connection,*,binding_limit=None,allow_previ
                       " WHERE s.chat_id=m.chat_id AND s.message_id=m.message_id AND t.status='ESCALATED'"
                       " AND EXISTS (SELECT 1 FROM rules_notices n WHERE n.topic_id=t.topic_id AND n.kind='escalation'"
                       " AND n.status='sent' AND n.notice_id>0)))")
+        if ({'rules_topics', 'rules_sources', 'collection_batches', 'collection_batch_messages'} <= tables
+                and {'decision', 'attempts', 'github_called_at', 'issue_number', 'issue_url',
+                     'case_key', 'group_key', 'processed_at', 'reason', 'error'} <= columns):
+            # Live 2026-12-29: stopping the service during ChatCollector's pacing window
+            # (or before intake claims the batch) marks `collection_batches` interrupted and
+            # leaves untouched live messages as `queued` (`attempts=0`, no topic/case/GitHub
+            # /classification/attachment state). Startup re-enqueues `store.queued_messages()`.
+            # Require an established rules-mode DB (`EXISTS (SELECT 1 FROM rules_topics)`) and
+            # an unfinished/interrupted batch record so legacy preflight DBs still halt.
+            untouched = ""
+            for table in ('rules_sources', 'rules_creation_sources', 'rules_creation_deferred',
+                          'rules_deferred_ops', 'rules_ops_replies', 'classification_run_sources',
+                          'followup_job_sources', 'followup_episode_sources'):
+                if table in tables:
+                    untouched += (f" AND NOT EXISTS (SELECT 1 FROM {table} x"
+                                  " WHERE x.chat_id=m.chat_id AND x.message_id=m.message_id)")
+            if 'attachments' in tables and {'chat_id', 'message_id'} <= {r[1] for r in connection.execute('PRAGMA table_info(attachments)')}:
+                untouched += (" AND NOT EXISTS (SELECT 1 FROM attachments a"
+                              " WHERE a.chat_id=m.chat_id AND a.message_id=m.message_id)")
+            bound += (" AND NOT (m.decision='queued' AND m.attempts=0 AND m.github_called_at IS NULL"
+                      " AND m.issue_number IS NULL AND m.issue_url IS NULL AND m.case_key IS NULL"
+                      " AND m.group_key IS NULL AND m.processed_at IS NULL AND m.reason IS NULL"
+                      " AND m.error IS NULL AND EXISTS (SELECT 1 FROM rules_topics)"
+                      + untouched +
+                      " AND EXISTS (SELECT 1 FROM collection_batch_messages bm"
+                      " JOIN collection_batches b ON b.batch_id=bm.batch_id"
+                      " WHERE b.chat_id=m.chat_id AND bm.message_id=m.message_id"
+                      " AND b.status IN ('collecting','queued','processing','interrupted'))"
+                      " AND NOT EXISTS (SELECT 1 FROM collection_batch_messages bm"
+                      " JOIN collection_batches b ON b.batch_id=bm.batch_id"
+                      " WHERE b.chat_id=m.chat_id AND bm.message_id=m.message_id"
+                      " AND b.status='finished'))")
         unowned=connection.execute("SELECT m.chat_id,m.message_id FROM messages m WHERE m.decision IN ('queued','classifying','in_case','pending','pending_review') " + bound + " LIMIT 1001").fetchall()
         if unowned:
             settled=_proven_closed_chat_sources(connection)
             if len(unowned)>1000 or any(tuple(row) not in settled for row in unowned):
                 raise RulesHalt('unsupported legacy pending messages; Owner inspection required')
-        columns={row[1] for row in connection.execute('PRAGMA table_info(messages)')}
         # Older stores may have errors from before POST reservations existed.
         # Their outcome cannot be inferred from a missing reservation column.
         uncertain = ("m.github_called_at IS NOT NULL AND m.decision IN ('pending','error','queued','classifying','in_case','pending_review')"
