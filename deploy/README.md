@@ -39,7 +39,7 @@ their cases there and runs in the full checkout.
 
 Áp dụng cho bản Listener có `tg_triage.model_prices`. Chỉ thực hiện sau khi Owner duyệt cửa sổ triển khai. Ghi lại release, trạng thái các unit và bản sao các file sắp thay. Để các job ghi cài đặt và Agent đang chạy kết thúc trước khi đổi bản.
 
-1. Triển khai wheel Listener đã duyệt theo quy trình bên dưới. Dùng cùng bản cho bot, `tg-triage-secretd` và Admin. Cập nhật các bản mã đang dùng của `listener/gd2-native` theo runbook của từng worker, gồm `add-vendor.sh`, `vendor-agent.mjs`, `vendor-chat.mjs`, `gd2-runner.mjs`, `microbig-gd3.mjs`, `nexora-agent.mjs`, `stage-settings.mjs` và `price-check.mjs`. Khởi động lại các tiến trình giữ mã cũ theo trạng thái trước khi chuyển. Bot tự bổ sung cột `auth_kind` khi mở CSDL. Chỉ các lượt mới ghi thêm cách đăng nhập.
+1. Triển khai wheel Listener đã duyệt theo quy trình bên dưới. Dùng cùng bản cho bot, `tg-triage-secretd` và Admin. Cập nhật các bản mã đang dùng của `listener/gd2-native` theo runbook của từng worker, gồm `add-vendor.sh`, `vendor-agent.mjs`, `vendor-chat.mjs`, `gd2-runner.mjs`, `microbig-gd3.mjs`, `nexora-agent.mjs`, `stage-settings.mjs`, `price-check.mjs` và `PRICE-CHECK.md`. Khởi động lại các tiến trình giữ mã cũ theo trạng thái trước khi chuyển. Bot tự bổ sung cột `auth_kind` khi mở CSDL. Chỉ các lượt mới ghi thêm cách đăng nhập.
 2. Từ gốc cây nguồn đã duyệt, chạy bằng Bash với quyền quản trị. Dùng lại thư mục runtime của quota. Không sửa `IPAddressDeny` của Admin, không truyền key hay file môi trường của bot cho dịch vụ mới. Tắt `tg-model-prices.timer` vì kiểm tra giá chỉ chạy bằng Agent khi Owner bấm **Kiểm tra giá ngay**.
 
 ~~~sh

@@ -1,14 +1,18 @@
-"""Whole public catalogues in, bounded price triples out. No Listener configuration or credentials."""
+"""Bounded schema validation and IPC trigger for Agent-driven model price checks.
+
+The actual price lookup runs in Node.js (`listener/gd2-native/price-check.mjs`)
+guided by `listener/gd2-native/PRICE-CHECK.md` — no Python HTTP scraping runs here.
+"""
 import json
 import math
 import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 import time
-from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
+from urllib.parse import urlsplit
 
+# Retained only for backward-compatible validation of historical v1 ignore signatures in price_audit.
 SOURCES = {
     "LiteLLM": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
     "models.dev": "https://models.dev/api.json",
@@ -18,7 +22,6 @@ _PLATFORM_RE = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 _HEX_ID = re.compile(r"[a-f0-9]{8,64}")
 FILE = Path("/run/tg-model-prices/prices.json")
 ASKED = Path("/run/tg-triage-admin/prices-asked")
-MAX_SOURCE = 16 * 1024 * 1024
 MAX_FILE = 1024 * 1024
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@~-]*(?:/[A-Za-z0-9._:@~-]+)*")
 
@@ -50,72 +53,7 @@ def decode(raw, limit):
     return data
 
 
-def _entries(data, source):
-    if source == "LiteLLM":
-        for key, row in data.items():
-            if not isinstance(row, dict):
-                continue
-            provider = row.get("litellm_provider")
-            if provider not in ("openai", "gemini", "deepseek"):
-                continue
-            name = key.removeprefix(provider + "/")
-            if "/" not in name:
-                yield ("google" if provider == "gemini" else provider), name, [
-                    row.get(k) for k in ("input_cost_per_token", "cache_read_input_token_cost", "output_cost_per_token")]
-    else:
-        for platform in PLATFORMS:
-            for name, row in data.get(platform, {}).get("models", {}).items():
-                if not isinstance(row, dict) or "/" in name or row.get("id", name) != name:
-                    continue
-                cost = row.get("cost")
-                if isinstance(cost, dict):
-                    yield platform, name, [cost.get(k) for k in ("input", "cache_read", "output")]
-
-
-def parse(source, raw):
-    rows = {}
-    for platform, name, prices in _entries(decode(raw, MAX_SOURCE), source):
-        if not valid_model(name) or prices[0] is None or prices[2] is None:
-            continue
-        if source == "LiteLLM":
-            prices = [None if x is None else round(amount(x) * 1_000_000, 10) for x in prices]
-        row = [platform, *[None if x is None else amount(x) for x in prices]]
-        if name in rows and rows[name] != row:  # ambiguous direct aliases
-            rows[name] = None
-        else:
-            rows[name] = row
-    result = {key: row for key, row in rows.items() if row is not None}
-    if not result or len(result) > 4000:
-        raise ValueError()
-    return result
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_):
-        return None
-
-
-def fetch(url):
-    # models.dev answers 403 to the default name of urllib.
-    request = Request(url, headers={"User-Agent": "model-price-reader/1.0"})
-    with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=25) as response:
-        if response.status != 200:
-            raise ValueError()
-        return response.read(MAX_SOURCE + 1)
-
-
-def collect(get=fetch):
-    results = {}
-    for source, url in SOURCES.items():
-        try:
-            results[source] = parse(source, get(url))
-        except Exception:  # network, encoding or schema failure is local to this source
-            results[source] = None
-    return {"checked": int(time.time()), "sources": results}
-
-
 def _valid_https(value):
-    from urllib.parse import urlsplit
     if not isinstance(value, str) or not value or len(value) > 512:
         return False
     if re.search(r'[\s\\<>"\x00-\x1f\x7f]', value):
@@ -227,21 +165,3 @@ def ask(payload=None):
         stream.write(raw)
         stream.flush()
     return True
-
-
-def main():
-    raw = json.dumps(collect(), separators=(",", ":"), allow_nan=False).encode()
-    validate(raw)
-    fd, name = tempfile.mkstemp(dir=FILE.parent)
-    try:
-        with os.fdopen(fd, "wb") as output:
-            output.write(raw)
-            output.flush()
-            os.fchmod(fd, 0o644)
-        os.replace(name, FILE)
-    finally:
-        Path(name).unlink(missing_ok=True)
-
-
-if __name__ == "__main__":
-    main()

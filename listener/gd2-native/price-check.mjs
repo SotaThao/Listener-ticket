@@ -66,27 +66,16 @@ export function parseRequest(raw) {
   return models.length ? { id, asked_at: askedAt, models } : null
 }
 
-export function buildPrompt(models) {
+export const DEFAULT_PROMPT_MD = new URL('./PRICE-CHECK.md', import.meta.url)
+
+export function buildPrompt(models, promptPath = DEFAULT_PROMPT_MD) {
   const lines = models.map(m => {
     const cur = m.current ? `giá hiện tại [${m.current.join(', ')}]` : 'CHƯA CÓ GIÁ'
     const plat = m.platform ? `platform gợi ý: ${m.platform}` : 'tự xác định platform (vd: openai, anthropic, google, deepseek)'
     return `- ${m.model} (${cur}; ${plat})`
   }).join('\n')
-  return [
-    'Bạn là Agent kiểm tra giá API công khai cho bảng chi phí Listener Admin.',
-    'Nhiệm vụ: tra cứu giá API chính thức MỚI NHẤT (tính bằng USD cho 1 triệu token: [input, cache_read, output]) cho CHÍNH XÁC danh sách model dưới đây:',
-    lines,
-    '',
-    'Quy tắc bắt buộc:',
-    '1. Bạn được dùng shell (`curl -fsSL`) để kiểm tra nguồn công khai thật: trang giá chính thức của hãng (openai.com, anthropic.com, ai.google.dev, api-docs.deepseek.com...) hoặc danh mục công khai https://models.dev/api.json và https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json.',
-    '2. Giá tính theo USD / 1.000.000 token (standard/peak pricing). Lưu ý LiteLLM lưu giá theo 1 token nên phải nhân 1.000.000. Với DeepSeek hãy ghi giá giờ cao điểm (standard).',
-    '3. Nếu một model không có thông tin giá đáng tin cậy từ nguồn công khai, TUYỆT ĐỐI KHÔNG đoán bừa — đưa tên model vào mảng `not_found`.',
-    '4. `platform` chỉ dùng chữ thường `[a-z][a-z0-9_-]{0,30}` (ưu tiên: `openai`, `anthropic`, `google`, `deepseek`, `openrouter`, `moonshotai`). `source` phải là URL `https://` hợp lệ dẫn tới nơi tra cứu.',
-    '5. Lưu kết quả JSON vào tệp `prices-result.json` trong thư mục làm việc hiện tại VÀ in lại cùng khối JSON giữa hai dòng đánh dấu sau (không thêm văn bản bên trong khối):',
-    'PRICE_JSON_START',
-    '{"results":{"<ten-model>":{"platform":"anthropic","prices":[3.0,0.3,15.0],"source":"https://www.anthropic.com/pricing"}},"not_found":[]}',
-    'PRICE_JSON_END',
-  ].join('\n')
+  const template = readFileSync(promptPath, 'utf8')
+  return template.includes('{{MODELS}}') ? template.replace('{{MODELS}}', lines) : `${template}\n\n${lines}\n`
 }
 
 export function collectReplyText(ticketDir, outcome) {

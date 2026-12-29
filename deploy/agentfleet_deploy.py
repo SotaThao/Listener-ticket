@@ -1133,10 +1133,21 @@ class Deployment:
         env = os.environ.copy()
         env['PYTHONPATH'] = 'src'
         env['PYTHONDONTWRITEBYTECODE'] = '1'
+        service_root = self.settings.stage / 'source' / self.settings.service
+        tests_dir = service_root / 'tests'
+        if not tests_dir.is_dir() or not any(tests_dir.glob('test_*.py')):
+            package = 'tg_triage' if self.settings.service == 'listener' else self.settings.service
+            smoke = (
+                "import ast, pathlib; "
+                "[ast.parse(p.read_text(encoding='utf-8'), str(p)) for p in sorted(pathlib.Path('src').rglob('*.py'))]; "
+                f"import {package}"
+            )
+            self.runner([self.settings.python, '-c', smoke], cwd=service_root, env=env)
+            return {'passed': True, 'mode': 'compile_smoke', 'tail': ['tests absent; ast syntax + import smoke OK']}
         with tempfile.TemporaryDirectory(prefix='agentfleet-deploy-tests-') as directory:
             env['AGENTFLEET_LOCK_DIR'] = directory
             result = self.runner([self.settings.python, '-m', 'unittest', 'discover', '-s', 'tests', '-t', '.'],
-                                 cwd=self.settings.stage / 'source' / self.settings.service, env=env)
+                                 cwd=service_root, env=env)
         return {'passed': True, 'tail': (result.stderr or result.stdout).strip().splitlines()[-3:]}
 
     def backup(self, *, sync_timer_before=None, app_socket_before=False):

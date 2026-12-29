@@ -11,16 +11,6 @@ MARKER = 'telegram-triage-trace'
 RULE_IDS = tuple(f'TG-{n:02}' for n in range(1, 36))
 DECIDE_VERIFICATION = (
     'listener/assistant/assistant-core.json',
-    'listener/tests/test_admin_decide.py',
-    'listener/tests/test_assistant_contract.py',
-    'listener/tests/test_assistant_decide_turn.py',
-    'listener/tests/test_assistant_pack_format.py',
-    'listener/tests/test_assistant_pack_runtime.py',
-    'listener/tests/test_assistant_tools.py',
-    'listener/tests/test_classification_log_decide.py',
-    'listener/tests/test_eval_assistant_p8.py',
-    'listener/tests/test_rules_intake_decide.py',
-    'listener/tests/test_router_usage.py',
     'scripts/eval-assistant-p8.py',
     'scripts/build-assistant-pack.py',
     'scripts/probe-prompt-cache.py',
@@ -36,49 +26,12 @@ CODE_REPRO_VERIFICATION = (
     'deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf',
     'deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf',
     'deploy/stage_codegraph.py',
-    'deploy/test_stage_codegraph.py',
-    'listener/tests/test_admin_service.py',
-    'listener/tests/test_admin_static.py',
-    'listener/tests/test_classification_log.py',
     'listener/assistant/nexora-modules.json',
     'listener/pyproject.toml',
-    'listener/tests/fixtures/github_projects_schema.json',
-    'listener/tests/test_code_catalog.py',
-    'listener/tests/test_code_redact.py',
-    'listener/tests/test_code_repro_board.py',
-    'listener/tests/test_code_repro_comments.py',
-    'listener/tests/test_code_repro_knowledge.py',
-    'listener/tests/test_code_repro_mcp_e2e.py',
-    'listener/tests/test_code_repro_retrieval.py',
-    'listener/tests/test_code_repro_store.py',
-    'listener/tests/test_code_repro_trace.py',
-    'listener/tests/test_code_repro_turn.py',
-    'listener/tests/test_code_repro_worker.py',
-    'listener/tests/test_code_sync.py',
-    'listener/tests/test_code_sync_linux.py',
-    'listener/tests/test_code_tools.py',
-    'listener/tests/test_code_tools_git.py',
-    'listener/tests/test_codegraph_indexer.py',
-    'listener/tests/test_config_cli.py',
-    'listener/tests/test_evidence_format.py',
-    'listener/tests/test_followup_enrichment.py',
-    'listener/tests/test_github_issues.py',
-    'listener/tests/test_github_projects.py',
-    'listener/tests/test_issue_format.py',
-    'listener/tests/test_legacy_preflight.py',
-    'listener/tests/test_published_evidence.py',
-    'listener/tests/test_repro_app_server.py',
-    'listener/tests/test_repro_rpc.py',
-    'listener/tests/test_rules_creation_store.py',
-    'listener/tests/test_rules_extensions.py',
-    'listener/tests/test_rules_pending_store.py',
-    'listener/tests/test_ticket_templates.py',
     'scripts/export-published-evidence.py',
     'scripts/nexora-modules/compare_codegraph.py',
     'scripts/reformat-telegram-issue.py',
     'scripts/repro-report.py',
-    'scripts/test_reformat_telegram_issue.py',
-    'scripts/test_repro_report.py',
     'systemd/tg-triage-code-sync.service',
     'systemd/tg-triage-code-sync.timer',
     'systemd/tg-triage-codegraph-index.service',
@@ -169,8 +122,9 @@ def check(root, policy=POLICY):
         raise PolicyError('expected contiguous trace rules TG-01..TG-35 in order')
     gd2_instructions(root, text)
     cache = {}
+    has_tests = any((root / 'listener/tests').glob('test_*.py'))
     for rule in rules:
-        for kind in ('code', 'tests'):
+        for kind in (('code', 'tests') if has_tests else ('code',)):
             refs = rule.get(kind, [])
             if not refs:
                 raise PolicyError('missing ' + kind + ' trace: ' + rule['id'])

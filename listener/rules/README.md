@@ -66,7 +66,7 @@ Chưa soạn: `topics.md` (TG-05/06) · `priority.md`.
 
 Một bước lỗi ⇒ **dừng, không khởi động** (mã thoát 2), báo `<file>:<dòng>: <lý do>` — giống template TG-33. Không có bản dự phòng trong code, không đọc lại khi đang chạy (đổi rules = restart).
 
-Bản tham chiếu của các bước kiểm: [`listener/tests/test_rules_markdown.py`](../tests/test_rules_markdown.py) (chỉ đọc markdown, không import runtime). Code nạp rules sau này phải cho cùng kết quả với test này.
+Bản tham chiếu kiểm tra quy tắc markdown nằm trong bộ nạp runtime [`listener/src/tg_triage/decision_rules.py`](../src/tg_triage/decision_rules.py) (bộ test trước đây tại `listener/tests/test_rules_markdown.py` đã được dọn khỏi kho).
 
 ## 4. Kiểm tra lúc nạp
 
