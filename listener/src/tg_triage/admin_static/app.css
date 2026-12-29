@@ -5354,6 +5354,20 @@ body.is-login::before {
 .price-area :is(.action-btn, .field, a) { min-height: 44px; min-width: 0; }
 .price-area a { display: inline-flex; align-items: center; color: var(--link); }
 .price-area .action-btn { white-space: normal; max-width: 100%; }
+.price-agent-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0;
+  padding: 10px 14px; border-radius: var(--r-md); border: 1px solid var(--border); background: var(--glass-card); font-size: var(--t-sm); }
+.price-agent-line .price-agent-meta { color: var(--fg-muted); flex: 1 1 220px; min-width: 0; }
+.price-agent-line strong { color: var(--fg); font-weight: 600; }
+.price-agent-line a { font-weight: 600; text-decoration: none; white-space: nowrap; }
+.price-run-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0;
+  padding: 10px 14px; border-radius: var(--r-md); border: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 8%, transparent); font-size: var(--t-sm); }
+.price-run-banner[data-tone="ok"] { border-color: color-mix(in srgb, var(--ok, #16a34a) 45%, var(--border)); background: color-mix(in srgb, var(--ok, #16a34a) 9%, transparent); }
+.price-run-banner[data-tone="danger"] { border-color: color-mix(in srgb, var(--danger, #dc2626) 45%, var(--border)); background: color-mix(in srgb, var(--danger, #dc2626) 9%, transparent); }
+.price-run-banner[hidden] { display: none; }
+.price-dot-pulse { width: 8px; height: 8px; border-radius: 999px; background: var(--accent); flex: none; animation: pricePulse 1.2s infinite; }
+@keyframes pricePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
+.price-auto-tag { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; margin-inline-start: 6px;
+  font-size: var(--t-xs); font-weight: 600; background: color-mix(in srgb, var(--ok, #16a34a) 15%, transparent); color: var(--ok, #15803d); }
 .price-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .price-actions:empty { display: none; }
 .price-area .price-group { border-radius: var(--r-lg); border: 1px solid var(--border); background: var(--glass-card); padding: 0; }

@@ -5013,7 +5013,15 @@
   // Owner settings use the same request, controls, password and error handling as the model board.
   const priceDialog = $("price-dialog"), priceFields = $("price-fields");
   const priceNames = ["Đầu vào", "Đọc đệm", "Đầu ra"];
-  const priceOrigin = { builtin: "Có sẵn", manual: "Nhập tay", proposal: "Duyệt đề xuất" };
+  const priceOrigin = { builtin: "Có sẵn", manual: "Nhập tay", proposal: "Duyệt đề xuất", agent: "Agent tự cập nhật" };
+  const priceCheckErrors = {
+    quota: "Agent đang hết hạn mức. Bạn có thể đổi sang Agent khác hoặc nhập tay.",
+    login: "Agent chưa đăng nhập hoặc khóa API không hợp lệ. Kiểm tra lại ở Hãng AI & tài khoản.",
+    timeout: "Agent quá thời gian tra cứu. Hãy thử lại hoặc chọn model nhanh hơn.",
+    invalid_output: "Agent trả lời chưa đúng định dạng giá. Hãy thử lại hoặc nhập tay.",
+    secret_redacted: "Kết quả bị chặn để bảo vệ bí mật. Hãy thử lại.",
+    failed: "Agent chưa tra được giá. Bạn vẫn có thể nhập tay.",
+  };
   const priceTime = new Intl.DateTimeFormat("vi-VN", {
     timeZone: "Asia/Ho_Chi_Minh", day: "2-digit", month: "2-digit", year: "numeric",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23"
@@ -5026,7 +5034,7 @@
     row.append(...items);
     return row;
   };
-  let prices = null, priceRequest = 0, priceEdit = null, priceTimer;
+  let prices = null, priceRequest = 0, priceEdit = null, priceTimer, syncedPriceCheckId = "", lastAutoBanner = null;
   function priceAction(text, model, run, primary = false) {
     const button = actionButton(text, primary ? "secret-primary" : "", run);
     button.setAttribute("aria-label", text + " · " + model);
@@ -5169,7 +5177,9 @@
     rows.forEach((row, index) => {
       const model = row.model, line = element("div", "price-row");
       const title = element("div");
-      title.append(element("strong", "", model), priceNote(row.label));
+      const subtitle = priceNote(row.label);
+      if (row.current?.origin === "agent") subtitle.append(element("span", "price-auto-tag", "Agent tự cập nhật"));
+      title.append(element("strong", "", model), subtitle);
       line.append(title);
       priceNames.forEach((label, i) => {
         const cell = element("div", "price-num");
@@ -5279,10 +5289,64 @@
       prices = data;
       pricesAt = Date.now();
       markRead("prices");
-      $("prices-check").disabled = false;
+      const agentCheck = data.agent_check || null;
+      const agentRunning = agentCheck?.status === "running" && 0 <= data.now - (agentCheck.started_at || 0) && data.now - (agentCheck.started_at || 0) < 300;
+      $("prices-check").disabled = agentRunning;
       $("prices-new").disabled = $("plans-add").disabled = !data.writable;
+      const agentLine = $("prices-agent-line");
+      if (agentLine) {
+        const chosen = data.price_agent?.selected;
+        if (chosen?.primary) {
+          agentLine.hidden = false;
+          const meta = element("div", "price-agent-meta");
+          meta.append("Agent kiểm tra giá: ", element("strong", "", describeModel(chosen.primary)),
+            chosen.fallback ? " · Dự phòng: " + describeModel(chosen.fallback) : " · Không có dự phòng");
+          const link = element("a", "", "Đổi Agent");
+          link.href = "#secret-card-" + priceAgentName;
+          link.addEventListener("click", event => {
+            event.preventDefault();
+            const card = $("secret-card-" + priceAgentName);
+            if (card && !card.hidden) { card.scrollIntoView({ block: "center" }); card.focus({ preventScroll: true }); }
+            else { $("models-title").scrollIntoView({ block: "start" }); $("models-title").focus({ preventScroll: true }); }
+          });
+          agentLine.replaceChildren(meta, link);
+        } else {
+          agentLine.hidden = true;
+          agentLine.replaceChildren();
+        }
+      }
+      const banner = $("prices-run-banner");
+      if (banner) {
+        if (agentRunning) {
+          banner.hidden = false;
+          banner.dataset.tone = "";
+          const count = agentCheck.requested?.length || 0;
+          banner.replaceChildren(element("span", "price-dot-pulse"),
+            element("span", "", "Đang chạy Agent " + (agentCheck.agent?.label || "") + (count ? " kiểm tra " + count + " model…" : "…")));
+          clearTimeout(priceTimer);
+          priceTimer = setTimeout(() => { if (active && view === "secrets") void loadPrices(prices?.month); }, 4000);
+        } else if (agentCheck?.status === "failed") {
+          banner.hidden = false;
+          banner.dataset.tone = "danger";
+          banner.replaceChildren(element("span", "", priceCheckErrors[agentCheck.error] || priceCheckErrors.failed));
+        } else if (lastAutoBanner && lastAutoBanner.id === agentCheck?.id) {
+          banner.hidden = false;
+          banner.dataset.tone = lastAutoBanner.tone || "ok";
+          banner.replaceChildren(element("span", "", lastAutoBanner.text));
+        } else {
+          banner.hidden = true;
+          banner.replaceChildren();
+        }
+      }
+      if (agentCheck?.status === "done" && data.writable && agentCheck.id && syncedPriceCheckId !== agentCheck.id) {
+        syncedPriceCheckId = agentCheck.id;
+        void syncAgentPrices(agentCheck, data);
+      }
       const old = data.checked && data.now - data.checked > 2 * 86400;
-      setText($("prices-checked"), join(data.checked ? "Kiểm tra lần cuối " + priceStamp(data.checked) : "Chưa đọc được bảng giá công khai. Bạn vẫn có thể nhập tay.",
+      const checkedPrefix = data.checked
+        ? "Kiểm tra lần cuối " + priceStamp(data.checked) + (agentCheck?.agent?.label ? " · Agent: " + agentCheck.agent.label : "")
+        : "Chưa có lượt kiểm tra giá bằng Agent. Bấm “Kiểm tra giá ngay” hoặc nhập tay.";
+      setText($("prices-checked"), join(checkedPrefix,
         old ? "Dữ liệu đã hơn hai ngày." : "", data.failed.length ? "Chưa đọc được " + data.failed.join(", ") + "." : "", data.note));
       setStatus($("prices-status"), join(message, data.partial ? "Chưa đọc đủ nhật ký. Số lượt và tổng tiền là tạm tính." : ""));
       showMissing($("prices-missing"), withoutOffer(data.missing, data.proposals), "", data.writable);
@@ -5552,27 +5616,77 @@
     $("prices-title").focus();
     $("prices").scrollIntoView({ block: "start" });
   });
+  async function syncAgentPrices(agentCheck, snapshot) {
+    try {
+      const outcome = await pricePost("/sync-check", {}, snapshot.csrf_token);
+      if (!active) return;
+      const applied = outcome?.applied || [];
+      const proposals = snapshot.proposals?.length || 0;
+      const parts = [];
+      if (applied.length) parts.push("tự cập nhật " + applied.length + " model chưa có giá (" + applied.join(", ") + ")");
+      if (proposals) parts.push(proposals + " đề xuất thay đổi giá chờ bạn duyệt");
+      if (!applied.length && !proposals) {
+        const nf = agentCheck.not_found?.length || 0;
+        parts.push(nf ? "chưa tìm thấy giá công khai cho " + nf + " model (" + agentCheck.not_found.join(", ") + ")" : "mọi model đang dùng đã khớp giá hiện tại");
+      }
+      lastAutoBanner = { id: agentCheck.id, tone: "ok", text: "Hoàn tất: " + parts.join(" · ") + "." };
+      if (applied.length) {
+        await loadPrices(prices?.month);
+        if (view === "costs") refreshCosts();
+        else void refreshSecretHistory();
+      } else {
+        const banner = $("prices-run-banner");
+        if (banner) {
+          banner.hidden = false;
+          banner.dataset.tone = "ok";
+          banner.replaceChildren(element("span", "", lastAutoBanner.text));
+        }
+      }
+    } catch { /* retryable on reload */ }
+  }
+
   $("prices-check").addEventListener("click", async () => {
     const button = $("prices-check");
-    if (!prices || button.hasAttribute("aria-disabled")) return;
+    if (!prices || button.hasAttribute("aria-disabled") || button.disabled) return;
     const checked = prices.checked;
     button.setAttribute("aria-disabled", "true");
-    setStatus($("prices-status"), "Đang kiểm tra giá…");
+    setStatus($("prices-status"), "Đang gửi yêu cầu tới Agent kiểm tra giá…");
     try {
-      await pricePost("/check", {}, prices.csrf_token);
-      let left = 8;
+      const started = await pricePost("/check", {}, prices.csrf_token);
+      const jobId = started?.id || "";
+      const agentLabel = started?.agent?.primary ? describeModel(started.agent.primary) : "";
+      const count = started?.count ?? 0;
+      const banner = $("prices-run-banner");
+      if (banner) {
+        banner.hidden = false;
+        banner.dataset.tone = "";
+        banner.replaceChildren(element("span", "price-dot-pulse"),
+          element("span", "", "Đang chạy Agent " + (agentLabel ? agentLabel + " " : "") + (count ? "kiểm tra " + count + " model…" : "kiểm tra giá…")));
+      }
+      setStatus($("prices-status"), "");
+      let left = 60;
       const poll = async () => {
         if (!active || view !== "secrets") return button.removeAttribute("aria-disabled");
-        const data = await loadPrices(prices.month, "Đang kiểm tra giá…");
-        if (data?.checked && data.checked !== checked) setStatus($("prices-status"), "Đã kiểm tra giá.");
-        else if (--left) { priceTimer = setTimeout(poll, 8000); return; }
-        else setStatus($("prices-status"), "Chưa có kết quả mới. Bạn vẫn có thể nhập tay.");
+        const data = await loadPrices(prices.month);
+        const ac = data?.agent_check;
+        if (jobId && ac?.id === jobId && (ac.status === "done" || ac.status === "failed")) {
+          if (ac.status === "done") setStatus($("prices-status"), "Agent đã kiểm tra giá xong.");
+          button.removeAttribute("aria-disabled");
+          return;
+        }
+        if (!jobId && data?.checked && data.checked !== checked) {
+          setStatus($("prices-status"), "Đã kiểm tra giá.");
+          button.removeAttribute("aria-disabled");
+          return;
+        }
+        if (--left) { priceTimer = setTimeout(poll, 4000); return; }
+        setStatus($("prices-status"), "Agent chưa trả kết quả. Bạn có thể tải lại sau hoặc nhập tay.");
         button.removeAttribute("aria-disabled");
       };
       priceTimer = setTimeout(poll, 3000);
-    } catch {
+    } catch (error) {
       button.removeAttribute("aria-disabled");
-      setStatus($("prices-status"), "Chưa kiểm tra được. Bạn vẫn có thể nhập tay.");
+      setStatus($("prices-status"), error?.message || "Chưa kiểm tra được. Bạn vẫn có thể nhập tay.");
     }
   });
 
@@ -6507,12 +6621,26 @@
   // Each unit below still has its own file and its own endpoint on the server.
   const microbigName = "microbig-models";
   const modelPath = "/api/agent-reports/models";
+  const priceAgentName = "price-agent";
+  const priceAgentPath = "/api/prices/agent";
   const stages = ["analysis", "execution"];
   const spares = ["analysis_fallback", "execution_fallback"];
   const modelsDialog = $("models-confirm");
   const modelsPassword = $("models-password");
   const modelUnits = new Map();
   let modelState = null, modelTimer = null, modelRequest = 0, modelPosting = 0;
+  let priceAgentState = null, priceAgentTimer = null, priceAgentRequest = 0, priceAgentPosting = 0;
+  let priceAgentTrialUntil = 0, priceAgentTrialTimer;
+  const priceAgentTrialWait = () => Math.max(0, Math.ceil((priceAgentTrialUntil - Date.now()) / 1000));
+  function setPriceAgentTrialWait(seconds) {
+    clearTimeout(priceAgentTrialTimer);
+    priceAgentTrialUntil = Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : 0;
+    const tick = () => {
+      priceAgentUnit.paint();
+      if (priceAgentTrialWait()) priceAgentTrialTimer = setTimeout(tick, 1000);
+    };
+    tick();
+  }
   let modelRun = null, modelsPending = null, modelsNotice = null;
   let trialUntil = 0, trialTimer;
   const trialWait = () => Math.max(0, Math.ceil((trialUntil - Date.now()) / 1000));
@@ -6717,7 +6845,7 @@
     const { action, at, units } = modelRun ?? {};
     bar.hidden = !modelRun && !count && !modelsNotice;
     bar.dataset.tone = modelRun ? "" : modelsNotice?.tone ?? (problem ? "need" : "");
-    setText($("models-bar-text"), modelRun ? (action === "check" ? "Đang chạy thử " : action === "rollback" ? "Đang quay về · " : units[at].name === microbigName ? "Đang lưu " : "Đang chạy thử trước khi lưu ")
+    setText($("models-bar-text"), modelRun ? (action === "check" ? "Đang chạy thử " : action === "rollback" ? "Đang quay về · " : [microbigName, priceAgentName].includes(units[at].name) ? "Đang lưu " : "Đang chạy thử trước khi lưu ")
         + (units.length > 1 ? at + 1 + "/" + units.length + " · " : "") + units[at].title + "…"
       : modelsNotice?.text ?? join(count + " thay đổi chưa lưu trong " + changed.length + " nhóm", problem));
     $("models-discard").hidden = $("models-save").hidden = Boolean(modelRun) || !count;
@@ -6729,12 +6857,13 @@
     const values = unit.values();
     return JSON.stringify([values, unit.saved, unit.write(values), unit.ref, unit.previousRef,
       unit.previousTarget, unit.status?.default_effort, unit.status?.updated_at,
-      unit.name === microbigName && [modelState?.revision, modelState?.catalog, modelState?.shared]]);
+      unit.name === microbigName && [modelState?.revision, modelState?.catalog, modelState?.shared],
+      unit.name === priceAgentName && [priceAgentState?.revision, priceAgentState?.catalog]]);
   }
 
   function openModelsDialog(action, units) {
     if (!units.length || modelsBlocked() || modelsDialog.open) return;
-    const saving = action === "set", own = units.some(unit => unit.name === microbigName);
+    const saving = action === "set", own = units.some(unit => unit.name === microbigName || unit.name === priceAgentName);
     const trial = action === "check", passwordRequired = !trial || own;
     modelsPending = { action, units, passwordRequired, confirmed: new Map(units.map(unit => [unit, modelSnapshot(unit)])) };
     const title = units.length > 1 ? units.length + " nhóm model" : units[0].title;
@@ -6754,8 +6883,8 @@
       line.append(element("b", null, to));
       return row;
     }));
-    const before = units.some(unit => unit.name !== microbigName);
-    const after = own && stagesUnit.changes().length && stagesUnit.tried().length;
+    const before = units.some(unit => unit.name !== microbigName && unit.name !== priceAgentName);
+    const after = own && (stagesUnit.changes().length && stagesUnit.tried().length || priceAgentUnit.changes().length && priceAgentUnit.tried().length);
     setText($("models-confirm-note"), action === "rollback" ? "Quay về ngay, không chạy thử lại." + (units[0].restoreNote?.() ?? "")
       : trial ? "Chạy thử dùng dữ liệu mẫu và có thể tốn hạn mức. Cấu hình đang dùng giữ nguyên."
         + (passwordRequired ? "" : " Lần thử này không cần nhập lại mật khẩu.")
@@ -6966,6 +7095,136 @@
       + (pair[spares[index]] ? ", dự phòng " + describeModel(pair[spares[index]]) : "")).join(" · ");
   }
 
+  function describePriceAgent(pair) {
+    return "Chính " + describeModel(pair.primary) + (pair.fallback ? ", dự phòng " + describeModel(pair.fallback) : "");
+  }
+
+  function priceAgentCheckText(check) {
+    const states = { pending: "Đang chờ Agent rảnh để chạy thử", running: "Đang chạy thử", ok: "Chạy thử thành công",
+      failed: "Chạy thử chưa thành công. Vui lòng thử lại sau", expired: "Kết quả chạy thử đã hết hạn" };
+    const problems = { quota: "tài khoản đang hết hạn mức", login: "đăng nhập hoặc khóa không được nhận, hãy kết nối lại",
+      timeout: "chưa làm xong trong thời gian chạy thử", result: "trả lời được nhưng chưa chạy được lệnh",
+      picture: "chạy được lệnh nhưng chưa chụp được ảnh trang web" };
+    const problem = problems[check.problem];
+    const tone = { ok: "success", failed: "danger", expired: "warning" }[check.state] ?? "busy";
+    const tried = check.only ? check.only.map(key => priceAgentUnit.slots[key].label + " " + describeModel(check.selected[key])).join(", ") : describePriceAgent(check.selected);
+    const message = problem ? "Chạy thử chưa thành công: " + (check.model ? modelName(check.model) + " " : "") + problem + "."
+      : states[check.state] + (tried === describePriceAgent(priceAgentState.selected) ? "." : " · " + tried + ".");
+    return [tone, (priceAgentUnit.savedCheckAt === check.at ? "Đã lưu. " : "") + message];
+  }
+
+  async function postPriceAgent(action, password, selected, only) {
+    const seq = priceAgentPosting = ++priceAgentRequest;
+    clearTimeout(priceAgentTimer);
+    try {
+      const response = await request(priceAgentPath, { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": priceAgentState.csrf_token },
+        body: JSON.stringify({ action, selected, ...(only ? { only } : {}), revision: priceAgentState.revision, catalog: priceAgentState.catalog, confirm_password: password }) });
+      if (!response || seq !== priceAgentRequest) return { ok: false, code: "left" };
+      const reply = await response.json();
+      if (seq !== priceAgentRequest) return { ok: false, code: "left" };
+      if (response.ok && reply.accepted) return { ok: true };
+      if (reply.error === "check_cooldown") return { ok: false, code: reply.error, retryAfter: reply.retry_after,
+        message: "Hai lượt chạy thử phải cách nhau ít nhất 30 giây." };
+      if (reply.error === "check_running") return { ok: false, code: reply.error,
+        message: "Một lượt chạy thử khác chưa xong. Hãy đợi kết quả trước khi thử lại." };
+      const retry = Number.isFinite(reply.retry_after) ? " Thử lại sau " + time(Date.now() / 1000 + reply.retry_after) + "." : "";
+      return response.status === 409 ? { ok: false, code: "changed", message: "Cấu hình đã thay đổi. Hãy xem lại lựa chọn trước khi gửi." }
+        : { ok: false, code: reply.error ?? "", message: reply.error === "locked" ? codexModelErrors.locked + retry
+          : response.status === 401 ? secretErrors.reauth_failed
+          : response.status === 429 ? "Quá nhiều yêu cầu. Thử lại sau ít phút." : "Máy chủ chưa nhận lựa chọn này. Hãy tải lại rồi thử lại." };
+    } catch {
+      return { ok: false, code: "unknown", message: "Chưa xác nhận được kết quả. Hãy xem lại lựa chọn đang dùng trước khi thử tiếp." };
+    } finally {
+      if (seq === priceAgentPosting) priceAgentPosting = 0;
+    }
+  }
+
+  async function sendPriceAgent(unit, action, password, previousRef) {
+    const run = modelRun;
+    if (action === "rollback" && previousRef !== priceAgentState?.revision) {
+      const message = "Cấu hình đã thay đổi. Hãy xem lại lần lưu trước rồi xác nhận lại.";
+      unit.show("danger", message);
+      return { ok: false, code: "changed", message };
+    }
+    const selected = action === "rollback" ? priceAgentState.previous : unit.write(unit.values());
+    const tried = unit.changes().length ? unit.tried() : null;
+    unit.show("busy", action === "check" ? "Đang gửi yêu cầu chạy thử…" : "Đang lưu…");
+    const outcome = await postPriceAgent({ set: "save", rollback: "restore", check: "check" }[action], password, selected, action === "check" && tried?.length ? tried : null);
+    if (outcome.code === "left") return outcome;
+    if (!outcome.ok) {
+      await loadPriceAgent();
+      if (run !== modelRun) return { ok: false, code: "left" };
+      if (outcome.retryAfter) setPriceAgentTrialWait(outcome.retryAfter);
+      unit.show("danger", outcome.message);
+      return outcome;
+    }
+    closeModelsDialog();
+    unit.savedCheckAt = null;
+    unit.show("busy", action === "check" ? "Đã gửi yêu cầu chạy thử." : action === "rollback" ? "Đã khôi phục." : "Đã lưu.");
+    await loadPriceAgent();
+    if (run !== modelRun) return { ok: false, code: "left" };
+    if (prices) void loadPrices(prices.month);
+    if (action === "check") return outcome;
+    if (action === "rollback" || !tried?.length) {
+      unit.show("success", action === "rollback" ? "Đã khôi phục, không chạy thử lại." : "Đã lưu.");
+      return outcome;
+    }
+    unit.show("busy", "Đã lưu. Đang gửi yêu cầu chạy thử…");
+    const trial = await postPriceAgent("check", password, selected, tried);
+    if (trial.code === "left") return trial;
+    await loadPriceAgent();
+    if (run !== modelRun) return { ok: false, code: "left" };
+    if (trial.retryAfter) setPriceAgentTrialWait(trial.retryAfter);
+    if (!trial.ok || !unit.ready || !priceAgentState?.check) {
+      outcome.warning = trial.ok ? "Chưa đọc được kết quả chạy thử." : "Chưa chạy thử được. " + trial.message;
+      unit.show("warning", "Đã lưu. " + outcome.warning);
+    } else {
+      unit.savedCheckAt = priceAgentState.check.at;
+      unit.show(...priceAgentCheckText(priceAgentState.check));
+      if (priceAgentState.check.state !== "ok") outcome.warning = "Xem kết quả chạy thử trong nhóm.";
+    }
+    return outcome;
+  }
+
+  async function loadPriceAgent() {
+    if (priceAgentPosting === priceAgentRequest && priceAgentPosting) return;
+    const seq = ++priceAgentRequest;
+    clearTimeout(priceAgentTimer);
+    const fresh = () => seq === priceAgentRequest && active && view === "secrets";
+    const unit = modelUnits.get(priceAgentName);
+    let wait = 30000;
+    try {
+      const response = await request(priceAgentPath, { signal: AbortSignal.timeout(8000) });
+      if (!response || !fresh()) return;
+      if (response.status === 403 || response.status === 404) {
+        priceAgentState = null;
+        unit.ready = false;
+        unit.block.hidden = true;
+        paintModels();
+        return;
+      }
+      const data = await response.json();
+      if (!fresh() || !response.ok || !data?.configured) {
+        priceAgentState = null;
+        unit.ready = false;
+        unit.block.hidden = !unit.changes().length;
+        paintModels();
+        return;
+      }
+      const changedCheck = priceAgentState?.check?.at !== data.check?.at || priceAgentState?.check?.state !== data.check?.state;
+      priceAgentState = data;
+      unit.update(data);
+      setPriceAgentTrialWait(data.check?.retry_after);
+      if (data.check && (changedCheck || unit.running)) unit.show(...priceAgentCheckText(data.check));
+      else if (changedCheck && !unit.running) unit.show("", "");
+      if (["pending", "running"].includes(data.check?.state)) wait = 3000;
+    } catch {
+      return;
+    }
+    if (fresh()) priceAgentTimer = setTimeout(loadPriceAgent, wait);
+  }
+
   /** The models of the connected providers are also offered by the units of the bot. */
   function refillVendors() {
     for (const unit of modelUnits.values()) if (unit.name !== microbigName) unit.refill();
@@ -7022,9 +7281,12 @@
   /** The unsaved choices stay while the Owner looks at another page. The password never does. */
   function leaveModels() {
     modelRequest++;
+    priceAgentRequest++;
     clearTimeout(trialTimer);
-    trialUntil = 0;
+    clearTimeout(priceAgentTrialTimer);
+    trialUntil = priceAgentTrialUntil = 0;
     clearTimeout(modelTimer);
+    clearTimeout(priceAgentTimer);
     if (modelRun) modelRun.password = "";
     modelRun = modelsNotice = null;
     closeModelsDialog();
@@ -7036,7 +7298,7 @@
 
   function forgetModels() {
     leaveModels();
-    modelState = null;
+    modelState = priceAgentState = null;
     setStatus($("models-unavailable"), "");
     for (const unit of modelUnits.values()) {
       Object.assign(unit, { saved: null, ready: false, running: false, ref: null, previousRef: null, status: null });
@@ -7258,6 +7520,44 @@
   stagesUnit.adopt.addEventListener("click", () => openModelsDialog("set", [stagesUnit]));
   stagesUnit.foot.append(stagesUnit.adopt);
 
+  const priceAgentUnit = createModelUnit({
+    name: priceAgentName, prefix: "pa", title: "Kiểm tra giá model", scope: "Chi phí · Agent", send: sendPriceAgent,
+    about: "Chỉ chạy khi bạn bấm “Kiểm tra giá ngay” (không chạy tự động mỗi ngày). Agent tra giá công khai cho các model đang dùng và chưa có giá; tự cập nhật model chưa có giá, model đã có giá nếu lệch sẽ tạo đề xuất chờ bạn duyệt.",
+    link: ["Mở bảng Giá model", "#prices"],
+    slots: {
+      primary: { id: "pa-primary", label: "Model chính" },
+      fallback: { id: "pa-fallback", label: "Dự phòng", empty: "Không có dự phòng" }
+    },
+    entries: () => Object.entries((priceAgentState?.options ?? modelState?.options) ?? {}).map(([id, efforts]) => modelEntry(id, efforts)),
+    conflict() {
+      const { primary, fallback } = this.values();
+      return fallback.key && modelEntry(primary.key).vendor === modelEntry(fallback.key).vendor
+        ? "Kiểm tra giá model: dự phòng cần model của hãng khác, vì model cùng hãng chung hạn mức." : "";
+    },
+    idle: () => priceAgentTrialWait() > 0 || ["pending", "running"].includes(priceAgentState?.check?.state),
+    read(data) {
+      if (!data) return null;
+      const value = pair => ({
+        primary: { key: pair.primary?.model ?? "", effort: pair.primary?.effort ?? null },
+        fallback: { key: pair.fallback?.model ?? "", effort: pair.fallback?.effort ?? null }
+      });
+      const usable = data.previous && Object.values(data.previous).every(choice => !choice || data.options[choice.model]?.includes(choice.effort));
+      return { ready: Boolean(data.catalog), saved: value(data.selected), previousRef: usable ? data.revision : null,
+        previousLabel: usable && describePriceAgent(data.previous),
+        warning: !data.catalog ? "Chưa có danh sách model. Hệ thống sẽ tự đọc lại." : "" };
+    },
+    painted(blocked) {
+      const wait = priceAgentTrialWait(), button = $("pa-check");
+      const label = wait ? "Chạy thử sau " + wait + " giây" : "Chạy thử";
+      setText(button, label);
+      button.setAttribute("aria-label", label + " · " + this.title);
+    },
+    write: values => ({
+      primary: { model: values.primary.key, effort: values.primary.effort },
+      fallback: values.fallback.key ? { model: values.fallback.key, effort: values.fallback.effort } : null
+    })
+  });
+
   $("models-save").addEventListener("click", () => openModelsDialog("set", [...modelUnits.values()].filter(unit => unit.changes().length)));
   $("models-discard").addEventListener("click", () => {
     for (const unit of modelUnits.values()) if (unit.changes().length) unit.reset();
@@ -7387,7 +7687,7 @@
       placeVendorTools(job.vendor);
       vendorMessage(job.phase === "cancelled" ? "Đã hủy. Chưa có gì thay đổi."
         : (job.phase === "done" && job.account ? "Tài khoản " + job.account + ". " : "") + job.message, { done: "ok", failed: "danger" }[job.phase]);
-      if (job.phase === "done" && !first) loadMicrobigModels();
+      if (job.phase === "done" && !first) { loadMicrobigModels(); void loadPriceAgent(); }
       return;
     }
     closeVendor();
@@ -13198,6 +13498,7 @@
       stopBatchUpdates();
       stopRunUpdates();
       const models = loadMicrobigModels();
+      void loadPriceAgent();
       loadVendors();
       if (resourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
         void loadProjects(false);
@@ -13786,6 +14087,7 @@
     if (models) {
       void loadPrices();
       void loadMicrobigModels();
+      void loadPriceAgent();
       void loadVendors();
     }
     if (resourceTab === "history" || resourceTab === "all") void refreshSecretHistory();

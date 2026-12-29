@@ -20,8 +20,8 @@ class ValidationError(ValueError):
 
 
 ACTIONS = {
-    "price": "Lưu giá model", "ignore": "Bỏ qua đề xuất", "withdraw": "Thu hồi giá",
-    "plan": "Lưu gói tháng", "remove_plan": "Gỡ gói tháng",
+    "price": "Lưu giá model", "agent_price": "Agent tự cập nhật giá", "ignore": "Bỏ qua đề xuất",
+    "withdraw": "Thu hồi giá", "plan": "Lưu gói tháng", "remove_plan": "Gỡ gói tháng",
 }
 
 
@@ -138,6 +138,27 @@ class Settings:
             elif kind == "ignore":
                 require(change.keys() == {"action", "model", "proposal"})
                 self._remember(model, change["proposal"])
+            elif kind == "agent_price":
+                require(change.keys() == {"action", "model", "platform", "prices", "source", "agent", "check_id"})
+                platform, values = change["platform"], change["prices"]
+                require(isinstance(platform, str) and _NAME.fullmatch(platform) and platform != "ollama",
+                        "Nền tảng cần 1–31 ký tự thường, số, dấu gạch ngang hoặc gạch dưới.")
+                base = rates._BY_CANONICAL.get(model)
+                active = [row for row in rows if not row.get("withdrawn")]
+                require(not base and not active, "Chỉ tự cập nhật cho model chưa có giá.")
+                require(type(values) is list and len(values) == 3, "Nhập đủ ba mức giá.")
+                prices = list(map(amount, values))
+                require(prices[1] <= prices[0], "Giá bất thường cần bạn duyệt tay.")
+                source = source_link(change["source"])
+                require(bool(source), "Thiếu liên kết nguồn hợp lệ.")
+                agent_label = change["agent"]
+                require(isinstance(agent_label, str) and 0 < len(agent_label.strip()) <= 160 and agent_label.isprintable())
+                check_id = change["check_id"]
+                require(isinstance(check_id, str) and bool(re.fullmatch(r"[a-f0-9]{8,64}", check_id)))
+                self.history.setdefault(model, []).append(dict(
+                    details, actor="Agent · " + agent_label.strip(), model=model, platform=platform,
+                    label=feed.PLATFORMS.get(platform, platform), prices=prices, start=now, fill=True,
+                    source=source, origin="agent", check_id=check_id))
             else:
                 require(kind == "price" and change.keys() == {
                     "action", "model", "platform", "prices", "start", "fill", "source", "proposal", "confirmed"})
@@ -177,7 +198,7 @@ class Settings:
         return flags
 
     def _remember(self, model, signature):
-        require(type(signature) is dict and signature and signature.keys() <= feed.SOURCES.keys())
+        require(type(signature) is dict and signature and signature.keys() <= set(feed.SOURCES) | {"agent"})
         require(all(isinstance(value, str) and _FINGERPRINT.fullmatch(value) for value in signature.values()))
         self.ignored[model] = signature
 
@@ -188,7 +209,7 @@ def proposal(settings, catalog, model, data, now, *, search=False):
         return None
     old = card_prices(card)
     choices, signature = [], {}
-    for source, rows in data["sources"].items():
+    for source, rows in (data.get("sources") or {}).items():
         if not rows or model not in rows:
             continue
         platform, *prices = rows[model]
@@ -197,6 +218,15 @@ def proposal(settings, catalog, model, data, now, *, search=False):
         signature[source] = digest(rows[model])
         off = bool(card and card.off_peak_multiplier != 1 and prices == [p * card.off_peak_multiplier for p in old])
         choices.append(dict(source=source, url=feed.SOURCES[source], platform=platform, prices=prices, off_peak=off))
+    agent_results = data.get("results") if data.get("version") == 2 and data.get("status") == "done" else None
+    if agent_results and model in agent_results:
+        entry = agent_results[model]
+        platform, prices, url = entry["platform"], entry["prices"], entry["source"]
+        if not card or platform == card.platform:
+            agent_label = "Agent · " + (data.get("agent") or {}).get("label", "AI")
+            signature["agent"] = digest([platform, prices, url])
+            off = bool(card and card.off_peak_multiplier != 1 and prices == [p * card.off_peak_multiplier for p in old])
+            choices.append(dict(source=agent_label, url=url, platform=platform, prices=prices, off_peak=off))
     if not choices:
         return None
     # Two different DeepSeek lists may express the same rate, one at half price.
@@ -293,8 +323,17 @@ def summarize(settings, turns, chosen, selected, now, data):
                           label=card.platform_label if card else history[0]["label"], prices=card_prices(card),
                           current=current, history=history, peak=bool(card and card.off_peak_multiplier != 1),
                           reasoning=bool(card and card.reasoning_added_to_output)))
+    agent_check = None
+    if data.get("version") == 2:
+        agent_check = {
+            "id": data["id"], "status": data["status"], "started_at": data["started_at"],
+            "checked": data["checked"], "agent": data["agent"], "requested": data["requested"],
+            "found": sorted(data.get("results") or ()), "not_found": data.get("not_found") or [],
+            "error": data.get("error"),
+        }
     return dict(revision=settings.revision, note=settings.note, table=table, missing=missing,
                 proposals=[p for name in sorted(used) if (p := proposal(settings, catalog, name, data, now))],
-                checked=data["checked"], failed=[name for name, rows in data["sources"].items() if rows is None],
+                checked=data.get("checked"), failed=[name for name, rows in (data.get("sources") or {}).items() if rows is None],
+                agent_check=agent_check,
                 month=selected, current_month=local_month(now), plans=list(settings.plans.values()),
                 totals=list(plans.values()), connections=sorted(connections))

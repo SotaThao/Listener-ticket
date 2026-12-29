@@ -27,6 +27,9 @@ HOME = Path("/var/lib/tg-triage-codex")
 VENDORS = Path("/data/agent-vendors")
 SETTINGS = "microbig-models.json"
 RESULT = "model-check.json"
+PRICE_SETTINGS = "price-agent.json"
+PRICE_RESULT = "price-agent-check.json"
+PRICE_SLOTS = ("primary", "fallback")
 SWITCHES = "stage-switches.json"
 # The stages that can be switched off, for every project that has a program for them. "legacy" is the first project.
 SWITCHED = {NEXORA: ("gd2",), MICROBIG: ("gd2", "gd3")}
@@ -443,6 +446,141 @@ def check_by_job(root, start, poll, stop):
         choices = validate(job["selected"], options)
         start(dict(id=job["id"], state="running"), receipt,
               [dict(v) for v in dict.fromkeys(tuple(v.items()) for slot, v in choices.items() if v and slot in job.get("only", SLOTS))])
+
+
+def price_agent_defaults(root=None):
+    if root is not None:
+        try:
+            base = settings(root)["selected"]
+            if base.get("analysis"):
+                return {"primary": dict(base["analysis"]), "fallback": dict(base["analysis_fallback"]) if base.get("analysis_fallback") else None}
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            pass
+    return {"primary": dict(model=DEFAULT[0], effort="medium"), "fallback": None}
+
+
+def validate_price_agent(pair, options=None):
+    if type(pair) is not dict or pair.keys() != set(PRICE_SLOTS):
+        raise ValueError("invalid price agent slots")
+    for key, item in pair.items():
+        if item is None and key == "fallback":
+            continue
+        if (type(item) is not dict or item.keys() != {"model", "effort"}
+                or not _valid(item["model"])
+                or item["effort"] not in EFFORT_VALUES
+                or options is not None and item["effort"] not in options.get(item["model"], ())):
+            raise ValueError("invalid price agent selection")
+    if pair.get("fallback") and _vendor(pair["fallback"]["model"]) == _vendor(pair["primary"]["model"]):
+        raise ValueError("fallback of the same provider")
+    return pair
+
+
+def price_agent_settings(root):
+    try:
+        data = _read(root / "decisions" / PRICE_SETTINGS)
+    except FileNotFoundError:
+        return dict(selected=price_agent_defaults(root), previous=None, check=None, saved=False)
+    validate_price_agent(data["selected"])
+    if data["previous"] is not None:
+        validate_price_agent(data["previous"])
+    return dict(data, saved=True)
+
+
+def _price_check_status(root, job, version, now):
+    if not job:
+        return None
+    selected = validate_price_agent(job["selected"])
+    state = "pending"
+    try:
+        result = _read(root / PRICE_RESULT)
+    except FileNotFoundError:
+        result = {}
+    if job["catalog"] != version:
+        state = "expired"
+    elif result.get("id") == job["id"] and result.get("state") in ("running", "ok", "failed"):
+        state = result["state"]
+    if state in ("running", "pending") and not 0 <= now - job["at"] < CHECK_TTL:
+        state = "expired"
+    status = dict(state=state, selected=selected, at=job["at"], **({"only": job["only"]} if "only" in job else {}))
+    retry_after = job["at"] + CHECK_INTERVAL - int(now)
+    if state not in ("pending", "running") and retry_after > 0:
+        status["retry_after"] = retry_after
+    if state == "failed" and result.get("problem") in PROBLEMS:
+        status.update(problem=result["problem"], model=next((v["model"] for v in selected.values() if v and v["model"] == result.get("model")), None))
+    return status
+
+
+def price_agent_view(root):
+    data = price_agent_settings(root)
+    options, version = catalog()
+    meta = catalog_meta(options) if options else {}
+    body = {k: v for k, v in data.items() if k != "saved"}
+    return dict(options=options, catalog=version, selected=data["selected"], previous=data["previous"],
+                saved=bool(data.get("saved")), revision=_digest(body),
+                check=_price_check_status(root, data["check"], version, time.time()),
+                **({"meta": meta} if meta else {}))
+
+
+def price_agent_change(root, args, actor):
+    action = args.get("action")
+    only = args.get("only")
+    if (action not in ("check", "save", "restore")
+            or args.keys() - ({"only"} if action == "check" else set()) != {"revision", "action", "catalog", "selected"}):
+        raise ValueError("invalid action")
+    with _WRITE_LOCK:
+        raw = price_agent_settings(root)
+        saved_flag = bool(raw.pop("saved", False))
+        options, version = catalog()
+        if not options or version != args["catalog"] or args["revision"] != _digest(raw):
+            raise Conflict()
+        selected = validate_price_agent(args["selected"], options)
+        if "only" in args and (type(only) is not list or not only or len(set(map(str, only))) != len(only)
+                               or any(type(slot) is not str or not selected.get(slot) for slot in only)):
+            raise ValueError("invalid slots")
+        now = int(time.time())
+        if action == "check":
+            prior = _price_check_status(root, raw["check"], version, now)
+            if prior and prior["state"] in ("pending", "running"):
+                raise CheckRunning()
+            if prior and "retry_after" in prior:
+                raise CheckCooldown(prior["retry_after"])
+            raw["check"] = dict(selected=selected, at=now, catalog=version, id=secrets.token_hex(16),
+                                **({"only": only} if only else {}))
+        else:
+            if saved_flag and selected == raw["selected"]:
+                raise Conflict()
+            if action == "restore" and selected != raw["previous"]:
+                raise Conflict()
+            raw.update(previous=raw["selected"] if saved_flag else None, selected=selected, check=None)
+        raw.update(actor=actor, action=action, at=now, operation=secrets.token_hex(16))
+        _publish(root / "decisions" / PRICE_SETTINGS, raw)
+
+
+def price_agent_check_by_job(root, start, poll, stop):
+    job = price_agent_settings(root)["check"]
+    if not job:
+        return
+    options, version = catalog()
+    state, receipt = _price_check_status(root, job, version, time.time())["state"], root / PRICE_RESULT
+    try:
+        record = _read(receipt)
+    except FileNotFoundError:
+        record = {}
+    if record.get("state") == "running" and "job" in record:
+        if record["id"] == job["id"] and state == "running":
+            result = poll(record)
+            if result is None:
+                return
+        else:
+            stop(record)
+            result = dict(state="failed")
+        done = result["state"] == "done"
+        known = {} if done or result.get("code") not in PROBLEMS else dict(problem=result["code"], model=result.get("model"))
+        _publish(receipt, dict(id=record["id"], state="ok" if done else "failed", **known))
+    if state == "pending":
+        choices = validate_price_agent(job["selected"], options)
+        start(dict(id=job["id"], state="running"), receipt,
+              [dict(v) for v in dict.fromkeys(tuple(v.items()) for slot, v in choices.items() if v and slot in job.get("only", PRICE_SLOTS))])
 
 
 def _switched_off(root):

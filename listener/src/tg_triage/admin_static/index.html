@@ -809,8 +809,10 @@
               <button id="prices-new" disabled type="button" class="action-btn secret-primary">Thêm model</button>
             </div>
           </div>
-          <p class="batch-note">USD cho 1 triệu token · Giờ Việt Nam. Giá được tra tự động mỗi ngày từ LiteLLM và models.dev, chỉ áp dụng khi bạn duyệt.</p>
+          <p class="batch-note">USD cho 1 triệu token · Giờ Việt Nam. Chỉ chạy khi bạn bấm “Kiểm tra giá ngay” cho các model đang dùng và chưa có giá. Model chưa có giá được tự cập nhật kèm nguồn; model đã có giá nếu lệch sẽ tạo đề xuất chờ bạn duyệt.</p>
+          <div id="prices-agent-line" class="price-agent-line" hidden></div>
           <p id="prices-checked" class="batch-note"></p>
+          <div id="prices-run-banner" class="price-run-banner" role="status" hidden></div>
           <p id="prices-status" class="batch-note" role="status" tabindex="-1"></p>
           <div id="prices-proposals"></div>
           <div id="prices-missing"></div>

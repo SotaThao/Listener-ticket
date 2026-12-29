@@ -49,7 +49,7 @@ class Matrix(unittest.TestCase):
             "login logout invitation password people me stream projects overview costs quota messages secrets secrets/ "
             "delivery delivery/ delivery/history delivery/commands agent-reports agent-reports/ agent-reports/order "
             "agent-reports/create agent-reports/models agent-reports/stages agent-reports/vendors "
-            "prices prices/preview prices/check gd2/progress gd2/progress/ gd2/progress?board=1").split()}
+            "prices prices/preview prices/check prices/sync-check prices/agent gd2/progress gd2/progress/ gd2/progress?board=1").split()}
         known.update({r"/api/agent-reports/([1-9][0-9]{0,9})/decision",
                       r"/api/agent-reports/([1-9][0-9]{0,9})/confirm-analysis",
                       r"/api/delivery/tickets/([1-9][0-9]{0,9})",
@@ -90,14 +90,14 @@ class Matrix(unittest.TestCase):
                 "read": ["agent-reports", "agent-reports/7", "delivery", "delivery/history", "delivery/tickets/7",
                          "gd2/progress", "gd2/progress/7"] + ["agent-reports/7/" + name for name in
                          ("preview.png", "before.png", "after.png", "live.png", "changes.patch", "progress")],
-                "owner": settings + ["messages", "runs/7", "rounds/7", "batches/k", "costs", "prices", "stream",
+                "owner": settings + ["messages", "runs/7", "rounds/7", "batches/k", "costs", "prices", "prices/agent", "stream",
                                      "secrets", "secrets/history", "secrets/jobs/id", "secrets/codex-auth/device/id"],
             },
             "POST": {
                 "self": ["password"],
                 "public": ["login", "logout", "invitation"],
                 "review": ["agent-reports/7/decision", "delivery/commands"],
-                "owner": settings + ["prices", "prices/preview", "prices/check", "quota", "agent-reports/order",
+                "owner": settings + ["prices", "prices/preview", "prices/check", "prices/sync-check", "prices/agent", "quota", "agent-reports/order",
                                      "agent-reports/create", "agent-reports/7/confirm-analysis",
                                      "secrets/codex-auth/profile",
                                      "secrets/codex-auth/cancel", "secrets/projects/main-save"]

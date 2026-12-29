@@ -39,22 +39,23 @@ their cases there and runs in the full checkout.
 
 Áp dụng cho bản Listener có `tg_triage.model_prices`. Chỉ thực hiện sau khi Owner duyệt cửa sổ triển khai. Ghi lại release, trạng thái các unit và bản sao các file sắp thay. Để các job ghi cài đặt và Agent đang chạy kết thúc trước khi đổi bản.
 
-1. Triển khai wheel Listener đã duyệt theo quy trình bên dưới. Dùng cùng bản cho bot, `tg-triage-secretd` và Admin. Cập nhật các bản mã đang dùng của `listener/gd2-native` theo runbook của từng worker, gồm `add-vendor.sh`, `vendor-agent.mjs`, `vendor-chat.mjs`, `gd2-runner.mjs`, `microbig-gd3.mjs` và `nexora-agent.mjs`. Khởi động lại các tiến trình giữ mã cũ theo trạng thái trước khi chuyển. Bot tự bổ sung cột `auth_kind` khi mở CSDL. Chỉ các lượt mới ghi thêm cách đăng nhập.
-2. Từ gốc cây nguồn đã duyệt, chạy bằng Bash với quyền quản trị. Dùng lại thư mục runtime của quota. Không sửa `IPAddressDeny` của Admin, không truyền key hay file môi trường của bot cho dịch vụ mới.
+1. Triển khai wheel Listener đã duyệt theo quy trình bên dưới. Dùng cùng bản cho bot, `tg-triage-secretd` và Admin. Cập nhật các bản mã đang dùng của `listener/gd2-native` theo runbook của từng worker, gồm `add-vendor.sh`, `vendor-agent.mjs`, `vendor-chat.mjs`, `gd2-runner.mjs`, `microbig-gd3.mjs`, `nexora-agent.mjs`, `stage-settings.mjs` và `price-check.mjs`. Khởi động lại các tiến trình giữ mã cũ theo trạng thái trước khi chuyển. Bot tự bổ sung cột `auth_kind` khi mở CSDL. Chỉ các lượt mới ghi thêm cách đăng nhập.
+2. Từ gốc cây nguồn đã duyệt, chạy bằng Bash với quyền quản trị. Dùng lại thư mục runtime của quota. Không sửa `IPAddressDeny` của Admin, không truyền key hay file môi trường của bot cho dịch vụ mới. Tắt `tg-model-prices.timer` vì kiểm tra giá chỉ chạy bằng Agent khi Owner bấm **Kiểm tra giá ngay**.
 
 ~~~sh
 install -d -m 0755 /etc/systemd/system/tg-triage-admin.service.d
 install -m 0644 systemd/tg-triage-admin.service.d/quota.conf /etc/systemd/system/tg-triage-admin.service.d/
-install -m 0644 systemd/tg-model-prices.{service,timer,path} /etc/systemd/system/
-systemd-analyze verify /etc/systemd/system/tg-model-prices.{service,timer,path}
+install -m 0644 systemd/tg-model-prices.{service,path} /etc/systemd/system/
+systemd-analyze verify /etc/systemd/system/tg-model-prices.{service,path}
 systemctl daemon-reload
+systemctl disable --now tg-model-prices.timer 2>/dev/null || true
+chown -R tglistener:tglistener /run/tg-model-prices 2>/dev/null || true
 systemctl try-restart tg-triage-secretd.service
 systemctl try-restart tg-triage-admin.service
-systemctl enable --now tg-model-prices.timer tg-model-prices.path
-systemctl start tg-model-prices.service
+systemctl enable --now tg-model-prices.path
 ~~~
 
-3. Kiểm tra sau cài. Timer chạy mỗi ngày và sau khi khởi động máy. Nút **Kiểm tra giá ngay** ghi `/run/tg-triage-admin/prices-asked` tối đa một lần mỗi phút. Unit path gọi cùng dịch vụ. Tiến trình dùng tài khoản `tg-triage-probe` không có quyền gì khác, chỉ đọc danh mục công khai đầy đủ của LiteLLM và models.dev, tối đa 16 MiB mỗi nguồn. File kết quả tối đa 1 MiB, thay nguyên file. Lệnh sau chỉ in mốc kiểm tra và số model theo nguồn. `None` là nguồn chưa đọc được.
+3. Kiểm tra sau cài. Dịch vụ chỉ chạy theo yêu cầu qua `tg-model-prices.path` khi Chủ bấm **Kiểm tra giá ngay** (ghi yêu cầu JSON vào `/run/tg-triage-admin/prices-asked`). `tg-model-prices.service` chạy Node.js (`price-check.mjs`) dưới `tglistener` và gọi Agent đã chọn ở hàng **Kiểm tra giá model** trong `microbig-sandbox.sh`, không dùng Python và không thấy `secretd` hay phiên Telegram. Kết quả hợp lệ được ghi nguyên tử ra `/run/tg-model-prices/prices.json`: model chưa có giá được tự động cập nhật kèm nguồn và tính bù, còn model đã có giá nếu lệch sẽ hiện đề xuất chờ Chủ duyệt.
 
 ~~~sh
 systemctl is-active tg-model-prices.timer tg-model-prices.path

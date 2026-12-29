@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.115 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.116 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -5168,13 +5168,13 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "a40de8385882463cb4231ade8a12198317edf62c3caf141ba51aa9ac918a6d91",
-    "listener/src/tg_triage/admin.py": "895ff6abb5af05680f1fee198f81a142b86d19c3d8b387b4791596f2216f6316",
+    "listener/src/tg_triage/admin.py": "36acfc13c19134343f6a5be1ebfec2caec622e90bce69437661c2d57c9e5b82d",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_people.py": "b87e1ae096c9b659607f9afc3f84e3a651462afd07771e8213ddddf6e667a03c",
+    "listener/src/tg_triage/admin_people.py": "9224af76756418b9f4a7bcf5e2fc43b30fa984a9bdf92b6933ced93e2739d07e",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
-    "listener/src/tg_triage/admin_static/app.css": "46a86e94aff9b1330f59cece95fc1a267caa9059ee2274752a5a5b3538178baa",
-    "listener/src/tg_triage/admin_static/app.js": "d11e4b2ce3ad37c06e1ec5e05ef2efca5d1e9e2b68cbbd6bd006b2287f1355cb",
-    "listener/src/tg_triage/admin_static/index.html": "5ac97d13b3c999b0664f06ab4e11bc40716c720c1932479a1daccbfd7df065f2",
+    "listener/src/tg_triage/admin_static/app.css": "682f78fb0413e2a6031fd9b37af27f8ba72c86af55e273deda6b76812360ed26",
+    "listener/src/tg_triage/admin_static/app.js": "2716381fed65b8afb10fd03ca0d4fb8d8fc91afedf926ce3600058dcf8a1e86c",
+    "listener/src/tg_triage/admin_static/index.html": "4e756f527d608e278b6110dfba73e5e524d6b9b053a288d70307902fef1403b6",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5277,8 +5277,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/manual_commands.py": "d808362bd8651f2a14a32a5448b338ec9fd8d8b81fda5adb7df261988933d883",
     "listener/src/tg_triage/manual_handoff.py": "43913a7f362cff069ee61b0af1647c07371fdc8db5a43055140f0202e7cac4bb",
     "listener/src/tg_triage/manual_tickets.py": "fe9345bdeac13ff605ba7f5bd03039908c56655ba50534a2986f6ac212aa21d5",
-    "listener/src/tg_triage/microbig_models.py": "d921a7ed93d1e2c773de0d6a653a743e41a954ec23c2fc1a67c4e3183e48b373",
-    "listener/src/tg_triage/model_prices.py": "d29dba977c9c71ca1507aa2abec10c118b0ff1a9babcfd97b682818f0a5779cf",
+    "listener/src/tg_triage/microbig_models.py": "b6ba7ba425d9b06a34972a5b28319c8b499848e8a02096ee67c4f5f4874c5617",
+    "listener/src/tg_triage/model_prices.py": "0e36b51a07d3cb4ddeaaee2fb38c82d96acc4ed225b38224e58718a496c9c3c1",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/nexora_cli.py": "1602d42790e5c9abe20c92567ce88baf100bbe33d3e2ed02607820008f827717",
     "listener/src/tg_triage/nexora_flow.py": "197c5fb8e92dc3546c041ae06b279bbe3536b3c86e1aa8e36b5b592a2fbb15b1",
@@ -5291,8 +5291,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
     "listener/src/tg_triage/pipeline.py": "40ba178698e18d0ce45f877d8ccb2cc2e11310f9ff7ddee4195fb9374f0dd285",
-    "listener/src/tg_triage/price_admin.py": "aae743380aa585816eede58945a59b9236747a905e97327a5f58a283042419a5",
-    "listener/src/tg_triage/price_settings.py": "a9aebc09451c37e09f1fcd018b352aa104a331ee3b67e098aeb8ae9d5646db42",
+    "listener/src/tg_triage/price_admin.py": "9eedc7efb4105cfbc17ecfd2ce40d368724457969c4506c0cb842a337b5a1c02",
+    "listener/src/tg_triage/price_settings.py": "800b2a585380e513507ea54399fe5bb1c74dfb6f1575780f444bdb134ef94fb6",
     "listener/src/tg_triage/price_store.py": "814573ee83501ccc31237f1dafca0b34310fd326e5428ed5df44b84a38873f37",
     "listener/src/tg_triage/pricing_catalog.py": "86bf2e564ca8a34f28b8da0bfaf20de5b952d0a0f31f327acc5bcc8b6ee56463",
     "listener/src/tg_triage/project_ipc.py": "313b8bafbc211be9ee574c3a98d0581abe0280e6e7e3f62bac44a5911936dd4a",
@@ -5453,7 +5453,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "1db3436038d62526c1a594bf72d7e82bbcb46a8c4620e7e5d74da70a76bee6d1"
+  "runtime_fingerprint": "f0fa380e8c2f45019ebe3a0e570caccfb8e2792876f96a3261146ce4ad524fc7"
 }
 ```
 
@@ -5496,6 +5496,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.116 | 2026-12-29 10:55 | Gemini / AlexChu | Chuyển chức năng **Kiểm tra giá model** sang chạy hoàn toàn bằng Agent Node.js (`price-check.mjs` trong `microbig-sandbox.sh`, không dùng Python `urllib`), tắt lịch chạy tự động hàng ngày (`tg-model-prices.timer`) để chỉ chạy khi Chủ bấm **Kiểm tra giá ngay** cho các model đang dùng và chưa có giá. Bổ sung hàng **Kiểm tra giá model** (`price-agent.json`, chính + dự phòng khác hãng) ngay trong bảng **Model cho từng việc** và dòng hiển thị Agent đang dùng trong mục **Giá model**. Model chưa có giá được tự cập nhật kèm nguồn `https://` và tính bù lượt cũ (có thể thu hồi); model đã có giá nếu lệch tạo đề xuất chờ Chủ duyệt. |
 | v1.18.115 | 2026-12-29 10:15 | Gemini / AlexChu | Sự cố live gw-01 09:33 +07: dừng `tg-triage` trong cửa sổ gom 60 giây của `ChatCollector` để lại tin mới ở trạng thái `queued` (`attempts=0`, chưa vào `rules_sources`) kèm lô `collection_batches` ở trạng thái `interrupted`, khiến startup gate báo `RulesHalt: unsupported legacy pending messages` dù cả bản mới lẫn bản rollback đều không lỗi code. Bổ sung ngoại lệ hẹp trong `rules_pending_store.py` cho tin `queued` nguyên vẹn thuộc lô gom chưa kết thúc (`collecting`/`queued`/`processing`/`interrupted`, không có `finished`) trên CSDL rules-mode đã có `rules_topics`, để bot khởi động lại và xếp lại tin đó bình thường. CSDL legacy chưa có `rules_topics`, tin đã thử (`attempts>0`), đã gắn topic/case/GitHub/phân loại/tệp đính kèm hoặc không có lô gom khớp vẫn dừng. Bổ sung regression `PacedCollectionStartupGuardTests` và làm mới hash `rules_pending_store.py`. |
 | v1.18.113 | 2026-12-29 08:53 | Codex / AlexChu | Giữ ticket Admin đang chờ trên bảng khi có hơn 100 báo cáo mới hơn. GĐ3 tiếp tục xử lý các lệnh khác khi một lệnh bị từ chối vì thiếu token GitHub. |
 | v1.18.111 | 2026-12-28 10:20 | Codex / Gemini / AlexChu | Cho phép **Chủ** (Owner) tạo ticket trực tiếp từ **Báo cáo Agent** cho dự án Microbig đang bật GĐ2 qua 5 lối mở (**+ Tạo ticket**, nút **+** đầu hai cột, thẻ **+ Add new** cuối **Cần bạn** và **Đã xác nhận**). Bổ sung trạng thái thu gọn **Cần bạn** / **Đã xác nhận**, chuyển tiếp **Xác nhận phân tích** giữ nguyên mã ticket, bỏ qua phân loại GĐ1 nhưng giữ đủ bước duyệt GĐ2/GĐ3. Bổ sung nguồn Admin xác thực riêng (`admin_tickets`, IPC riêng `manual-capability` / `create-ticket` / `confirm-analysis`, chống tạo trùng và đối chiếu GitHub theo `creator` thật), nâng cấp schema GĐ3 v2 và cô lập hoàn toàn phản hồi/cảnh báo Telegram cho ticket tạo từ Admin. |

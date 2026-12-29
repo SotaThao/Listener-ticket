@@ -187,3 +187,84 @@ class PriceUiTests(unittest.TestCase):
             with self.subTest(width=width):
                 result = ui.AdminStaticTests().headless_title(width, mock(), FLOW, "secrets/models")
                 self.assertEqual(result, "PRICE_PASS")
+
+    def test_agent_price_setting_and_auto_sync(self):
+        base = prices.summarize(prices.Settings(), [turn(model="claude-sonnet-5-5", provider="claude")], set(), "2026-12", NOW, {"checked": None, "sources": {}})
+        base.update(
+            writable=True, now=NOW, csrf_token="a" * 64,
+            price_agent={"configured": True, "saved": True,
+                         "selected": {"primary": {"model": "claude:claude-sonnet-5-5", "effort": "medium"},
+                                      "fallback": {"model": "gpt-6.3-astra", "effort": "medium"}}},
+        )
+        agent_cfg = {
+            "configured": True, "csrf_token": "a" * 64, "catalog": "c" * 64, "revision": "r" * 64,
+            "options": {"claude:claude-sonnet-5-5": ["medium", "high"], "gpt-6.3-astra": ["medium", "high"]},
+            "selected": base["price_agent"]["selected"], "previous": None, "saved": True, "check": None,
+        }
+        setup = (
+            ui.CODEX_HTTP + ui.CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;"
+            + ui.WORKFLOW_HTTP + ui.LIMITS_HTTP + ui.AI_PAGE_HTTP
+            + "const basePrice = " + json.dumps(base) + "; const agentCfg = " + json.dumps(agent_cfg) + ";"
+            + r"""
+const priorAgentFetch = window.fetch, agentEvents = [], agentErrors = [];
+let checkStep = 0;
+window.addEventListener("error", e => agentErrors.push(e.message));
+window.fetch = async (path, options = {}) => {
+  if (path === "/api/prices/agent") {
+    return new Response(JSON.stringify(agentCfg));
+  }
+  if (path.startsWith("/api/prices")) {
+    if (options.method === "POST" && path.endsWith("/check")) {
+      checkStep = 1;
+      agentEvents.push("check");
+      return new Response(JSON.stringify({ asked: true, id: "deadbeef0102", count: 1, agent: agentCfg.selected }), { status: 202 });
+    }
+    if (options.method === "POST" && path.endsWith("/sync-check")) {
+      checkStep = 2;
+      agentEvents.push("sync");
+      return new Response(JSON.stringify({ id: "deadbeef0102", applied: ["claude-sonnet-5-5"], skipped: [] }));
+    }
+    const snap = JSON.parse(JSON.stringify(basePrice));
+    if (checkStep >= 1) {
+      snap.checked = basePrice.now;
+      snap.agent_check = {
+        id: "deadbeef0102", status: "done", started_at: basePrice.now - 2, checked: basePrice.now,
+        agent: { model: "claude:claude-sonnet-5-5", effort: "medium", provider: "claude", label: "Claude · claude-sonnet-5-5 · medium" },
+        requested: ["claude-sonnet-5-5"], found: ["claude-sonnet-5-5"], not_found: [], error: null,
+      };
+    }
+    if (checkStep >= 2) {
+      snap.missing = {};
+      snap.table = [{ model: "claude-sonnet-5-5", platform: "anthropic", label: "Anthropic", prices: [3, 0.3, 15],
+        current: { origin: "agent", start: basePrice.now, prices: [3, 0.3, 15], actor: "Agent · Claude", source: "https://www.anthropic.com/pricing" },
+        history: [{ origin: "agent", start: basePrice.now, prices: [3, 0.3, 15], actor: "Agent · Claude", source: "https://www.anthropic.com/pricing" }] }, ...snap.table];
+    }
+    return new Response(JSON.stringify(snap));
+  }
+  return priorAgentFetch(path, options);
+};
+"""
+        )
+        flow = r"""
+(async () => {
+  const el = id => document.getElementById(id);
+  const wait = async fn => {
+    for (let i = 0; i < 120; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 40)); }
+    throw new Error("timeout events=" + agentEvents.join(",") + " banner=" + el("prices-run-banner")?.textContent);
+  };
+  try {
+    await wait(() => !el("secret-card-price-agent").hidden && !el("prices-agent-line").hidden);
+    if (!el("secret-card-price-agent").textContent.includes("Kiểm tra giá model")) throw new Error("setting row");
+    if (!el("prices-agent-line").textContent.includes("claude-sonnet-5-5")) throw new Error("agent line");
+    el("prices-check").click();
+    await wait(() => agentEvents.includes("sync") && el("prices-table").textContent.includes("Agent tự cập nhật"));
+    if (!el("prices-missing").hidden) throw new Error("missing not cleared");
+    if (document.documentElement.scrollWidth > innerWidth) throw new Error("overflow " + document.documentElement.scrollWidth + "/" + innerWidth);
+    if (agentErrors.length) throw new Error(agentErrors.join("; "));
+    document.title = "AGENT_PRICE_UI_PASS";
+  } catch (e) { document.title = "AGENT_PRICE_UI_FAIL " + e.message + " " + agentErrors.join(); }
+})();
+"""
+        for width in (375, 1366):
+            with self.subTest(width=width):
+                self.assertEqual(ui.AdminStaticTests().headless_title(width, setup, flow, "secrets/models"), "AGENT_PRICE_UI_PASS")

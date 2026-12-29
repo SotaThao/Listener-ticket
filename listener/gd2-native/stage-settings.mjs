@@ -4,6 +4,7 @@ import { splitModel } from './codex-agent.mjs'
 
 export const SETTINGS = '/var/lib/microbig-review/decisions'
 export const MODELS = 'microbig-models.json'
+export const PRICE_AGENT = 'price-agent.json'
 export const SWITCHES = 'stage-switches.json'
 
 const picked = choice => choice?.model && choice?.effort ? { model: choice.model, effort: choice.effort } : null
@@ -19,6 +20,21 @@ export function stageModels(file, stage) {
   const spare = stage + '_fallback'
   return { primary: picked(saved?.[stage]) || { model: 'gpt-6.3-astra', effort: 'high' }, fallback: picked(saved?.[spare]),
     shared: Boolean(saved && spare in saved) }
+}
+
+/** The Agent chosen by the Owner to check model prices, with optional cross-vendor fallback. */
+export function priceAgentModels(file, fallbackFile) {
+  let saved
+  try {
+    saved = JSON.parse(readFileSync(file, 'utf8')).selected
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  if (saved && picked(saved.primary)) {
+    return { primary: picked(saved.primary), fallback: picked(saved.fallback) }
+  }
+  const base = fallbackFile ? stageModels(fallbackFile, 'analysis') : { primary: { model: 'gpt-6.3-astra', effort: 'medium' }, fallback: null }
+  return { primary: base.primary, fallback: base.fallback }
 }
 
 /** Models of one provider share its quota and login, so only another provider can help. */
