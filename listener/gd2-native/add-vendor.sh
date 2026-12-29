@@ -293,6 +293,7 @@ if [ -n "$keys$by_link" ]; then
 fi
 
 models=$(jq -c '.models // {}' "$file")
+model_meta='{}'
 if [ -n "$(get .list)" ]; then
   # The models this account really has, one `model-effort` per line.
   mapfile -t command < <(words .list)
@@ -300,16 +301,22 @@ if [ -n "$(get .list)" ]; then
     | jq -Rnc 'reduce (inputs | capture("^(?<model>[A-Za-z0-9._:/@~-]{1,90})-(?<effort>low|medium|high)(\\s|$)")) as $row ({}; .[$row.model] += [$row.effort])') || true
 elif [ -n "$(get .catalog)" ]; then
   # A public list of every provider. The CLI gets the part of this one, Admin the models that can do the work:
-  # they call tools and look at pictures. Removed first, because the program may be shared.
+  # they call tools (DeepSeek also keeps text-only models with metadata so Admin can warn on image slots).
+  # Removed first, because the program may be shared.
   rm -f "$new/program/catalog.json"
   { curl -fsSL --max-time 120 "$(get .catalog)" | jq -c --arg id "$name" '{($id): .[$id]}' > "$new/program/catalog.json"; } \
     || die "Máy chủ chưa tải được danh sách model của $label. Hãy thử lại sau."
-  models=$(jq -c '.[].models // {} | with_entries(select(.value | .type == "chat" and .status != "deprecated" and .capabilities.tools.supported == true
-    and any(.modalities.input[]?; startswith("image")) and any(.modalities.output[]?; . == "text"))
+  models=$(jq -c --arg vendor "$name" '.[].models // {} | with_entries(select(.value | .type == "chat" and .status != "deprecated" and .capabilities.tools.supported == true
+    and any(.modalities.output[]?; . == "text") and ($vendor == "deepseek" or any(.modalities.input[]?; startswith("image"))))
     | .value |= [.capabilities.reasoning.effort[]? | select(IN("low", "medium", "high"))])' "$new/program/catalog.json") || true
+  model_meta=$(jq -c --arg vendor "$name" '.[].models // {} | with_entries(select(.value | .type == "chat" and .status != "deprecated" and .capabilities.tools.supported == true
+    and any(.modalities.output[]?; . == "text") and ($vendor == "deepseek" or any(.modalities.input[]?; startswith("image"))))
+    | .value |= {vision: ((.modalities.input // []) | any(startswith("image"))), description: (.description // ""), context: (.limit.context // null)})' "$new/program/catalog.json") || model_meta='{}'
 fi
 [[ ${models:-} == '{"'* ]] || die "Chưa lấy được danh sách model của $label. Hãy kết nối lại."
-jq --argjson models "$models" --arg auth "$auth" '.models = $models | .auth = $auth' "$file" > "$new/vendor.json"
+jq --argjson models "$models" --argjson meta "${model_meta:-{}}" --arg auth "$auth" \
+  '.models = $models | .auth = $auth | if ($meta | length) > 0 then .model_meta = $meta else del(.model_meta) end' \
+  "$file" > "$new/vendor.json"
 
 idle # a sign-in takes minutes, so a ticket may have started
 trap '' INT TERM HUP # from here on it is connected: too late to stop halfway

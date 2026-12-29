@@ -37,6 +37,18 @@ VENDOR_MODEL_RE = re.compile(r"[a-z][a-z0-9-]{0,30}:[A-Za-z0-9._:/@~-]{1,90}")
 MOST = 2000  # one router alone offers hundreds
 PROBLEMS = ("quota", "login", "timeout", "result", "picture")  # what a failed check may tell Admin
 _WRITE_LOCK = threading.Lock()  # The sole writer is the threaded Admin server.
+_META_SUBTITLE_MAX = 120
+_CATALOG_META_LIMIT = 256 * 1024
+_KNOWN_MODEL_META = {
+    "deepseek:deepseek-flash": {
+        "subtitle": "Đọc ảnh · Nhanh, tiết kiệm, tác vụ agent dài hạn",
+        "vision": True,
+    },
+    "deepseek:deepseek-v4-pro": {
+        "subtitle": "Chỉ văn bản · Suy luận sâu, lập trình & phân tích phức tạp",
+        "vision": False,
+    },
+}
 
 
 def defaults():
@@ -108,26 +120,100 @@ def export_catalog():
         raise
 
 
-def _vendor_options():
-    """Models of the other Agent CLIs on this server, as `vendor:model`. listener/gd2-native/add-vendor.sh loads them."""
-    options = {}
+def _clean_subtitle(text):
+    if not isinstance(text, str):
+        return ""
+    cleaned = " ".join("".join(ch for ch in text if ch.isprintable() or ch.isspace()).split())
+    if len(cleaned) <= _META_SUBTITLE_MAX:
+        return cleaned
+    return cleaned[:_META_SUBTITLE_MAX - 1].rstrip(" ,;:-·") + "…"
+
+
+def _format_model_meta(full_id, raw_meta):
+    known = _KNOWN_MODEL_META.get(full_id)
+    if known is not None:
+        return dict(known)
+    if not isinstance(raw_meta, dict):
+        return None
+    vision = raw_meta.get("vision") if type(raw_meta.get("vision")) is bool else None
+    subtitle = _clean_subtitle(raw_meta.get("subtitle") or "")
+    if not subtitle and (full_id.startswith("deepseek:") or vision is False):
+        prefix = "Đọc ảnh" if vision is True else "Chỉ văn bản" if vision is False else ""
+        desc = _clean_subtitle(raw_meta.get("description") or "")
+        if len(desc) > 80:
+            desc = desc.split(". ", 1)[0][:79].rstrip(" ,;:-·") + "…"
+        ctx = raw_meta.get("context")
+        detail = desc or ("Ngữ cảnh 1M token" if type(ctx) is int and ctx >= 1_000_000 else "")
+        subtitle = _clean_subtitle(" · ".join(part for part in (prefix, detail) if part))
+    if not subtitle and vision is not False:
+        return None
+    entry = {}
+    if subtitle:
+        entry["subtitle"] = subtitle
+    if vision is not None:
+        entry["vision"] = vision
+    return entry
+
+
+def _vendor_catalog_meta(vendor, data, folder):
+    raw_map = data.get("model_meta") if isinstance(data.get("model_meta"), dict) else {}
+    if vendor == "deepseek" and not raw_map:
+        try:
+            cat_path = folder / "program" / "catalog.json"
+            if not cat_path.is_symlink() and not cat_path.parent.is_symlink():
+                raw_bytes = cat_path.read_bytes()
+                if len(raw_bytes) <= _CATALOG_META_LIMIT:
+                    parsed = json.loads(raw_bytes)
+                    provider_models = parsed.get(vendor, {}).get("models", {}) if isinstance(parsed, dict) else {}
+                    if isinstance(provider_models, dict):
+                        raw_map = {
+                            mid: {
+                                "vision": any(isinstance(m, str) and m.startswith("image")
+                                              for m in (info.get("modalities") or {}).get("input") or ()),
+                                "description": info.get("description") or "",
+                                "context": (info.get("limit") or {}).get("context"),
+                            }
+                            for mid, info in provider_models.items()
+                            if isinstance(info, dict)
+                        }
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            raw_map = {}
+    return raw_map
+
+
+def _vendor_entries():
+    """Models and optional specialization metadata of other Agent CLIs on this server."""
+    options, meta = {}, {}
     for file in sorted(VENDORS.glob("*/vendor.json")):
         vendor = file.parent.name
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", vendor) or vendor == "codex":
             continue  # `.new` holds a vendor that is not connected yet.
         try:
-            models = list(json.loads(file.read_bytes())["models"].items())
+            data = json.loads(file.read_bytes())
+            models = list(data["models"].items())
             # A model without efforts of its own runs without one, whatever is chosen, see vendor-agent.mjs.
             found = {f"{vendor}:{model}": [v for v in EFFORT_VALUES if v in (efforts if efforts != [] else ["medium"])] for model, efforts in models}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             continue  # One broken description must not hide the other vendors.
-        options.update((model, efforts) for model, efforts in found.items() if _valid(model) and efforts)
-    return options
+        valid_found = {model: efforts for model, efforts in found.items() if _valid(model) and efforts}
+        options.update(valid_found)
+        raw_map = _vendor_catalog_meta(vendor, data, file.parent)
+        for full_id in valid_found:
+            model_name = full_id.partition(":")[2]
+            info = _format_model_meta(full_id, raw_map.get(model_name))
+            if info is not None:
+                meta[full_id] = info
+    return options, meta
+
+
+def _vendor_options():
+    """Models of the other Agent CLIs on this server, as `vendor:model`. listener/gd2-native/add-vendor.sh loads them."""
+    return _vendor_entries()[0]
 
 
 def _export_active():
     home = active_home(HOME)
-    vendors = _vendor_options()
+    vendors, vendor_meta = _vendor_entries()
     try:
         # Codex may write a 0644 cache inside its private account directory.
         rows = _read(home / "models_cache.json", public=True, limit=8 * 1024 * 1024)["models"]
@@ -146,10 +232,14 @@ def _export_active():
         if _valid(model) and ":" not in model and allowed:
             options[model] = allowed
     options.update(islice(vendors.items(), MOST - len(options)))
+    meta = {key: value for key, value in vendor_meta.items() if key in options}
     if not options or active_home(HOME) != home:
         raise ValueError("catalogue unavailable")
     # The version changes on a profile switch even when both accounts offer the same choices.
-    _publish(CATALOG, dict(options=options, version=_digest([home.name, options]), at=int(time.time())), 0o644)
+    payload = dict(options=options, version=_digest([home.name, options]), at=int(time.time()))
+    if meta:
+        payload["meta"] = meta
+    _publish(CATALOG, payload, 0o644)
     if active_home(HOME) != home:
         raise ValueError("profile changed")
 
@@ -170,6 +260,34 @@ def catalog():
         return options, version
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return {}, ""
+
+
+def catalog_meta(options=None):
+    try:
+        value = _read(CATALOG, public=True, limit=512 * 1024)
+        if not 0 <= time.time() - value["at"] <= 240:
+            return {}
+        raw = value.get("meta")
+        if type(raw) is not dict:
+            return {}
+        result = {}
+        for model, info in raw.items():
+            if not _valid(model) or (options is not None and model not in options) or type(info) is not dict:
+                continue
+            subtitle = _clean_subtitle(info.get("subtitle") or "")
+            vision = info.get("vision")
+            if vision is not None and type(vision) is not bool:
+                continue
+            entry = {}
+            if subtitle:
+                entry["subtitle"] = subtitle
+            if vision is not None:
+                entry["vision"] = vision
+            if entry:
+                result[model] = entry
+        return result
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return {}
 
 
 def _vendor(model):
@@ -241,9 +359,11 @@ def _check_status(root, job, version, now):
 def view(root):
     data = settings(root)
     options, version = catalog()
+    meta = catalog_meta(options) if options else {}
     return dict(options=options, catalog=version, selected=data["selected"], previous=data["previous"],
                 shared=data["selected"].keys() == set(SLOTS),
-                revision=_digest(data), check=_check_status(root, data["check"], version, time.time()))
+                revision=_digest(data), check=_check_status(root, data["check"], version, time.time()),
+                **({"meta": meta} if meta else {}))
 
 
 class Conflict(Exception):
