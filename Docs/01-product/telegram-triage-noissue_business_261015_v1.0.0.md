@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.113 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.114 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -148,6 +148,7 @@ User đã chốt các quy tắc trên và yêu cầu code/test/PR/deploy. Autono
 
 | Đầu vào / bằng chứng | Quyết định | GitHub | Reply |
 |---|---|---|---|
+| v1.18.114 | 2026-12-29 09:20 | Gemini / AlexChu | Mở đầy đủ các model DeepSeek đang hoạt động (gồm cả `deepseek-v4-pro` chỉ văn bản bên cạnh `deepseek-flash` đọc ảnh; giữ loại bỏ các alias `deprecated`) và đính kèm ghi chú chuyên biệt ngắn (`meta.subtitle`, `meta.vision`) vào `/run/microbig-models/catalog.json` / `/api/agent-reports/models`. Trong Admin UI, bộ chọn model hiển thị dòng phụ tính năng dưới tên từng model (và dưới nút chọn), hỗ trợ tìm kiếm theo ghi chú, đồng thời khóa chọn model chỉ văn bản tại ô **Dự phòng cho tin có ảnh**. |
 | Công việc rõ, không tag | ticket | Tạo issue | Link, reply source đầu topic |
 | Công việc chưa rõ/model unusable | clarify/needs_human | Autonomous giữ pending, legacy có thể tạo ticket theo dõi | Hỏi đúng điểm thiếu trong group |
 | Chat/cảm ơn/câu hỏi thông tin | chat | Không write | Không text notice |
@@ -5171,8 +5172,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_people.py": "b87e1ae096c9b659607f9afc3f84e3a651462afd07771e8213ddddf6e667a03c",
     "listener/src/tg_triage/admin_sources.py": "c10f182364f88dbd0f62cb5d090cc94e2be01948772ef33d86bad28d88a1ee5b",
-    "listener/src/tg_triage/admin_static/app.css": "5b1a6f6174eed483c959d03bce498811aa12f5eabef1b960e50b80fcf7c6201b",
-    "listener/src/tg_triage/admin_static/app.js": "171fe9b8d8b957f3b042eae8c80445d50a883f67c836d7a945426540aa05ef74",
+    "listener/src/tg_triage/admin_static/app.css": "46a86e94aff9b1330f59cece95fc1a267caa9059ee2274752a5a5b3538178baa",
+    "listener/src/tg_triage/admin_static/app.js": "d11e4b2ce3ad37c06e1ec5e05ef2efca5d1e9e2b68cbbd6bd006b2287f1355cb",
     "listener/src/tg_triage/admin_static/index.html": "5ac97d13b3c999b0664f06ab4e11bc40716c720c1932479a1daccbfd7df065f2",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -5276,7 +5277,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/manual_commands.py": "d808362bd8651f2a14a32a5448b338ec9fd8d8b81fda5adb7df261988933d883",
     "listener/src/tg_triage/manual_handoff.py": "43913a7f362cff069ee61b0af1647c07371fdc8db5a43055140f0202e7cac4bb",
     "listener/src/tg_triage/manual_tickets.py": "fe9345bdeac13ff605ba7f5bd03039908c56655ba50534a2986f6ac212aa21d5",
-    "listener/src/tg_triage/microbig_models.py": "dde570c0101fd6603d715c3eb1d099c5188203ea4782cd78b5e2b971b7b9ff5b",
+    "listener/src/tg_triage/microbig_models.py": "d921a7ed93d1e2c773de0d6a653a743e41a954ec23c2fc1a67c4e3183e48b373",
     "listener/src/tg_triage/model_prices.py": "d29dba977c9c71ca1507aa2abec10c118b0ff1a9babcfd97b682818f0a5779cf",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/nexora_cli.py": "1602d42790e5c9abe20c92567ce88baf100bbe33d3e2ed02607820008f827717",
@@ -5452,7 +5453,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "ccf418eb4f6d8a56af93131360728dab3a69c0636e565a3e6bfae44a31a1cfb4"
+  "runtime_fingerprint": "7e89ed85310d8dfd23ffb94842be8730b87697b2d972d1a9bd75d35036267ef6"
 }
 ```
 

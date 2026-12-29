@@ -6204,10 +6204,15 @@
     return icon;
   }
 
+  const modelMeta = id => modelState?.meta?.[id] ?? null;
+
   /** What a picker offers for one id of the server: "claude:claude-opus-5-6" belongs to Claude, a bare name to Codex. */
   function modelEntry(id, efforts) {
     const end = id.indexOf(":");
-    return { key: id, vendor: end < 1 ? "codex" : id.slice(0, end), name: id.slice(end + 1), efforts };
+    const meta = modelMeta(id);
+    return { key: id, vendor: end < 1 ? "codex" : id.slice(0, end), name: id.slice(end + 1), efforts,
+      ...(meta?.subtitle ? { desc: meta.subtitle } : {}),
+      ...(typeof meta?.vision === "boolean" ? { vision: meta.vision } : {}) };
   }
 
   /**
@@ -6276,6 +6281,7 @@
       const level = levelText(entry, value.effort);
       const note = entry && join(entry.note ?? vendorLabel(entry.vendor), level && level + (known ? "" : lost));
       if (note) text.append(element("small", null, note));
+      if (entry?.desc) text.append(element("span", "model-trigger-desc", entry.desc));
       trigger.replaceChildren(...(entry ? [vendorIcon(entry.vendor)] : []), text, chevron);
     }
 
@@ -6317,7 +6323,7 @@
     function paintList() {
       const words = normalizeSearch(search.value).split(/\s+/).filter(Boolean);
       const found = entries.filter(entry => {
-        const text = normalizeSearch([entry.name, vendorLabel(entry.vendor), entry.note, entry.key].join(" "));
+        const text = normalizeSearch([entry.name, vendorLabel(entry.vendor), entry.note, entry.desc, entry.key].join(" "));
         return words.length ? words.every(word => text.includes(word)) : !vendor || entry.vendor === vendor;
       });
       const chosen = found.findIndex(entry => entry.key === value.key);
@@ -6331,9 +6337,16 @@
         const row = element("div", "switcher-opt model-option");
         row.id = list.id + "-" + index;
         row.setAttribute("role", "option");
-        if (entry.missing) row.setAttribute("aria-disabled", "true");
+        if (entry.missing || entry.blocked) row.setAttribute("aria-disabled", "true");
         if (entry.vendor) row.append(vendorIcon(entry.vendor));
-        row.append(element("span", "model-name", entry.typed ? "Dùng ID “" + entry.name + "”" : entry.name + (entry.missing ? lost : "")));
+        const nameText = entry.typed ? "Dùng ID “" + entry.name + "”" : entry.name + (entry.missing ? lost : "");
+        if (entry.desc) {
+          const body = element("span", "model-option-body");
+          body.append(element("span", "model-name", nameText), element("span", "model-desc", entry.desc));
+          row.append(body);
+        } else {
+          row.append(element("span", "model-name", nameText));
+        }
         if (entry.vendor && (entry.note || !vendor || words.length)) {
           row.append(element("small", "switcher-opt-sub", entry.note ?? vendorLabel(entry.vendor)));
         }
@@ -6384,7 +6397,7 @@
     }
 
     function choose(entry) {
-      if (!entry || entry.missing) return;
+      if (!entry || entry.missing || entry.blocked) return;
       const old = value.effort, levels = entry.efforts;
       if (entry.typed) entries = [...entries, { ...entry, typed: false }];
       value = { key: entry.key, effort: !levels.length ? null : levels.includes(old) ? old
@@ -6481,7 +6494,7 @@
       },
       valid() {
         const entry = find(value.key);
-        return entry ? !entry.missing && (!entry.efforts.length || entry.efforts.includes(value.effort)) : Boolean(empty);
+        return entry ? !entry.missing && !entry.blocked && (!entry.efforts.length || entry.efforts.includes(value.effort)) : Boolean(empty);
       },
       set disabled(off) {
         trigger.disabled = off;
@@ -7113,8 +7126,12 @@
     entries(key) {
       const allowed = this.status.allowed[key];
       const flash = allowed.includes("deepseek") && (!isConnected("deepseek") || this.saved[key].key === flashModel);
-      return [...(flash ? [{ key: flashModel, vendor: "deepseek", name: ownFlash[key], note: "DeepSeek · khóa của bot", efforts: [] }] : []),
-        ...modelEntries().filter(entry => allowed.includes(entry.vendor === "codex" ? "app_server" : "vendor"))];
+      const pool = modelEntries().filter(entry => allowed.includes(entry.vendor === "codex" ? "app_server" : "vendor"))
+        .map(entry => key === "fallback" && entry.vision === false
+          ? { ...entry, blocked: true, desc: "Chỉ văn bản · Không dùng cho tin có ảnh" } : entry);
+      return [...(flash ? [{ key: flashModel, vendor: "deepseek", name: ownFlash[key], note: "DeepSeek · khóa của bot",
+        desc: "Đọc ảnh · Nhanh, tiết kiệm, tác vụ agent dài hạn", vision: true, efforts: [] }] : []),
+        ...pool];
     },
     off(key) { return this.status && !this.status.allowed[key].length ? "Cấu hình máy chủ chưa cho phép gửi nội dung này ra ngoài." : ""; },
     idle() { return Object.values(this.values()).every(value => !value.key); },
