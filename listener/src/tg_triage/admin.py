@@ -3586,8 +3586,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._stage_switch()
         elif self.path == "/api/agent-reports/vendors":
             self._vendor_change()
-        elif self.path in ("/api/prices", "/api/prices/preview", "/api/prices/check"):
+        elif self.path in ("/api/prices", "/api/prices/preview", "/api/prices/check", "/api/prices/sync-check"):
             price_admin.post(self)
+        elif self.path == "/api/prices/agent":
+            price_admin.post_agent(self)
         elif self.path == "/api/quota":
             self._read_quota()
         elif self.path == "/api/delivery/commands":
@@ -4664,6 +4666,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/prices":
             price_admin.get(self)
+            return
+        if path == "/api/prices/agent":
+            price_admin.get_agent(self)
             return
         if path == "/api/costs":
             try:

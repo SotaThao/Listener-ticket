@@ -13,7 +13,9 @@ SOURCES = {
     "LiteLLM": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
     "models.dev": "https://models.dev/api.json",
 }
-PLATFORMS = {"openai": "OpenAI", "google": "Google Gemini", "deepseek": "DeepSeek"}
+PLATFORMS = {"openai": "OpenAI", "anthropic": "Anthropic", "google": "Google Gemini", "deepseek": "DeepSeek"}
+_PLATFORM_RE = re.compile(r"[a-z][a-z0-9_-]{0,30}")
+_HEX_ID = re.compile(r"[a-f0-9]{8,64}")
 FILE = Path("/run/tg-model-prices/prices.json")
 ASKED = Path("/run/tg-triage-admin/prices-asked")
 MAX_SOURCE = 16 * 1024 * 1024
@@ -112,8 +114,76 @@ def collect(get=fetch):
     return {"checked": int(time.time()), "sources": results}
 
 
+def _valid_https(value):
+    from urllib.parse import urlsplit
+    if not isinstance(value, str) or not value or len(value) > 512:
+        return False
+    if re.search(r'[\s\\<>"\x00-\x1f\x7f]', value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return False
+    return bool(
+        parsed.scheme == "https" and parsed.hostname and parsed.username is None
+        and port != 0 and re.fullmatch(r"[A-Za-z0-9.-]+", parsed.hostname)
+        and all(part and not part.startswith("-") and not part.endswith("-")
+                for part in parsed.hostname.split("."))
+    )
+
+
+def _validate_v2(value):
+    keys = {"version", "id", "status", "started_at", "checked", "agent", "requested", "sources", "results", "not_found", "error"}
+    if value.keys() != keys or value["version"] != 2:
+        raise ValueError()
+    if not isinstance(value["id"], str) or not _HEX_ID.fullmatch(value["id"]):
+        raise ValueError()
+    if value["status"] not in ("running", "done", "failed"):
+        raise ValueError()
+    now_cap = time.time() + 300
+    if type(value["started_at"]) is not int or not 0 < value["started_at"] <= now_cap:
+        raise ValueError()
+    if value["checked"] is not None and (type(value["checked"]) is not int or not 0 < value["checked"] <= now_cap):
+        raise ValueError()
+    agent = value["agent"]
+    if (type(agent) is not dict or not {"model", "effort", "provider", "label"} <= agent.keys()
+            or not all(isinstance(agent[k], str) and 0 < len(agent[k]) <= 160 for k in ("model", "effort", "provider", "label"))):
+        raise ValueError()
+    for field in ("requested", "not_found"):
+        items = value[field]
+        if type(items) is not list or len(items) > 200 or any(not valid_model(m) for m in items):
+            raise ValueError()
+    if value["error"] is not None and (not isinstance(value["error"], str) or len(value["error"]) > 120):
+        raise ValueError()
+    if type(value["sources"]) is not dict:
+        raise ValueError()
+    results = value["results"]
+    if type(results) is not dict or len(results) > 200:
+        raise ValueError()
+    for name, entry in results.items():
+        if (not valid_model(name) or type(entry) is not dict
+                or entry.keys() != {"platform", "prices", "source"}):
+            raise ValueError()
+        plat = entry["platform"]
+        if not isinstance(plat, str) or not _PLATFORM_RE.fullmatch(plat) or plat == "ollama":
+            raise ValueError()
+        pts = entry["prices"]
+        if type(pts) is not list or len(pts) != 3:
+            raise ValueError()
+        amount(pts[0])
+        if pts[1] is not None:
+            amount(pts[1])
+        amount(pts[2])
+        if not _valid_https(entry["source"]):
+            raise ValueError()
+    return value
+
+
 def validate(raw):
     value = decode(raw, MAX_FILE)
+    if value.get("version") == 2:
+        return _validate_v2(value)
     if (value.keys() != {"checked", "sources"} or type(value["checked"]) is not int
             or not 0 < value["checked"] <= time.time() + 300
             or type(value["sources"]) is not dict or value["sources"].keys() != SOURCES.keys()):
@@ -144,14 +214,19 @@ def read():
     return {"checked": None, "sources": {}}
 
 
-def ask():
+def ask(payload=None):
+    cooldown = 15 if payload is not None else 60
     try:
-        if 0 <= time.time() - ASKED.stat().st_mtime < 60:
-            return
+        if 0 <= time.time() - ASKED.stat().st_mtime < cooldown:
+            return False
     except FileNotFoundError:
         pass
-    with os.fdopen(os.open(ASKED, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "wb") as stream:
-        stream.write(b"1")
+    raw = (json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+           if payload is not None else b"1")
+    with os.fdopen(os.open(ASKED, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+    return True
 
 
 def main():

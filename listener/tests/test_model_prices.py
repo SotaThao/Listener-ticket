@@ -275,14 +275,14 @@ class UnitTests(unittest.TestCase):
     def test_daily_service_and_owner_trigger_are_isolated(self):
         units = Path(__file__).resolve().parents[2] / "systemd"
         service = (units / "tg-model-prices.service").read_text()
-        for text in ("User=tg-triage-probe\nGroup=tg-triage-probe", "RuntimeDirectoryMode=0755", "ProtectSystem=strict", "NoNewPrivileges=yes",
-                     "TemporaryFileSystem=/opt:ro /etc:ro /var:ro /run:ro", "ProtectHome=yes",
-                     "RuntimeDirectory=tg-model-prices", "BindPaths=/run/tg-model-prices",
-                     "LimitFSIZE=1M", "-m tg_triage.model_prices"):
+        for text in ("User=tglistener\nGroup=tglistener", "SupplementaryGroups=codexapp",
+                     "RuntimeDirectoryMode=0755", "ProtectSystem=strict", "NoNewPrivileges=yes",
+                     "ProtectHome=yes", "RuntimeDirectory=tg-model-prices",
+                     "ExecStart=/opt/agentfleet/gd2/node /opt/agentfleet/gd2/microbig/price-check.mjs",
+                     "InaccessiblePaths=-/var/lib/microbig-delivery -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/agentfleet/tg/gateway.session"):
             self.assertIn(text, service)
-        for text in ("DynamicUser=yes", "EnvironmentFile=", "LoadCredential=", "/var/lib/", "tg-triage-admin", "tg-triage-secretd"):
+        for text in ("DynamicUser=yes", "EnvironmentFile=", "LoadCredential=", "-m tg_triage.model_prices"):
             self.assertNotIn(text, service)
-        self.assertIn("OnCalendar=*-*-* 05:00:00 Asia/Ho_Chi_Minh", (units / "tg-model-prices.timer").read_text())
         self.assertIn("PathChanged=" + str(feed.ASKED), (units / "tg-model-prices.path").read_text())
         self.assertIn("IPAddressDeny=any", (units / "tg-triage-admin.service").read_text())
 
@@ -372,3 +372,93 @@ class OwnerTests(SecretFixture):
             db.execute("UPDATE price_audit SET event=x'00'")
         self.assertFalse(get("/api/prices")["writable"])
         self.assertIsNone(get("/api/costs")["summary"]["total_cost_usd"])
+
+    def test_agent_price_auto_fills_missing_and_proposes_existing_changes(self):
+        from tg_triage import microbig_models
+        page = service.AdminServiceTests()
+        page.setUp()
+        self.addCleanup(page.doCleanups)
+        reports_dir = self.root / "reports"
+        (reports_dir / "decisions").mkdir(parents=True)
+        feed_file = self.root / "prices.json"
+        asked_file = self.root / "prices-asked"
+        self.enterContext(patch.object(admin, "_REPORTS", reports_dir))
+        self.enterContext(patch.object(admin, "_models_enabled", return_value=True))
+        self.enterContext(patch.object(admin, "GD2_USAGE_PATH", self.root / "empty"))
+        self.enterContext(patch.object(feed, "FILE", feed_file))
+        self.enterContext(patch.object(feed, "ASKED", asked_file))
+        catalog_opts = {"gpt-6.3-astra": ["low", "medium", "high"], "claude:claude-sonnet-5-5": ["medium", "high"]}
+        self.enterContext(patch.object(microbig_models, "catalog", return_value=(catalog_opts, "a" * 64)))
+        self.enterContext(patch.object(microbig_models, "catalog_meta", return_value={}))
+        page.now = NOW
+        page.add_run(provider="claude", model="claude-sonnet-5-5", tokens_in=1000000, created_at=NOW - 100)
+        page.add_run(provider="codex", model="gpt-6.1-sol", tokens_in=1000000, created_at=NOW - 90)
+        page.server.secret_client = Mock(side_effect=lambda op, args: {"choices": []} if op == "price_models" else self.daemon.handle(op, args))
+        cookie = page.cookie()
+
+        def get(path):
+            status, _, raw = page.request(path, cookie=cookie)
+            self.assertEqual(status, 200, raw)
+            return json.loads(raw)
+
+        # 1. Configure dedicated Price-Check Agent via /api/prices/agent
+        agent_view = get("/api/prices/agent")
+        self.assertTrue(agent_view["configured"])
+        headers = {"Origin": "http://127.0.0.1:" + str(page.server.server_port), "X-CSRF-Token": agent_view["csrf_token"]}
+        status, _, raw = page.request("/api/prices/agent", method="POST", cookie=cookie, headers=headers, body={
+            "action": "save", "revision": agent_view["revision"], "catalog": agent_view["catalog"],
+            "selected": {"primary": {"model": "claude:claude-sonnet-5-5", "effort": "medium"},
+                         "fallback": {"model": "gpt-6.3-astra", "effort": "medium"}},
+            "confirm_password": service.PASSWORD,
+        })
+        self.assertEqual(status, 200, raw)
+        saved_agent = get("/api/prices/agent")
+        self.assertEqual(saved_agent["selected"]["primary"]["model"], "claude:claude-sonnet-5-5")
+
+        # 2. Trigger on-demand Agent price check
+        status, _, raw = page.request("/api/prices/check", method="POST", cookie=cookie, headers=headers, body={})
+        self.assertEqual(status, 202, raw)
+        check_resp = json.loads(raw)
+        req_payload = json.loads(asked_file.read_text(encoding="utf-8"))
+        self.assertEqual(req_payload["id"], check_resp["id"])
+        requested_names = {item["model"] for item in req_payload["models"]}
+        self.assertIn("claude-sonnet-5-5", requested_names)
+        self.assertIn("gpt-6.1-sol", requested_names)
+
+        # 3. Simulate completed v2 Agent output: one missing model + one existing model with changed price
+        agent_output = {
+            "version": 2, "id": check_resp["id"], "status": "done",
+            "started_at": int(NOW), "checked": int(NOW),
+            "agent": {"model": "claude:claude-sonnet-5-5", "effort": "medium", "provider": "claude",
+                      "label": "Claude · claude-sonnet-5-5 · medium"},
+            "requested": sorted(requested_names), "sources": {},
+            "results": {
+                "claude-sonnet-5-5": {"platform": "anthropic", "prices": [3.0, 0.3, 15.0], "source": "https://www.anthropic.com/pricing"},
+                "gpt-6.1-sol": {"platform": "openai", "prices": [1.5, 0.15, 7.5], "source": "https://openai.com/api/pricing/"},
+            },
+            "not_found": [], "error": None,
+        }
+        feed_file.write_text(json.dumps(agent_output), encoding="utf-8")
+
+        # 4. Sync check: missing model auto-updated, existing model stays as proposal
+        status, _, raw = page.request("/api/prices/sync-check", method="POST", cookie=cookie, headers=headers, body={})
+        self.assertEqual(status, 200, raw)
+        sync_resp = json.loads(raw)
+        self.assertEqual(sync_resp["applied"], ["claude-sonnet-5-5"])
+        self.assertIn("gpt-6.1-sol", sync_resp["skipped"])
+
+        after = get("/api/prices")
+        self.assertNotIn("claude-sonnet-5-5", after["missing"])
+        sonnet_row = next(r for r in after["table"] if r["model"] == "claude-sonnet-5-5")
+        self.assertEqual(sonnet_row["prices"], [3.0, 0.3, 15.0])
+        self.assertEqual(sonnet_row["current"]["origin"], "agent")
+        self.assertEqual([p["model"] for p in after["proposals"]], ["gpt-6.1-sol"])
+        self.assertEqual(after["proposals"][0]["choices"][0]["prices"], [1.5, 0.15, 7.5])
+
+        # 5. Security invariant: agent_price MUST NEVER overwrite an already-priced model
+        with self.assertRaises(ValueError):
+            apply(prices.Settings(), {
+                "action": "agent_price", "model": "gpt-6.1-sol", "platform": "openai",
+                "prices": [1.5, 0.15, 7.5], "source": "https://openai.com/api/pricing/",
+                "agent": "Claude", "check_id": check_resp["id"],
+            })

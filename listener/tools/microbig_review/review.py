@@ -1028,6 +1028,9 @@ def tick():
         microbig_models.check_by_job(
             STATE, lambda record, path, choices: start_job('probe', 0, record, path, choices=choices),
             lambda record: job_result(record, 0), lambda record: job_file(record['job'], '.cancel').touch())
+        microbig_models.price_agent_check_by_job(
+            STATE, lambda record, path, choices: start_job('probe', 0, record, path, choices=choices),
+            lambda record: job_result(record, 0), lambda record: job_file(record['job'], '.cancel').touch())
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
         print('Microbig model check unavailable', type(exc).__name__)
     return 'idle'

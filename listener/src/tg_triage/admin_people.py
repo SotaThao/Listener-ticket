@@ -38,7 +38,7 @@ ROUTES = {
                  "/api/delivery", "/api/delivery/history", rf"/api/delivery/tickets/{NUMBER}",
                  "/api/gd2/progress", rf"/api/gd2/progress/{NUMBER}"),
         "owner": ("/api/people", "/api/agent-reports/(?:models|vendors|stages)", "/api/secrets(?:/.*)?",
-                  "/api/stream", "/api/costs", "/api/prices", "/api/messages", "/api/runs/.*", "/api/rounds/.*", "/api/batches/.*"),
+                  "/api/stream", "/api/costs", "/api/prices(?:/agent)?", "/api/messages", "/api/runs/.*", "/api/rounds/.*", "/api/batches/.*"),
     },
     "POST": {
         "public": ("/api/login", "/api/logout", "/api/invitation"),
@@ -47,7 +47,7 @@ ROUTES = {
         "owner": ("/api/people", "/api/quota", "/api/secrets/(?!projects/).*",
                   "/api/secrets/projects/(?:list|scan|drafts|check|save|freeze|main-preview|main-save)",
                   "/api/agent-reports/(?:models|vendors|stages|order|create)",
-                  rf"/api/agent-reports/{NUMBER}/confirm-analysis", "/api/prices(?:/(?:preview|check))?"),
+                  rf"/api/agent-reports/{NUMBER}/confirm-analysis", "/api/prices(?:/(?:preview|check|sync-check|agent))?"),
     },
 }
 
