@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.120 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.121 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -681,7 +681,7 @@ Theo quyết định Owner ngày 2026-10-29, code trích xuất link nguồn HTT
 
 Trong các đường tạo ticket dùng bộ kiểm xuất bản W2-B, dữ liệu cho quote công khai, title, tóm tắt và thông tin có cấu trúc được che trước khi rút ngắn. Link nguồn qua cùng phép lọc, chỉ giữ phần an toàn. Ngoại lệ O10 chỉ áp dụng cho **phần trích nguyên văn tin gốc** khi GitHub xác nhận đúng repo đã duyệt `PersonalProjectJob/telegram-agent` (ID `1411467012`) private lúc khởi động và lúc render. Phần trích vẫn được xử lý chống mention, link, reference và Markdown injection. Nếu repo công khai, khác ID hoặc kiểm tra thất bại thì dùng đường quote đã che. Chỉ dùng cơ chế này khi Owner đã xác minh người có quyền xem. Ngoại lệ không áp dụng cho nội dung model, title, tóm tắt, nhật ký hay Evidence từ code. Đường tạo ticket tái diễn N9 tiếp tục dùng renderer, bộ lọc nội dung và quy tắc link nguồn hiện hành, kể cả khi Code Repro bật.
 
-Trong TG-34, công cụ áp deny list và che secret khi đọc source. Issue và comment Evidence chỉ nhận các nhãn tổng hợp ở TG-34. Phạm vi đã duyệt cho tệp Telegram gốc qua đường tạo này gồm `PersonalProjectJob/telegram-agent`, độc lập với visibility. Việc đính kèm ở luồng cũ, gồm recurrence N9, giữ quy tắc tương ứng. O10 và comment Evidence cập nhật vẫn cần xác minh repo private. Quy tắc gửi dữ liệu lên model giữ theo TG-30.
+Trong TG-34, công cụ áp deny list và che secret khi đọc source. Issue và comment Evidence chỉ nhận các nhãn tổng hợp ở TG-34. Phạm vi đã duyệt cho tệp Telegram gốc qua đường tạo này gồm `PersonalProjectJob/telegram-agent` và `vlink-group/vlink-nexora`, độc lập với visibility. Ticket tạo ở `vlink-group/vlink-nexora` được gán cho `SotaThao`. Việc đính kèm ở luồng cũ, gồm recurrence N9, giữ quy tắc tương ứng. O10 và comment Evidence cập nhật vẫn cần xác minh repo private. Quy tắc gửi dữ liệu lên model giữ theo TG-30.
 
 Template là nội dung tin cậy được phát hành, không phải kênh chứa nội dung do user hay model cung cấp; các giá trị vẫn phải qua các biện pháp bảo vệ của code.
 
@@ -5012,7 +5012,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/assistant_loop.py": "8225f43afb9213cf9bf330d3cea56dc14b11478424acd29ddb77b2e70a213f1e",
     "listener/src/tg_triage/assistant_pack.py": "8e3267b3ced47e676312666d95ac4059c17a3664b29a8f8e5ade66cfbe43ea67",
     "listener/src/tg_triage/assistant_tools.py": "39694cc7aa3d53db9ef1209dc26928fc4084c1bb23338f2336f63425593001b5",
-    "listener/src/tg_triage/attachments.py": "403d31a0b25963aa35f49ff193344f4f370b392ad717d8587156025e0899770c",
+    "listener/src/tg_triage/attachments.py": "a5420d028aa813cb01f4011f406e36d757a3a20f6fa1070e5a5bb348a309b448",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
     "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
     "listener/src/tg_triage/classification_log.py": "26047328c49fc8d5864f8cf0802345e5ff5909927d92dd0fb626ee7988ab01d4",
@@ -5069,7 +5069,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/gd2_intake.py": "0e344c41230702d8a8fcd06af2229b536fe055c42da40fd4581751031b88193b",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
-    "listener/src/tg_triage/github_issues.py": "82a72707d380eb21c8ee4267a519fad9224d8128a4378a83f0f98d89444a5798",
+    "listener/src/tg_triage/github_issues.py": "e532f54437ccf38ce8fae92afc4ed2a29835ea6e9c5ec9e7526434ce0ba51792",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
     "listener/src/tg_triage/ingress_diagnostics.py": "f61db228b7b23e4357c47ec38b3fc915cfa0e9ec2a1eec26071abd897bb4f82a",
@@ -5088,14 +5088,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/microbig_models.py": "b6ba7ba425d9b06a34972a5b28319c8b499848e8a02096ee67c4f5f4874c5617",
     "listener/src/tg_triage/model_prices.py": "1529586cb38349c6eb6bcb914602916d5a68fe03c758113d6d8876d8c5d50685",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
-    "listener/src/tg_triage/nexora_cli.py": "1602d42790e5c9abe20c92567ce88baf100bbe33d3e2ed02607820008f827717",
+    "listener/src/tg_triage/nexora_cli.py": "97846da0c0a553a2dfcd1a3b3dbd63f8a7812a1d0415d6bbacd73b4f7a64272b",
     "listener/src/tg_triage/nexora_flow.py": "197c5fb8e92dc3546c041ae06b279bbe3536b3c86e1aa8e36b5b592a2fbb15b1",
     "listener/src/tg_triage/nexora_git.py": "8ca95de17d04d27f6701532d834c7000904f17d41b92cb2f2abedb7db2e1ae3c",
     "listener/src/tg_triage/nexora_intake.py": "cbb334a231b0960c42b9fe4eef4f7dfded402ac42f63e453cb0769b3f748761e",
     "listener/src/tg_triage/nexora_proof.py": "da0315c4800c88efe745b3ef47c74d28602fcf1a3aa4e8cb2b580a96a4e7d66d",
     "listener/src/tg_triage/nexora_send.py": "613f6c5520adf2b777a421a33e7a8c05157bb9493c760f7582812c3304fb3224",
     "listener/src/tg_triage/nexora_store.py": "7894a990af3f41bbfca83ab68619f724cde18b1be9e7f07dfc58ae01ddaef55c",
-    "listener/src/tg_triage/nexora_worker.py": "a85a9d06202632f67e4349e829110a6f11a3395f9e6e429b26c19348623e99c4",
+    "listener/src/tg_triage/nexora_worker.py": "2ecf302a07be0e570f40e05dc8fbcc8e7ee7b6c400a983dcc0e11f7377c8f502",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
     "listener/src/tg_triage/pipeline.py": "7d4cfac698f28569b94f4f7bf981f3a99ce4c70dcb6e942cbaf271fc97a543f5",
@@ -5204,7 +5204,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "37b0262ef1ddac09e7c3808de794c83da6850588d70adbb8d5f4b195b95a17f3"
+  "runtime_fingerprint": "fb338bfc4fe35a209a91942e2fdf0d930f2c80402293bfad2b590b0cf0b913bb"
 }
 ```
 
@@ -5247,6 +5247,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.121 | 2026-12-29 19:00 | Claude / AlexChu | Theo quyết định Owner ngày 29/12, GĐ1 của Nexora được ghi ticket ở `vlink-group/vlink-nexora` và gán `SotaThao` khi tạo. Thêm kho này vào phạm vi tệp gốc và Evidence đã lọc; quote trong ticket vẫn che như hiện nay (O10 không mở rộng). So nhãn không phân biệt hoa thường vì kho đã có nhãn `Bug`. Reply vào ticket cũ ở `telegram-agent` giữ chốt chặn hiện có và không ghi sang kho mới. |
 | v1.18.120 | 2026-12-29 13:15 | Gemini / AlexChu | Tháo và loại bỏ cụm **GĐ2 Python v1 cũ** (Tầng B — đã thay bằng `tg-gd2-native.service` Node.js + Markdown trên `gw-01`): xóa 14 module Python (`gd2_assessment.py`, `gd2_cases.py`, `gd2_publish.py`, `gd2_runbook.py`, `gd2_session.py`, `gd2_toolbox.py`, `gd2_worker.py`, `bug_live.py`, `bug_planner.py`, `bug_trial.py`, `bug_vault.py`, `editor_live.py`, `scenario_drill.py`, `scenario_enrichment.py`), 2 script `deploy/gd2/{provision,grant}.py` và 6 tệp unit `systemd/tg-gd2-{play,store,worker}*`. Giữ nguyên hàm `configured()`, `handoff()`, `root_for()` và bộ quản lý thư mục bàn giao cho GĐ2 native trong `gd2_intake.py`; tháo các nhánh gọi legacy khỏi `pipeline.py`, `scenario_plans.py`, `editor_publish.py`, `__main__.py`, `admin_journey.py` và `deploy/build_wheel.py`. Đồng bộ trace `TG-34`, `runtime_inventory` (`210 → 196` tệp) và `runtime_fingerprint`. |
 | v1.18.119 | 2026-12-29 12:10 | Gemini / AlexChu | Dọn Nhóm 2 và mã chết không còn tham chiếu trong `listener/src/tg_triage/`: loại bỏ 3 tệp công cụ QA T2.G cũ (`listener/tools/t2_readback.py`, `t2_qa.mjs`, `t2_qa.sh`) và 3 module shim/legacy không còn bên nào import (`bug_actor.py`, `gd2_scenario.py`, `gd2_webapp.py`); giữ nguyên 3 dịch vụ chốt bảo mật & điều phối xác định 0 token (`review.py`, `nexora_review.py`, `codex_auth_sync.py`) theo quy tắc `AGENT.md`. Đồng bộ `runtime_inventory` (`213 → 210` tệp) và `runtime_fingerprint`. |
 | v1.18.118 | 2026-12-29 11:45 | Gemini / AlexChu | Tạo quy tắc gốc [`AGENT.md`](../../AGENT.md) bắt buộc cho mọi AI Agent (cấm tạo/commit tệp/thư mục `*test*`, ưu tiên Markdown + Agent thay vì viết script Python mới, quy định cổng kiểm chứng trước PR/deploy) và liên kết từ `README.md`, `listener/AGENTS.md`. Thực hiện dọn Nhóm 1 trong `scripts/`: loại bỏ 29 script Python smoke/eval/reformat/drill/catalog (+ `scripts/gd2_webapp/drill.cjs`), chỉ giữ 2 công cụ xác định cốt lõi (`check-telegram-triage-policy.py`, `build-assistant-pack.py`) và thay thế bằng quy trình Markdown tại [`scripts/AGENT-RUNBOOKS.md`](../../scripts/AGENT-RUNBOOKS.md). Đồng bộ `deploy/build_wheel.py`, `scripts/check-telegram-triage-policy.py` và `runtime_inventory` (222 → 213 tệp). |

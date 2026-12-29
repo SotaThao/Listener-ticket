@@ -203,7 +203,7 @@ class Review:
 
     def issue(self, n, row, actor, since):
         issue = self.gh["be"].get(f"/issues/{n}")
-        labels = {x["name"] for x in issue["labels"]}
+        labels = {x["name"].casefold() for x in issue["labels"]}  # the repository has its own "Bug"
         need(issue["number"] == n and type(issue["id"]) is int and issue["id"] > 0
              and issue["html_url"] == f"{WEB}/issues/{n}" and issue["repository_url"] == BE.api
              and issue["user"]["id"] == actor and "pull_request" not in issue and timestamp(issue["created_at"]) > since

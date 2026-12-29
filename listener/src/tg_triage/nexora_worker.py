@@ -110,7 +110,7 @@ class Worker:
             # The approved work is on GitHub. The team may now edit, label or close the issue as it likes.
             require(issue["number"] == n and issue["id"] == item["issue_id"], CHANGED)
             return issue, None
-        labels = {l["name"] for l in issue["labels"]}
+        labels = {l["name"].casefold() for l in issue["labels"]}  # the repository has its own "Bug"
         marker = f"<!-- tg:{src['chat_id']}:{src['message_id']} -->"
         active = self.s.one("SELECT enabled_at FROM activations WHERE disabled_at IS NULL")
         require(issue["number"] == n and issue["id"] == item["issue_id"] and "pull_request" not in issue

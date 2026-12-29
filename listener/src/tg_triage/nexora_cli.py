@@ -49,7 +49,7 @@ def preflight(github, gates, *, profile_path=PROFILE):
         for issue in github["be"].get("/issues?state=all&labels=source%3Atelegram&sort=created&direction=desc&per_page=30"):
             if "pull_request" in issue:
                 continue
-            labels = {l["name"] for l in issue["labels"]}
+            labels = {l["name"].casefold() for l in issue["labels"]}
             if ({"source:telegram", "triage"} <= labels and re.search(r"<!-- tg:-\d+:\d+ -->", issue["body"])
                     and positive(issue["user"]["id"])):
                 actors.add(issue["user"]["id"])
