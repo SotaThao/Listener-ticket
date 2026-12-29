@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.117 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
+**Version**: v1.18.118 · **Updated**: 2026-12-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / Gemini (owner AlexChu)
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -3834,10 +3834,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "record_model_call"
         },
         {
-          "path": "scripts/replay-assistant-decide.py",
-          "symbol": "run_replay"
-        },
-        {
           "path": "listener/src/tg_triage/app_server_quota.py",
           "symbol": "AppServerQuota.admit_repro"
         },
@@ -4682,14 +4678,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "evidence_contains_secret"
         },
         {
-          "path": "scripts/export-published-evidence.py",
-          "symbol": "export_published_evidence"
-        },
-        {
-          "path": "scripts/reformat-telegram-issue.py",
-          "symbol": "update_existing"
-        },
-        {
           "path": "listener/src/tg_triage/evidence_format.py",
           "symbol": "render_update_summary"
         },
@@ -5360,15 +5348,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/needs-human.md": "e128286f7416d26b0217680d1b9ee2d0e528b513998f0409ed6aa02e61897c26",
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
     "scripts/build-assistant-pack.py": "dd1f78b0e6d9160ac7eea5a22b4ddfe222fc0a2027514c7573f78fa416ddf32b",
-    "scripts/eval-assistant-p8.py": "159e2dc1d3050c2421317e2c4257548a68b57f81c0138953f4ae74d55f79b68b",
-    "scripts/export-published-evidence.py": "7a652acea37e328d35e859206554be882e89b27d37cb5cac2fa3f8609af5f6f3",
-    "scripts/nexora-modules/compare_codegraph.py": "b754eaa372cb907bbf0fbd4adbdc66f8b576ab2661b493fb366d9889e4c2db54",
-    "scripts/pr2-assistant-acceptance.py": "235d04db780e0affd24750d326e17fcf72af973a2ca01ae776d50a7582ec385a",
-    "scripts/probe-prompt-cache.py": "2b7c578b47e514176bd2ac4c9cf0886c23f9c78e5b6c3cd53e3565d2bb45435c",
-    "scripts/reformat-telegram-issue.py": "63a280faba9d50850246373c49c60a42317f66d0d17012b2a81ed2964ba71c4a",
-    "scripts/replay-assistant-decide.py": "9cca9253f3aa71691b5ecd38707d07f75a37cf3c427a30a34e6128df8b8787f6",
-    "scripts/repro-report.py": "c118c947085f6652ab2f76b0dd6fb839b352b6fc421a8f9f4b2bae5af1fc1f93",
-    "scripts/router_usage.py": "b723eee0290f3252a06868d904d46c21590809069a08c7fea8a3a2eca46d3b65",
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
     "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2"
@@ -5406,7 +5385,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "88e00f6ba528f3787640123dbe720008d9964bff56c65917b8781e84d9b6ff7d"
+  "runtime_fingerprint": "eb4c784522ec268865657eb181c87d28af9197b7561c72245f6914905594d0ed"
 }
 ```
 
@@ -5449,6 +5428,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.118 | 2026-12-29 11:45 | Gemini / AlexChu | Tạo quy tắc gốc [`AGENT.md`](../../AGENT.md) bắt buộc cho mọi AI Agent (cấm tạo/commit tệp/thư mục `*test*`, ưu tiên Markdown + Agent thay vì viết script Python mới, quy định cổng kiểm chứng trước PR/deploy) và liên kết từ `README.md`, `listener/AGENTS.md`. Thực hiện dọn Nhóm 1 trong `scripts/`: loại bỏ 29 script Python smoke/eval/reformat/drill/catalog (+ `scripts/gd2_webapp/drill.cjs`), chỉ giữ 2 công cụ xác định cốt lõi (`check-telegram-triage-policy.py`, `build-assistant-pack.py`) và thay thế bằng quy trình Markdown tại [`scripts/AGENT-RUNBOOKS.md`](../../scripts/AGENT-RUNBOOKS.md). Đồng bộ `deploy/build_wheel.py`, `scripts/check-telegram-triage-policy.py` và `runtime_inventory` (222 → 213 tệp). |
 | v1.18.117 | 2026-12-29 11:35 | Gemini / AlexChu | Loại bỏ toàn bộ 252 tệp và thư mục kiểm thử (`listener/tests/`, `listener/gd2-native/test/`, `deploy/test_*.py`, `scripts/**/test_*.py`, `*.test.*`) theo yêu cầu Owner và bổ sung `test/`, `tests/`, `*test*/` vào `.gitignore`. Cập nhật `deploy/agentfleet_deploy.py` chạy smoke check biên dịch/import (`compileall` + `import`) khi không có thư mục `tests/`, và cập nhật `scripts/check-telegram-triage-policy.py` bỏ qua kiểm tra nhánh `tests` khi kho không có test nhưng vẫn giữ kiểm tra symbol code, prompt, liên kết tài liệu và `runtime_inventory` (269 → 222 tệp). Tách prompt kiểm tra giá sang file Markdown [`listener/gd2-native/PRICE-CHECK.md`](../../listener/gd2-native/PRICE-CHECK.md) để `price-check.mjs` nạp cho Agent thực thi và gỡ phần mã Python cào giá HTTP (`urllib`, `fetch`, `collect`, `parse`, `main`) khỏi `listener/src/tg_triage/model_prices.py` (chỉ giữ hàm kiểm tra schema nhẹ). |
 | v1.18.116 | 2026-12-29 10:55 | Gemini / AlexChu | Chuyển chức năng **Kiểm tra giá model** sang chạy hoàn toàn bằng Agent Node.js (`price-check.mjs` trong `microbig-sandbox.sh`, không dùng Python `urllib`), tắt lịch chạy tự động hàng ngày (`tg-model-prices.timer`) để chỉ chạy khi Chủ bấm **Kiểm tra giá ngay** cho các model đang dùng và chưa có giá. Bổ sung hàng **Kiểm tra giá model** (`price-agent.json`, chính + dự phòng khác hãng) ngay trong bảng **Model cho từng việc** và dòng hiển thị Agent đang dùng trong mục **Giá model**. Model chưa có giá được tự cập nhật kèm nguồn `https://` và tính bù lượt cũ (có thể thu hồi); model đã có giá nếu lệch tạo đề xuất chờ Chủ duyệt. |
 | v1.18.115 | 2026-12-29 10:15 | Gemini / AlexChu | Sự cố live gw-01 09:33 +07: dừng `tg-triage` trong cửa sổ gom 60 giây của `ChatCollector` để lại tin mới ở trạng thái `queued` (`attempts=0`, chưa vào `rules_sources`) kèm lô `collection_batches` ở trạng thái `interrupted`, khiến startup gate báo `RulesHalt: unsupported legacy pending messages` dù cả bản mới lẫn bản rollback đều không lỗi code. Bổ sung ngoại lệ hẹp trong `rules_pending_store.py` cho tin `queued` nguyên vẹn thuộc lô gom chưa kết thúc (`collecting`/`queued`/`processing`/`interrupted`, không có `finished`) trên CSDL rules-mode đã có `rules_topics`, để bot khởi động lại và xếp lại tin đó bình thường. CSDL legacy chưa có `rules_topics`, tin đã thử (`attempts>0`), đã gắn topic/case/GitHub/phân loại/tệp đính kèm hoặc không có lô gom khớp vẫn dừng. Bổ sung regression `PacedCollectionStartupGuardTests` và làm mới hash `rules_pending_store.py`. |

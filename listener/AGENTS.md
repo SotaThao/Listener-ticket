@@ -1,6 +1,6 @@
 # Telegram triage — hướng dẫn agent tiếp nhận
 
-Owner quy trình/data/state: **AlexChu**. Executor (Codex, Gemini/Antigravity, Claude…) chỉ là runtime tạm thời. File này chỉ dẫn đường cho việc đọc/sửa listener và log GitHub ticket; không phải nguồn quy tắc thứ hai, không thay quyền hoặc quy trình harness của repo. Runtime không load file này.
+Owner quy trình/data/state: **AlexChu**. Executor (Codex, Gemini/Antigravity, Claude…) chỉ là runtime tạm thời. **Đọc [`AGENT.md`](../AGENT.md) ở gốc repo trước tiên** (quy tắc cấm tệp/thư mục `*test*` và ưu tiên Markdown + Agent thay vì viết script Python mới). File này chỉ dẫn đường cho việc đọc/sửa listener và log GitHub ticket; không phải nguồn quy tắc thứ hai, không thay quyền hoặc quy trình harness của repo. Runtime không load file này.
 
 ## Trước khi làm bất cứ việc gì
 
@@ -50,19 +50,19 @@ Tài liệu Worker Agent Fleet không còn trong repo này (repo chỉ chứa t�
 
 ## Khi sửa ticket đã log hoặc debug
 
-- Chuẩn hóa lại nội dung ticket chỉ qua `scripts/reformat-telegram-issue.py`: preview → đối chiếu source marker + body SHA → `--apply` → đọc lại. Không viết body tay, không tạo ticket mới để chữa ticket cũ (TG-27).
+- Chuẩn hóa lại nội dung ticket theo quy trình Markdown tại [`scripts/AGENT-RUNBOOKS.md`](../scripts/AGENT-RUNBOOKS.md#2-chuẩn-hóa-nội-dung-github-issue--xuất-báo-cáo-evidence): xem trước → đối chiếu source marker + nội dung hiện tại → cập nhật khi có duyệt → đọc lại. Không tạo ticket mới để chữa ticket cũ (TG-27).
 - Database live mở `mode=ro`, không khởi tạo `Store`. Lần chuỗi tin → case/group → root → job → operation → issue/notice theo **Quy trình điều tra bắt buộc**; báo cáo theo **Tiêu chí bàn giao**, ghi rõ phần chưa xác minh.
 - `planned`/`reserved`/`ambiguous` không phải bằng chứng side effect thành công. Không reset reservation để ép retry.
 - Không xuất session Telegram, config chứa thông tin xác thực hay nội dung hội thoại riêng tư vào log, issue hoặc báo cáo công khai.
 
 ## Khi sửa code hoặc prompt
 
-- Đổi semantics phải cập nhật Business DOCS cùng lượt. Chạy `python scripts/check-telegram-triage-policy.py` và `python scripts/test_telegram_triage_policy.py` từ repo root; hash khớp không chứng minh đúng nghĩa.
-- Mẫu ticket/notice đóng gói trong `listener/templates/github-ticket/`; sửa qua PR và release, chạy test, `check-config` và so sánh fingerprint (TG-33).
-- **Đổi quy tắc quyết định** (`rules/`): theo [`rules/README.md`](rules/README.md) §8 — tăng `version` trong header, thêm/sửa ví dụ trong `examples.md` cho mọi luật bị đổi, chạy `python -m unittest tests.test_rules_markdown` (trong `listener/`, `PYTHONPATH=src`) + toàn bộ test, cập nhật Business DOCS; chỉ chuyển `DRAFT → ACTIVE` khi Owner duyệt. Không đưa quyết định vào prompt hay code nếu nó thuộc về `rules/`; model chỉ nhận phần §5 của `rules/README.md`.
-- Không replay tin cũ, không tạo issue/notice thật để kiểm thử: dùng dry-run, fake tools và smoke script trong README (TG-32).
-- Offline PASS không chứng minh installed/live PASS; deploy THINKPAD cần evidence release, installed tests và service readback riêng.
-- **Không commit tệp `*test`:** mặc định không stage/commit tệp kiểm thử (`*.test`, `*.test.*`, `*_test.*`, `*-test.*`, `test_*.*`) mới hoặc chỉnh sửa tệp test có sẵn vào PR khi Owner không yêu cầu rõ; đặt script/test kiểm chứng ở thư mục scratch ngoài repo (chỉ chạy các tệp test đã theo dõi sẵn để kiểm chứng hồi quy).
+- Tuân thủ [`AGENT.md`](../AGENT.md): **không tạo/commit thư mục `*test*` hay tệp `*.test.*`/`test_*.*`**; **ưu tiên viết hướng dẫn Markdown cho Agent thay vì thêm script Python mới**.
+- Đổi semantics phải cập nhật Business DOCS cùng lượt. Chạy `python scripts/check-telegram-triage-policy.py` và `python -m compileall -q listener/src deploy scripts` từ repo root; hash khớp không chứng minh đúng nghĩa.
+- Mẫu ticket/notice đóng gói trong `listener/templates/github-ticket/`; sửa qua PR và release, chạy `check-config` và so sánh fingerprint (TG-33).
+- **Đổi quy tắc quyết định** (`rules/`): theo [`rules/README.md`](rules/README.md) §8 — tăng `version` trong header, thêm/sửa ví dụ trong `examples.md` cho mọi luật bị đổi, kiểm tra bằng `check-config` và `scripts/build-assistant-pack.py --check`, cập nhật Business DOCS; chỉ chuyển `DRAFT → ACTIVE` khi Owner duyệt. Không đưa quyết định vào prompt hay code nếu nó thuộc về `rules/`; model chỉ nhận phần §5 của `rules/README.md`.
+- Không replay tin cũ, không tạo issue/notice thật để kiểm thử: dùng dry-run và quy trình trong [`scripts/AGENT-RUNBOOKS.md`](../scripts/AGENT-RUNBOOKS.md) (TG-32).
+- Offline PASS không chứng minh installed/live PASS; deploy lên `gw-01` cần evidence release, `check-config` và service readback riêng.
 
 ## Giới hạn quyền
 

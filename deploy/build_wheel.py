@@ -28,17 +28,7 @@ OPTIONAL_TEST_ROOT_FILES = {
         'systemd/tg-triage-codex-app.socket',
         'systemd/tg-triage-codex-app@.service',
         'systemd/tg-triage.service.d/codex-app.conf',
-        'scripts/export-published-evidence.py',
-        # The assistant tests load these from the stage root. Each is optional so that older commits, which
-        # do not have it, still build: the listener tests skip when router_usage.py is absent, and every other
-        # script below is only needed by a test that is itself added with the script.
-        'scripts/app-server-smoke.py',
-        'scripts/replay-assistant-decide.py',
-        'scripts/eval-assistant-p8.py',
-        'scripts/pr2-assistant-acceptance.py',  # uses eval-assistant-p8's synthetic job/pack helpers
-        'scripts/router_usage.py',  # imported by eval-assistant-p8.py
-        'scripts/probe-prompt-cache.py',  # loaded by test_eval_assistant_p8 and test_router_usage
-        # Units and operator files that test_delivery_units, test_gd2_codex_auth and test_codegraph_indexer read.
+        # Units and operator files read during staging/deploy verification.
         'systemd/microbig-gd2.service',
         'systemd/microbig-gd3.service',
         'systemd/microbig-review.service.d/delivery.conf',
@@ -100,7 +90,6 @@ OPTIONAL_TEST_ROOT_FILES = {
         'deploy/codegraph-sync/check_projection.py',
         'deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf',
         'deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf',
-        'scripts/nexora-modules/compare_codegraph.py',
     ),
     'nailhub': COMMON_OPTIONAL_TEST_ROOT_FILES,
 }

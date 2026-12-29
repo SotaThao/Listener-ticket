@@ -11,12 +11,7 @@ MARKER = 'telegram-triage-trace'
 RULE_IDS = tuple(f'TG-{n:02}' for n in range(1, 36))
 DECIDE_VERIFICATION = (
     'listener/assistant/assistant-core.json',
-    'scripts/eval-assistant-p8.py',
     'scripts/build-assistant-pack.py',
-    'scripts/probe-prompt-cache.py',
-    'scripts/replay-assistant-decide.py',
-    'scripts/pr2-assistant-acceptance.py',
-    'scripts/router_usage.py',
 )
 QA_PINS = 'listener/src/tg_triage/gd2_assets.sha256'
 CODE_REPRO_VERIFICATION = (
@@ -28,10 +23,6 @@ CODE_REPRO_VERIFICATION = (
     'deploy/stage_codegraph.py',
     'listener/assistant/nexora-modules.json',
     'listener/pyproject.toml',
-    'scripts/export-published-evidence.py',
-    'scripts/nexora-modules/compare_codegraph.py',
-    'scripts/reformat-telegram-issue.py',
-    'scripts/repro-report.py',
     'systemd/tg-triage-code-sync.service',
     'systemd/tg-triage-code-sync.timer',
     'systemd/tg-triage-codegraph-index.service',
