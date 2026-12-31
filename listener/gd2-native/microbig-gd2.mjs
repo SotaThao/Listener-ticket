@@ -84,6 +84,7 @@ export function options(env = process.env) {
     ownerSession: false,
     staffSession: false,
     evidenceNote: 'ticket',
+    requireUpload: true,
     ghToken: token,
     // `agent` above runs every provider inside the sandbox, the second model too. `shared`: without one there is none.
     routing: () => {
