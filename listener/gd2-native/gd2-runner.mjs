@@ -417,6 +417,7 @@ async function runTicket(item, opts, { signal, guard }) {
         githubApiBase: opts.githubApiBase || process.env.GD2_GITHUB_API_BASE || 'https://api.github.com',
         provider: `${runResult.provider}:${runResult.model}`,
         ...(opts.evidenceNote ? { evidenceNote: opts.evidenceNote } : {}),
+        ...(opts.requireUpload != null ? { requireUpload: opts.requireUpload } : {}),
       })
     }
     guard()

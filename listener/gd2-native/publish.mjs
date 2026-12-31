@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,8 +9,19 @@ const END_MARKER = '<!-- gd2-native-result:end -->'
 const LEGACY_GD2_RE = /\n*<!--\s*tg-gd2:start\s*-->[\s\S]*?<!--\s*tg-gd2:end\s*-->\n*/g
 const NATIVE_GD2_RE = /\n*<!--\s*gd2-native-result:start\s*-->[\s\S]*?<!--\s*gd2-native-result:end\s*-->\n*/g
 const ASSET_RE = /https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/
+const EXACT_ASSET_RE = /^https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const DEFAULT_GH_SESSION = process.env.GD2_GITHUB_SESSION || '/run/tg-gd2/writer.json'
 const DEFAULT_PW_MODULE = process.env.GD2_PLAYWRIGHT_MODULE || '/opt/agentfleet/gd2/node_modules/playwright'
+
+export function isTrustedEvidenceUrl(url) {
+  return typeof url === 'string' && EXACT_ASSET_RE.test(url)
+}
+
+function writeJsonAtomic(filePath, data) {
+  const tmp = `${filePath}.tmp.${process.pid}`
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
+  renameSync(tmp, filePath)
+}
 
 export function parseTaskMd(content) {
   const header = content.match(/^#\s+([^\s·]+)\s*·\s*(\w+)\s*·\s*#(\d+)\s*·\s*v(\d+)/m)
@@ -33,10 +44,25 @@ function loadPlaywright() {
   return null
 }
 
-export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSession = DEFAULT_GH_SESSION, signal, guard }) {
-  if (!pngs.length || !githubSession || !existsSync(githubSession)) return []
-  const pw = loadPlaywright()
-  if (!pw?.chromium) return []
+function describeUploadError(code) {
+  if (code === 'missing_github_session') return 'Thiếu phiên GitHub writer.json (/run/tg-gd2/writer.json)'
+  if (code === 'github_session_expired' || code === 'github_page_404' || code === 'github_page_401' || code === 'github_page_403') {
+    return `Phiên GitHub writer.json đã hết hạn hoặc không vào được ticket (${code}) — cần gia hạn writer.json`
+  }
+  if (code === 'missing_playwright') return 'Không tìm thấy Playwright để mở trình duyệt tải ảnh'
+  return String(code || 'upload_failed')
+}
+
+export async function uploadEvidenceImages({
+  ticketDir,
+  task,
+  pngs,
+  githubSession = DEFAULT_GH_SESSION,
+  requireUpload = false,
+  signal,
+  guard,
+}) {
+  if (!pngs.length) return []
 
   const evDir = join(ticketDir, 'evidence')
   const logsDir = join(ticketDir, 'logs')
@@ -51,11 +77,22 @@ export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSessio
     const filePath = join(evDir, name)
     const buf = readFileSync(filePath)
     const digest = createHash('sha256').update(buf).digest('hex')
-    return { name, filePath, buf, digest, url: cache[digest] || null }
+    const cachedUrl = isTrustedEvidenceUrl(cache[digest]) ? cache[digest] : null
+    return { name, filePath, buf, digest, url: cachedUrl, method: cachedUrl ? 'cache' : null }
   })
 
   const pending = items.filter(it => !it.url)
-  if (!pending.length) return items.map(({ name, url }) => ({ name, url }))
+  if (!pending.length) return items.map(({ name, url, method }) => ({ name, url, method }))
+
+  if (!githubSession || !existsSync(githubSession)) {
+    if (requireUpload) throw new Error(describeUploadError('missing_github_session'))
+    return items.filter(it => it.url).map(({ name, url, method }) => ({ name, url, method }))
+  }
+  const pw = loadPlaywright()
+  if (!pw?.chromium) {
+    if (requireUpload) throw new Error(describeUploadError('missing_playwright'))
+    return items.filter(it => it.url).map(({ name, url, method }) => ({ name, url, method }))
+  }
 
   const browser = await pw.chromium.launch({
     headless: true,
@@ -63,13 +100,15 @@ export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSessio
   })
   const stop = () => browser.close().catch(() => {})
   signal?.addEventListener('abort', stop, { once: true })
+  let cacheDirty = false
   try {
     guard?.()
     const context = await browser.newContext({ storageState: githubSession })
     const page = await context.newPage()
     const issueUrl = `https://github.com/${task.repo}/issues/${task.issueNumber}`
     const resp = await page.goto(issueUrl, { waitUntil: 'domcontentloaded', timeout: 30000 })
-    if (!resp || resp.status() !== 200) throw new Error(`github_page_${resp?.status() || 'none'}`)
+    if (!resp || resp.status() !== 200) throw new Error(describeUploadError(`github_page_${resp?.status() || 'none'}`))
+    if (/\/login(?:\?|$)/i.test(page.url())) throw new Error(describeUploadError('github_session_expired'))
 
     const textarea = page.locator('main textarea:visible:not([placeholder="Add a title" i])').last()
     await textarea.waitFor({ state: 'visible', timeout: 20000 })
@@ -96,42 +135,72 @@ export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSessio
       const m = val.match(ASSET_RE)
       if (!m) throw new Error(`upload_missing_url:${item.name}`)
       item.url = m[0]
+      item.method = 'user-attachments'
       cache[item.digest] = item.url
+      cacheDirty = true
       await textarea.fill('')
     }
-    writeFileSync(cachePath, JSON.stringify(cache, null, 2) + '\n', { mode: 0o600 })
   } finally {
+    if (cacheDirty) writeJsonAtomic(cachePath, cache)
     signal?.removeEventListener('abort', stop)
     await browser.close()
   }
 
-  return items.filter(it => it.url).map(({ name, url }) => ({ name, url }))
+  return items.filter(it => it.url).map(({ name, url, method }) => ({ name, url, method }))
 }
 
 function renderEvidenceSection(rawEvBody, uploaded, pngs, ticketDir) {
-  const urlMap = new Map(uploaded.map(({ name, url }) => [name, url]))
+  const urlMap = new Map()
+  for (const { name, url } of uploaded) {
+    urlMap.set(name, url)
+    urlMap.set(name.toLowerCase(), url)
+  }
   const embedded = new Set()
   const lines = []
 
   if (rawEvBody) {
-    for (const line of rawEvBody.split('\n')) {
+    for (const rawLine of rawEvBody.split('\n')) {
+      let line = rawLine
+      const lineMatched = []
+
+      // Replace local markdown image references directly: ![alt](evidence/01-foo.png) -> ![alt](url)
+      line = line.replace(/!\[([^\]]*)\]\((?:\.?\/?evidence\/)?([^)\s/]+\.png)\)/gi, (full, alt, file) => {
+        const url = urlMap.get(file) || urlMap.get(file.toLowerCase())
+        if (!url) return full
+        embedded.add(file.toLowerCase())
+        return `![${alt || file}](${url})`
+      })
+
+      // Match all backticked `evidence/01-foo.png` or `01-foo.png` references on the line
+      line = line.replace(/`(?:\.?\/?evidence\/)?([^`\s/]+\.png)`/gi, (full, file) => {
+        const url = urlMap.get(file) || urlMap.get(file.toLowerCase())
+        if (!url) return full
+        lineMatched.push({ file, url })
+        return `\`${file}\``
+      })
+
+      // Match bare evidence/01-foo.png (outside URLs and backticks)
+      line = line.replace(/(?<![A-Za-z0-9/:.`-])(?:\.?\/?evidence\/)([A-Za-z0-9._-]+\.png)\b/gi, (full, file) => {
+        const url = urlMap.get(file) || urlMap.get(file.toLowerCase())
+        if (!url) return full
+        lineMatched.push({ file, url })
+        return `\`${file}\``
+      })
+
       lines.push(line)
-      const match = line.match(/`(?:evidence\/)?([^`\s/]+\.png)`/i)
-      if (match) {
-        const name = match[1]
-        const url = urlMap.get(name)
-        if (url && !embedded.has(name)) {
-          lines.push(`  ![${name}](${url})`)
-          embedded.add(name)
+      for (const { file, url } of lineMatched) {
+        if (!embedded.has(file.toLowerCase())) {
+          lines.push(`  ![${file}](${url})`)
+          embedded.add(file.toLowerCase())
         }
       }
     }
   }
 
   for (const { name, url } of uploaded) {
-    if (!embedded.has(name)) {
+    if (!embedded.has(name.toLowerCase())) {
       lines.push(`- \`${name}\`\n  ![${name}](${url})`)
-      embedded.add(name)
+      embedded.add(name.toLowerCase())
     }
   }
 
@@ -245,6 +314,8 @@ export async function publishTicketResult({
   ghToken,
   githubApiBase = 'https://api.github.com',
   githubSession = DEFAULT_GH_SESSION,
+  requireUpload = false,
+  upload = uploadEvidenceImages,
   provider = 'unknown',
   force = false,
   receipt = false,
@@ -285,12 +356,29 @@ export async function publishTicketResult({
   let uploadError = null
   if (pngs.length) {
     try {
-      uploaded = await uploadEvidenceImages({ ticketDir, task, pngs, githubSession, signal, guard })
+      uploaded = await upload({
+        ticketDir,
+        task,
+        pngs,
+        githubSession,
+        requireUpload,
+        signal,
+        guard,
+      })
     } catch (err) {
+      if (requireUpload) {
+        throw new Error(`Không thể tải ảnh minh chứng lên GitHub: ${err.message}`)
+      }
       uploadError = err.message
       console.error(`[gd2-native] Image upload fallback for #${task.issueNumber}: ${err.message}`)
     }
+    if (requireUpload && uploaded.length < pngs.length) {
+      throw new Error(`Không thể tải đủ ảnh minh chứng lên GitHub (${uploaded.length}/${pngs.length})`)
+    }
   }
+
+  const methods = [...new Set(uploaded.map(item => item.method).filter(Boolean))]
+  const uploadMethod = !methods.length ? null : methods.length === 1 ? methods[0] : 'mixed'
 
   const formattedMd = formatUnifiedResult({ resultMd, intent: task.intent, uploaded, pngs, ticketDir: evidenceNote })
   const nextBody = composeIssueBody({ existingBody, formattedMd, revTag, provider, admin: Boolean(task.verifyAdmin) })
@@ -313,6 +401,7 @@ export async function publishTicketResult({
     revSha: task.revSha,
     screenshots: pngs.length,
     uploadedImages: uploaded.length,
+    ...(uploadMethod ? { uploadMethod } : {}),
     ...(uploadError ? { uploadError } : {}),
   }
 }
@@ -323,9 +412,36 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const ticketDir = process.argv[idx + 1]
     const task = parseTaskMd(readFileSync(join(ticketDir, 'TASK.md'), 'utf8'))
     if (!task) throw new Error('invalid_TASK.md')
-    const secretsDir = process.env.GD2_SECRETS_DIR || '/etc/tg-triage/secrets'
-    const ghToken = process.env.GH_TOKEN || readFileSync(join(secretsDir, 'gh-token'), 'utf8').trim()
-    const res = await publishTicketResult({ ticketDir, task, ghToken, provider: 'deepseek-flash:deepseek-flash', force: true })
+    let ghToken = process.env.GH_TOKEN || ''
+    if (!ghToken && task.repo === 'PersonalProjectJob/microbig') {
+      const routesPath = process.env.MICROBIG_ROUTES || '/var/lib/agentfleet/tg/project-routes.json'
+      if (existsSync(routesPath)) {
+        const item = JSON.parse(readFileSync(routesPath, 'utf8')).projects?.find(p => p.repo === task.repo && p.mode === 'live')
+        if (item?.token) ghToken = item.token
+      }
+    }
+    if (!ghToken) {
+      const secretsDir = process.env.GD2_SECRETS_DIR || '/etc/tg-triage/secrets'
+      ghToken = readFileSync(join(secretsDir, 'gh-token'), 'utf8').trim()
+    }
+    const isMicrobig = task.repo === 'PersonalProjectJob/microbig'
+    const requireUpload = isMicrobig || process.argv.includes('--require-upload')
+    let provider = 'republish'
+    const progFile = join(ticketDir, 'logs', 'progress.json')
+    if (existsSync(progFile)) {
+      try {
+        const p = JSON.parse(readFileSync(progFile, 'utf8'))
+        if (p?.provider && p?.model) provider = `${p.provider}:${p.model}`
+      } catch {}
+    }
+    const res = await publishTicketResult({
+      ticketDir,
+      task,
+      ghToken,
+      provider,
+      force: true,
+      requireUpload,
+    })
     console.log(JSON.stringify(res))
   }
 }
